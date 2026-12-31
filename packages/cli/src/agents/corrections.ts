@@ -45,10 +45,26 @@ export const CORRECTIONS: readonly ICorrection[] = [
     id: 'rate-limit',
     packages: ['auth-plugin'],
     importsFrom: 'auth-plugin',
-    applies: (f) => hasPackage(f, 'auth-plugin') && !hasPackage(f, 'react-router-plugin'),
+    applies: (f) =>
+      hasPackage(f, 'auth-plugin') &&
+      !hasPackage(f, 'react-router-plugin') &&
+      f.runtime !== 'cloudflare-workers',
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
       'const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };',
+  },
+  {
+    // Each isolate counts in its own memory; a Durable Object counts for all of them.
+    id: 'rate-limit',
+    packages: ['auth-plugin', 'cloudflare-plugin'],
+    importsFrom: 'auth-plugin',
+    applies: (f) =>
+      hasPackage(f, 'auth-plugin') &&
+      !hasPackage(f, 'react-router-plugin') &&
+      f.runtime === 'cloudflare-workers',
+    wrong: 'a `Map` of attempt times kept in a service or page action',
+    right:
+      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store: new DurableObjectRateLimitStore(env.RATE_LIMITS, runtime, { namespace: '<project>' }) })], handler };",
   },
   {
     id: 'upload',
@@ -57,7 +73,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
     applies: (f) => hasPackage(f, 'storage-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
-      "const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
+      "const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
   },
   {
     id: 'upload',
@@ -66,7 +82,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
     applies: (f) => hasPackage(f, 'storage-plugin') && !hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
-      "const upload: RouteDefinition = { middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };",
+      "const upload: RouteDefinition = { maxBodyBytes: 6 * 1024 * 1024, middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };",
   },
   {
     id: 'module-cache',

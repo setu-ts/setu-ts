@@ -235,6 +235,13 @@ export interface WorkspaceMember {
   readonly inspectPort?: number;
   /** Vite HMR port, present only for a full-stack member. */
   readonly vitePort?: number;
+  /**
+   * Whether the workspace's local stack runs a PostgreSQL server for this member.
+   *
+   * Recorded by `setu add database`: inside a container the member's own `DATABASE_URL`, a
+   * loopback address, would name the member itself. ABSENT means "no server".
+   */
+  readonly postgres?: true;
   /** Sibling services that must answer `/ready` before this member starts. */
   readonly dependsOn?: readonly string[];
   /**
@@ -692,9 +699,12 @@ function toMember(value: unknown): WorkspaceMember | string {
   // can carry a malformed `devtoolPort` yet, so this refuses nothing that
   // already exists.
   const devtoolPort = record['devtoolPort'];
-  if (devtoolPort !== undefined && typeof devtoolPort !== 'number') return '`devtoolPort` must be a number';
+  if (devtoolPort !== undefined && typeof devtoolPort !== 'number')
+    return '`devtoolPort` must be a number';
   const inspectPort = record['inspectPort'];
   const vitePort = record['vitePort'];
+  if (record['postgres'] !== undefined && typeof record['postgres'] !== 'boolean')
+    return '`postgres` must be true or false';
   if (
     (inspectPort !== undefined && typeof inspectPort !== 'number') ||
     (vitePort !== undefined && typeof vitePort !== 'number')
@@ -703,7 +713,8 @@ function toMember(value: unknown): WorkspaceMember | string {
   // `'http'` is the default spelled out, so it is accepted and dropped; any other
   // value is a style this CLI does not know, and guessing would serve the wrong one.
   const rpc = record['rpc'];
-  if (rpc !== undefined && rpc !== 'http' && rpc !== 'grpc') return '`rpc` must be "http" or "grpc"';
+  if (rpc !== undefined && rpc !== 'http' && rpc !== 'grpc')
+    return '`rpc` must be "http" or "grpc"';
   const healthProbes = record['healthProbes'];
   const metricsEndpoint = record['metricsEndpoint'];
   return {
@@ -719,6 +730,7 @@ function toMember(value: unknown): WorkspaceMember | string {
     ...(typeof metricsEndpoint === 'boolean' ? { metricsEndpoint } : {}),
     ...(inspectPort === undefined ? {} : { inspectPort }),
     ...(vitePort === undefined ? {} : { vitePort }),
+    ...(record['postgres'] === true ? { postgres: true as const } : {}),
     ...(rpc === 'grpc' ? { rpc } : {}),
   };
 }
@@ -1384,10 +1396,7 @@ export async function readWorkspaceManifest(
     }
     // A version-1 `grpc` transport meant every member co-served gRPC; version 2
     // records that on each member, so the mapping happens here, once.
-    const member =
-      bus.everyMemberGrpc
-        ? { ...parsedMember, rpc: 'grpc' as const }
-        : parsedMember;
+    const member = bus.everyMemberGrpc ? { ...parsedMember, rpc: 'grpc' as const } : parsedMember;
     // One bad entry invalidates the manifest rather than being dropped: a
     // silently omitted member is a member every sibling's map stops naming, and
     // the CLI would then reallocate its port to someone else.
@@ -1462,6 +1471,20 @@ export async function readWorkspaceManifest(
   const collision = findSecretCollision(members);
   if (collision !== undefined) return { ok: false, problem: collision };
 
+  // A warning, not a refusal: two members that never run together may share a port on purpose.
+  const owners = new Map<number, string>();
+  for (const member of members)
+    for (const field of ['port', 'devtoolPort', 'inspectPort', 'vitePort'] as const) {
+      const port = member[field];
+      if (port === undefined) continue;
+      const owner = owners.get(port);
+      if (owner === undefined) owners.set(port, `${member.name}'s ${field}`);
+      else
+        warnings.push(
+          `${member.name}'s ${field} is ${port}, the same as ${owner}: they cannot run at the same time. Change one in ${WORKSPACE_MANIFEST}, then run setu sync`,
+        );
+    }
+
   const names = new Set(members.map((member) => member.name));
   for (const member of members) {
     const dependencies = member.dependsOn ?? [];
@@ -1470,10 +1493,7 @@ export async function readWorkspaceManifest(
       new Set(dependencies).size !== dependencies.length ||
       dependencies.some((dependency) => !names.has(dependency))
     )
-      return malformed(
-        `members.${member.name}.dependsOn`,
-        'must name other members, each once',
-      );
+      return malformed(`members.${member.name}.dependsOn`, 'must name other members, each once');
   }
 
   return {

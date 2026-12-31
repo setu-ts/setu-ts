@@ -570,6 +570,25 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
   `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
   ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
+- **BREAKING — cli** (PR pending) — `setu add`, `generate app`, `workspace broker` and
+  `workspace rpc` stop when the CLI is newer than the project's packages, and name the command that
+  runs the matching version
+  ([upgrade step](docs/upgrading.md#run-setu-in-the-version-your-project-uses)).
+- **BREAKING — cli** (PR pending) — A command exits `1` when this project refuses it and `2` only
+  for a command that is wrong in every project; several refusals moved from `2` to `1`
+  ([upgrade step](docs/upgrading.md#expect-exit-1-when-the-project-refuses-a-command)).
+- **BREAKING — cli** (PR pending) — `--broker-url` and `setu.workspace.json` take a broker address
+  with only a scheme, host, port and path
+  ([upgrade step](docs/upgrading.md#give-each-workspace-member-its-own-broker-address)).
+- **BREAKING — cli** (PR pending) — A module's `index.ts` registers its controllers through a typed
+  list, so `setu check` reports the older file until `setu sync` rewrites it
+  ([upgrade step](docs/upgrading.md#rewrite-the-module-indexes-with-setu-sync)).
+- **BREAKING — cli** (PR pending) — `src/modules/index.ts` exports `MODULE_CONTROLLERS` and
+  `MODULE_SERVICES` only while a module has no `@Module` declaration
+  ([upgrade step](docs/upgrading.md#remove-module_controllers-and-module_services)).
+- **BREAKING — cli** (PR pending) — `setu check` warns about a plugin that cannot work on Cloudflare
+  Workers (`setu.W011`) and a `@Gateway` class nothing serves (`setu.W012`), so `--strict` runs can
+  fail ([upgrade step](docs/upgrading.md#repair-what-setuw011-and-setuw012-name)).
 
 ### Added
 
@@ -782,6 +801,16 @@ All notable changes to this project are documented here. The format follows
   not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
   breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
+- **cli** (PR pending) — `setu add storage --provider local|s3|b2|gcs|azure` installs the provider's
+  client, plans its variables, and writes or prints the registration.
+- **cli** (PR pending) — `setu sync --check` writes nothing and exits `1` when `setu sync` would
+  change a file.
+- **cli** (PR pending) — A workspace member with a PostgreSQL database gets its own server in the
+  root Compose file, and `setu.workspace.json` records the CLI version that wrote it.
+- **cli** (PR pending) — The test server of a Workers project applies `migrations/*.sql` to its
+  local D1 database.
+- **cli** (PR pending) — Generated modules have a delete, name one record in the singular, count the
+  whole list as `total`, and describe every status they answer. Existing modules stay as they are.
 
 ### Changed
 
@@ -903,6 +932,22 @@ All notable changes to this project are documented here. The format follows
   their own files. A section edited by hand is left alone and named.
 - **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
   given; when one is left, it is applied and named.
+- **cli** (PR pending) — `setu add validation` writes `errorFormat: 'rfc9457'`, the format
+  `errorHandler` answers with, and `add openapi` writes the project's name as the title; a bare call
+  you already have is kept.
+- **cli** (PR pending) — `setu add messaging` also registers the handlers `g subscription` and
+  `g responder` write; an existing Compose file gains the service it lacks; an empty `JWT_SECRET=`
+  line is filled in.
+- **cli** (PR pending) — `--backplane redis` and `messaging` write a topic with the project's name,
+  `app.<project>.realtime`. Keep `app.realtime` where instances of an older release still run.
+- **cli** (PR pending) — New Workers projects read the visitor's address from `CF-Connecting-IP`,
+  and `g job` there describes `WorkersQueue` and the `queue` export.
+- **cli** (PR pending) — `setu check` accepts a plugin registered in another file under `src/`, and
+  warns when two workspace members share a port.
+- **cli** (PR pending) — `setu types`, `setu client` and plugin commands start a Workers project
+  with the bindings and variables `wrangler.toml` and `.dev.vars` declare.
+- **kernel** (PR pending) — The error for a route registered twice also names the plugin that
+  registered it second.
 
 ### Fixed
 
@@ -1472,6 +1517,21 @@ All notable changes to this project are documented here. The format follows
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
+- **cli** (PR pending) — Generated ignore rules name only the build folders of the project root, so
+  a source folder called `build` or `dist` is committed and copied into the image. Not breaking
+  ([upgrade step](docs/upgrading.md#name-the-build-folders-of-the-project-root-in-the-ignore-files)).
+- **cli** (PR pending) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
+  `.dockerignore` you edited as it is and print the lines it lacks.
+- **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a
+  member cannot take the name of a Compose service.
+- **cli** (PR pending) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields
+  to the root `package.json`, and a run after a killed one starts again from the original project.
+- **cli** (PR pending) — `setu generate` refuses a module or controller name whose path an installed
+  plugin serves, such as `docs` or `metrics`.
+- **cli** (PR pending) — The commands in `src/migrations/run.ts` load `.env`, and a file `setu`
+  rewrites keeps its Windows line ends.
+- **cli** (PR pending) — A mistyped command in a project whose application does not start says that
+  the command is unknown, not only why the start failed.
 
 ## [0.14.1] — 2026-12-24
 

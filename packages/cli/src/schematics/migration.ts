@@ -145,10 +145,10 @@ function runner(runtime: TargetRuntime): string {
   const run = onDeno
     ? // Not `-A` (audit F3): the runner boots the whole application, so it gets
       // the same grants the `start` task holds. These are a default scaffold's.
-      'deno run --allow-net --allow-env --allow-read --allow-sys src/migrations/run.ts'
+      'deno run --allow-net --allow-env --allow-read --allow-sys --env-file=.env src/migrations/run.ts'
     : runtime === 'bun'
       ? 'bun run src/migrations/run.ts'
-      : 'npx tsx src/migrations/run.ts';
+      : 'npx tsx --env-file-if-exists=.env src/migrations/run.ts';
   // Deno has `import.meta.main`; Node gained it only in 24.2 and the floor is 22,
   // so an npm target compares its own URL with the script Node was asked to run.
   const guard = onDeno
@@ -175,7 +175,13 @@ import { createMigrationLedger } from '@setu-ts/database-plugin';
 //   ${run}          # apply pending migrations
 //   ${run} --down   # reverse the newest applied migration
 //   ${run} --down=2 # reverse the newest two; --down=all reverses all
-${runtime === 'node' ? '//\n// After npm run build, use node dist/src/migrations/run.js (or add --down).\n// The commands above run the source in development.\n' : ''}\
+${runtime === 'node' ? '//\n// After npm run build, use\n// node --env-file-if-exists=.env dist/src/migrations/run.js (or add --down).\n// The commands above run the source in development.\n' : ''}\
+//
+// ${
+    runtime === 'bun'
+      ? 'Bun loads .env itself; for another file, add'
+      : 'If your start:dev command loads another dotenv file, name that file in'
+  } --env-file${runtime === 'bun' ? '=<file>.' : runtime === 'node' ? '-if-exists.' : '.'}
 //
 // This boots the whole app without a listening port, so every plugin's start-up
 // effects (queue processors, scheduled jobs, broker subscriptions) run for the

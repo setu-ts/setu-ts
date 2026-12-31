@@ -24,6 +24,7 @@ import {
 } from './workspace/manifest.ts';
 import { importModule, type ModuleLoader } from './schematics/custom.ts';
 import { isMissingPath } from './utils/filesystem-errors.ts';
+import type { WorkersEnv } from './utils/workers-env.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 /**
@@ -72,19 +73,27 @@ function inertBinding(): unknown {
 /**
  * The `env` a discovery-time `createApp()` receives.
  *
- * Answers every name with {@linkcode inertBinding}. Enumeration stays empty, so
- * `splitWorkerEnv` reports no string variables and `runtime.env` is empty —
- * correct for discovery, which reads no configuration.
+ * Lists what the Workers project declares, because the runtime and
+ * `CloudflarePlugin` read `env` by listing it: the variables with their values,
+ * the bindings as {@linkcode inertBinding}s. Any other name still answers with an
+ * inert binding, so a project that declares nothing builds as before.
  *
+ * @param declared - What `wrangler.toml` and `.dev.vars` declare
  * @returns A proxy env whose every binding is structurally valid and inert
  */
-function discoveryEnv(): Readonly<Record<string, unknown>> {
-  return new Proxy(
-    {},
-    {
-      get: (_target, property) => (typeof property === 'string' ? inertBinding() : undefined),
-    },
-  ) as Readonly<Record<string, unknown>>;
+function discoveryEnv(declared: WorkersEnv): Readonly<Record<string, unknown>> {
+  const known: Record<string, unknown> = {
+    ...Object.fromEntries(declared.bindings.map((name) => [name, inertBinding()])),
+    ...declared.variables,
+  };
+  return new Proxy(known, {
+    get: (target, property) =>
+      typeof property !== 'string'
+        ? undefined
+        : Object.hasOwn(target, property)
+          ? target[property]
+          : inertBinding(),
+  });
 }
 
 /**
@@ -359,8 +368,8 @@ export async function workspaceManifestRefusal(
     if (!underApps(current)) return undefined;
     if (read.problem.kind === 'unreadable') return `Cannot write a secret. ${read.problem.message}`;
     const detail = manifestProblemDetail(read.problem);
-    return detail === undefined
-      ? `Cannot write a secret: ${escapeName(path)} is not a valid workspace manifest.`
+    return detail === undefined || read.problem.kind === 'malformed'
+      ? `Cannot write a secret: ${escapeName(path)} is not a valid workspace manifest.${detail === undefined ? '' : ` ${detail}`}`
       : `Cannot write a secret: ${escapeName(path)} cannot be used. ${detail}`;
   }
   return undefined;
@@ -450,6 +459,7 @@ export type AppLoadPurpose = 'plugin commands' | 'client' | 'types';
  * @param config - The `--config` override, when supplied
  * @param load - The module loader; defaults to `importProjectModule`
  * @param purpose - The caller whose boot failure is explained
+ * @param env - What a Workers project declares in `wrangler.toml` and `.dev.vars`
  * @returns The unstarted application
  * @throws {Error} If the module cannot be imported, exports no
  * {@linkcode CONFIG_EXPORT} function, or that function does not produce an
@@ -460,6 +470,7 @@ export async function loadApp(
   config?: string,
   load: AppLoader = importModule,
   purpose: AppLoadPurpose = 'plugin commands',
+  env: WorkersEnv = { bindings: [], variables: {} },
 ): Promise<IApplication> {
   const url = toFileUrl(configModulePath(dir, config));
 
@@ -490,7 +501,7 @@ export async function loadApp(
     // The env is passed on EVERY target, not only Workers: a factory that
     // declares no parameter ignores it, and the CLI cannot know the target's
     // runtime from here without reading a second manifest.
-    app = await (factory as (env: Readonly<Record<string, unknown>>) => unknown)(discoveryEnv());
+    app = await (factory as (env: Readonly<Record<string, unknown>>) => unknown)(discoveryEnv(env));
   } catch (cause) {
     const detail = escapeName(cause instanceof Error ? cause.message : String(cause));
     throw new Error(

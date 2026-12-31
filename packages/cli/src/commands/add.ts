@@ -1,7 +1,7 @@
 import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
-import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
+import { startTaskAccess, withReadGrant, withWriteGrant } from '../utils/deno-read-grant.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 /**
  * `setu add <plugin>` — installing a framework package into a project.
@@ -116,10 +116,12 @@ import {
   planIgnoreEntries,
   planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
+  planMemberPostgres,
   planSecretEnvFileGuards,
   secretEnvIgnoreNotice,
   readProjectText,
   withEnvVariable,
+  withFilledSecret,
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
@@ -130,6 +132,8 @@ import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
 import {
   BROKER_COMPOSE_FILE,
   cliInvocation,
+  AFTER_CLONING_HEADING,
+  cloneEnvText,
   LOCAL_TRANSPORT_HEADING,
   renderLocalTransportSection,
   resolveHost,
@@ -151,12 +155,14 @@ import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
 import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
+import { WORKERS_CLIENT_ADDRESS } from '../templates/workers-client-address.ts';
 import {
   brokerComposeFiles,
   brokerEnvVariables,
   armFlagValues,
   missingComposeName,
   missingComposeServices,
+  withComposeServices,
   readArmFlag,
   redisClientRefusal,
   standaloneOverlayRefusal,
@@ -182,6 +188,12 @@ import { interruptionMessage } from '../utils/interruption.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
+import {
+  MESSAGE_HANDLERS_EXPORT,
+  MESSAGING_BARREL,
+  MESSAGING_BARREL_MARKER,
+  SUBSCRIPTION_SEAM,
+} from '../seams/messaging.ts';
 import { scanModules } from '../utils/module-scanner.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
@@ -213,6 +225,7 @@ import {
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
+import { DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER } from '../workspace/discovery-module.ts';
 import { projectComposeName } from '../workspace/compose-name.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
@@ -220,8 +233,10 @@ import { applyTransportChange } from './workspace.ts';
 import { TRANSPORT_EXPORTS, TRANSPORT_SPECIFIER } from '../workspace/transport-module.ts';
 import {
   brokerSpec,
+  memberPostgresService,
   optionCarryingEmulatorEntry,
   renderConnection,
+  realtimeTopic,
   type RedisClient,
   type BrokerName,
   type BrokerSpec,
@@ -661,6 +676,7 @@ function registrationLine(
   // printed is the text this command writes where it can.
   if (runtime !== undefined && (bare === 'http-security-plugin' || bare === 'config-plugin'))
     return backendCallRegistration(bare, '', runtime);
+  if (bare === 'validation-plugin') return VALIDATION_CALL;
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
@@ -2180,6 +2196,59 @@ export function withCloudflareWiring(source: string): string | undefined {
   );
 }
 
+/**
+ * A configuration that has just gained messaging, with the barrel of generated
+ * subscriptions and responders registered beside it, so the first
+ * `setu generate subscription` needs no edit by hand.
+ *
+ * A class-based project registers its handlers through the ingress barrel, and a
+ * project's own `src/messaging/index.ts` is not the CLI's to register.
+ *
+ * @param deps - The filesystem
+ * @param dir - The project directory
+ * @param source - The configuration, messaging included
+ * @param installed - The packages the project has after this run
+ * @returns The edited configuration and the barrel when it is absent, or
+ *   `undefined` when there is nothing to add or no place the CLI recognises
+ */
+async function messageHandlersWiring(
+  deps: Pick<AddCommandDependencies, 'fs'>,
+  dir: string,
+  source: string,
+  installed: ReadonlySet<string>,
+): Promise<{ readonly source: string; readonly barrel?: GeneratedFile } | undefined> {
+  const scope = appFactoryScope(source);
+  if (
+    generatorMode(installed) === 'class-based' ||
+    scope === undefined ||
+    referencesIdentifier(source, MESSAGE_HANDLERS_EXPORT)
+  )
+    return undefined;
+  const anchors = [
+    ...scope.code
+      .slice(scope.start, scope.end)
+      .matchAll(
+        /\.\.\.GENERATED_PLUGINS(?=[ \t]*(?:,|\]))|for \(const generated of GENERATED_PLUGINS\)/g,
+      ),
+  ];
+  const path = joinPath(dir, MESSAGING_BARREL);
+  const barrel = await readExistingText(deps.fs, path);
+  if (anchors.length !== 1 || barrel?.startsWith(MESSAGING_BARREL_MARKER) === false)
+    return undefined;
+  const at = scope.start + anchors[0]!.index;
+  const indent = source.slice(source.lastIndexOf('\n', at - 1) + 1, at);
+  const next = indent.trim() === '' ? `\n${indent}` : ' ';
+  const call = anchors[0]![0].startsWith('for')
+    ? `app.register(${MESSAGE_HANDLERS_EXPORT}());`
+    : `${MESSAGE_HANDLERS_EXPORT}(),`;
+  return {
+    source: `import { ${MESSAGE_HANDLERS_EXPORT} } from './${MESSAGING_BARREL}';\n${source.slice(0, at)}${call}${next}${source.slice(at)}`,
+    ...(barrel === undefined
+      ? { barrel: { path, contents: SUBSCRIPTION_SEAM.renderBarrel({}) } }
+      : {}),
+  };
+}
+
 /** Inserts a zero-config provider above the full-stack generated-plugin loop. */
 export function withFactoryRegistration(
   source: string,
@@ -3009,7 +3078,8 @@ async function workspaceAddArgs(
     starter,
     manifest.broker === transport.name ? manifest.brokerUrl : undefined,
     arm,
-    `${manifest.name}:${member.name}`,
+    // The members of a workspace reach each other's connections, so they share a topic.
+    selector === 'backplaneArgs' ? manifest.name : `${manifest.name}:${member.name}`,
   );
 }
 
@@ -3193,6 +3263,17 @@ export const BACKEND_PEERS: Readonly<
     flag: 'provider',
     arms: { log: [], smtp: ['nodemailer'], ses: ['@aws-sdk/client-sesv2'], sendgrid: [] },
   },
+  'storage-plugin': {
+    flag: 'provider',
+    arms: {
+      memory: [],
+      local: [],
+      s3: ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner'],
+      b2: ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner'],
+      gcs: ['@google-cloud/storage'],
+      azure: ['@azure/storage-blob'],
+    },
+  },
   'database-plugin': {
     flag: 'type',
     arms: {
@@ -3354,14 +3435,76 @@ async function planLocalServicesReadme(
   return true;
 }
 
+/**
+ * Plans the README lines that tell a fresh clone to copy the dotenv file and set
+ * a secret this run gave the project. A README without an "After cloning"
+ * section, or one naming the variable already, is left alone.
+ *
+ * @param envFile - The dotenv file the secret is in
+ * @param secrets - The secrets the project now needs
+ * @returns `false` after reporting an unreadable README, otherwise `true`
+ */
+async function planCloneReadme(
+  deps: AddCommandDependencies,
+  dir: string,
+  edits: { path: string; contents: string; secret?: boolean }[],
+  envFile: string,
+  secrets: readonly string[],
+): Promise<boolean> {
+  const path = joinPath(dir, 'README.md');
+  const readme = await readProjectText(deps, path, 'README.md');
+  if (readme === null) return false;
+  const pending = edits.find((edit) => edit.path === path);
+  const base = pending?.contents ?? readme;
+  const missing = secrets.filter((name) => base?.includes(`\`${name}\``) === false);
+  const at = base?.indexOf(`\n${AFTER_CLONING_HEADING}\n`) ?? -1;
+  if (base === undefined || at < 0 || missing.length === 0) return true;
+  const next = base.indexOf('\n## ', at + 1);
+  const end = next < 0 ? base.length : next;
+  const paragraphs = cloneEnvText(envFile, missing).split('\n\n');
+  // A project with a dotenv file already says how to copy it.
+  const text = base.includes(`Copy \`${envFile}.example\``) ? paragraphs.slice(1) : paragraphs;
+  const contents = `${base.slice(0, end).trimEnd()}\n\n${text.join('\n\n')}\n${base.slice(end)}`;
+  if (pending !== undefined) edits.splice(edits.indexOf(pending), 1);
+  edits.push({ path, contents });
+  return true;
+}
+
+/**
+ * Lists commands to run before the first deploy in the README's "Deploy" section,
+ * above `npm run deploy`. A README without the section, or with the commands, is left alone.
+ *
+ * @returns `false` after reporting an unreadable README, otherwise `true`
+ */
+async function planDeployReadme(
+  deps: AddCommandDependencies,
+  dir: string,
+  edits: { path: string; contents: string; secret?: boolean }[],
+  commands: readonly string[],
+): Promise<boolean> {
+  const path = joinPath(dir, 'README.md');
+  const readme = await readProjectText(deps, path, 'README.md');
+  if (readme === null) return false;
+  const pending = edits.find((edit) => edit.path === path);
+  const base = pending?.contents ?? readme;
+  const missing = commands.filter((command) => base?.includes(command) === false);
+  const at = base?.indexOf('\n```bash\nnpm run deploy\n', base.indexOf('\n## Deploy\n')) ?? -1;
+  if (base === undefined || !base.includes('\n## Deploy\n') || at < 0 || missing.length === 0)
+    return true;
+  const contents = `${base.slice(0, at)}\n\`\`\`bash\n${missing.join('\n')}\n\`\`\`\n${base.slice(at)}`;
+  if (pending !== undefined) edits.splice(edits.indexOf(pending), 1);
+  edits.push({ path, contents });
+  return true;
+}
+
 /** The README lead for services the app checks rather than a transport it connects at registration. */
 const BACKING_SERVICES_LEAD =
   'Start these before the application: `/health` reports each one down until it is listening, and a plugin that connects at startup fails `start` without its service.';
 
 /**
  * Plans a local backing service in `docker/compose.yaml`: creates the file when
- * it is absent, otherwise prints the block an existing file lacks (the file is
- * create-only, as for the broker arms), and prints how to start it.
+ * it is absent, otherwise adds the service an existing file lacks, and prints
+ * how to start it. A file with no `services:` section gets the block printed.
  *
  * @param readme - Write the README "Local transport services" section too; the
  *   mail caller passes whether this run wrote the registration the section
@@ -3410,7 +3553,12 @@ async function planComposeService(
     );
     deps.log(nameLine);
   }
-  if (missing !== undefined) {
+  const extended = withComposeServices(existing, backing);
+  if (extended !== undefined) {
+    if (pending !== undefined) edits.splice(edits.indexOf(pending), 1);
+    edits.push({ path: composePath, contents: extended });
+    deps.log(`  ${BROKER_COMPOSE_FILE} gains the ${backing.name} service.`);
+  } else if (missing !== undefined) {
     deps.log(
       `  ${BROKER_COMPOSE_FILE} exists and has no ${backing.name} service; add this under services: and keep the rest:`,
     );
@@ -3433,6 +3581,67 @@ function inlineEnvRead(runtime: TargetRuntime, variable: string, fallback: strin
 function mailSenderOption(runtime: TargetRuntime): string {
   return `defaults: { from: ${inlineEnvRead(runtime, MAIL_FROM.name, MAIL_FROM_PLACEHOLDER)} }`;
 }
+
+/** The folder `setu add storage --provider local` keeps files in. */
+const LOCAL_STORAGE_FOLDER = 'uploads';
+
+/** The environment variables each cloud storage provider's printed options read. */
+export const STORAGE_ENV: Readonly<Record<string, readonly EnvVariable[]>> = (() => {
+  const bucket: EnvVariable = {
+    name: 'STORAGE_BUCKET',
+    develop: '',
+    description: 'STORAGE_BUCKET is required: the bucket StoragePlugin keeps files in.',
+  };
+  const region = (description: string): EnvVariable => ({
+    name: 'STORAGE_REGION',
+    develop: '',
+    description,
+  });
+  return {
+    s3: [bucket, region('STORAGE_REGION is the AWS region of the bucket, such as us-east-1.')],
+    b2: [bucket, region('STORAGE_REGION is required: the Backblaze region, such as us-west-004.')],
+    gcs: [bucket],
+    azure: [
+      {
+        name: 'STORAGE_CONTAINER',
+        develop: '',
+        description: 'STORAGE_CONTAINER is required: the container StoragePlugin keeps files in.',
+      },
+      {
+        name: 'AZURE_STORAGE_CONNECTION_STRING',
+        develop: '',
+        description:
+          'AZURE_STORAGE_CONNECTION_STRING is required: the storage account, from the Azure portal.',
+      },
+    ],
+  };
+})();
+
+/** The whole `StoragePlugin` call for a provider. */
+function storageRegistration(arm: string, runtime: TargetRuntime): string {
+  const read = (name: string): string => inlineEnvRead(runtime, name, '');
+  const bucket = `bucket: ${read('STORAGE_BUCKET')}`;
+  const options: Readonly<Record<string, string>> = {
+    local: `{ rootDir: './${LOCAL_STORAGE_FOLDER}' }`,
+    s3: `{ ${bucket}, region: ${read('STORAGE_REGION')} }`,
+    b2: `{ ${bucket}, region: ${read('STORAGE_REGION')} }`,
+    gcs: `{ ${bucket} }`,
+    azure: `{ containerName: ${read('STORAGE_CONTAINER')}, connectionString: ${read('AZURE_STORAGE_CONNECTION_STRING')} }`,
+  };
+  return options[arm] === undefined
+    ? `StoragePlugin({ provider: '${arm}' })`
+    : `StoragePlugin({ provider: '${arm}', options: ${options[arm]} })`;
+}
+
+/** What to know before keeping files with a provider. */
+const STORAGE_NOTES: Readonly<Record<string, string>> = {
+  memory:
+    "  provider: 'memory' loses every file when the app restarts. Keep files with setu add storage --provider local, s3, b2, gcs or azure.",
+  local: `  Files are kept in ./${LOCAL_STORAGE_FOLDER}, on this machine only: replicas do not share it, and signed links need a cloud provider.`,
+  s3: '  Credentials come from the AWS default chain: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, a profile, or a role.',
+  b2: '  Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY to a Backblaze application key.',
+  gcs: '  Credentials come from the Google default chain: GOOGLE_APPLICATION_CREDENTIALS, or the service account the app runs as.',
+};
 
 /** The whole `MailPlugin` call for a provider. */
 function mailRegistration(arm: string, runtime: TargetRuntime): string {
@@ -3483,6 +3692,7 @@ function backendRegistration(
   runtime: TargetRuntime,
 ): string | undefined {
   if (bare === 'mail-plugin') return mailRegistration(arm, runtime);
+  if (bare === 'storage-plugin') return storageRegistration(arm, runtime);
   if (bare === 'database-plugin') {
     const options: Readonly<Record<string, string>> = {
       drizzle: '{ drizzleInstance, drizzleTables }',
@@ -3520,11 +3730,10 @@ const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STOR
 /** The backplane transport that runs on the project's message broker. */
 const MESSAGING_BACKPLANE_OPTIONS = "{ transport: 'messaging' }";
 
-/** A topic every broker accepts: the generated NATS stream takes only `app.` subjects. */
-const BACKPLANE_TOPIC = "topic: 'app.realtime'";
-
 /** The realtime backplane registration `--backplane messaging` selects. */
-const MESSAGING_BACKPLANE_CALL = `RealtimeBackplanePlugin({ transport: 'messaging', ${BACKPLANE_TOPIC} })`;
+function messagingBackplaneCall(projectName: string): string {
+  return `RealtimeBackplanePlugin({ transport: 'messaging', topic: '${realtimeTopic(projectName)}' })`;
+}
 
 /** What to know about the options of a first registration, per package. */
 const FIRST_OPTIONS_NOTES: ReadonlyMap<string, readonly string[]> = new Map([
@@ -3585,13 +3794,19 @@ function backendCallRegistration(
   runtime: TargetRuntime,
 ): string | undefined {
   if (bare === 'mail-plugin' && arm !== 'sendgrid') return backendRegistration(bare, arm, runtime);
+  // A cloud provider stays printed: without its bucket the app does not start.
+  if (bare === 'storage-plugin' && STORAGE_ENV[arm] === undefined)
+    return backendRegistration(bare, arm, runtime);
   if (bare === 'database-plugin' && arm === 'memory') return "DatabasePlugin({ type: 'memory' })";
   if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
   if (bare === 'websocket-plugin') return WEBSOCKET_CONNECTION_CALL;
+  if (bare === 'validation-plugin') return VALIDATION_CALL;
   // The request bound every template carries.
   if (bare === 'http-security-plugin')
-    return 'HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })';
+    return runtime === 'cloudflare-workers'
+      ? `HttpSecurityPlugin({ ${WORKERS_CLIENT_ADDRESS}, requestSize: { maxBodySize: 1_048_576 } })`
+      : 'HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })';
   // A Worker has no filesystem: its configuration comes from the `env` binding.
   if (bare === 'config-plugin')
     return runtime === 'cloudflare-workers'
@@ -3602,6 +3817,15 @@ function backendCallRegistration(
   if (bare === 'feature-flags-plugin') return "FeatureFlagsPlugin({ provider: 'memory' })";
   return undefined;
 }
+
+/**
+ * The ValidationPlugin registration, in the error format the error handler this
+ * command adds and every template use, so one application answers in one format.
+ */
+const VALIDATION_CALL = "ValidationPlugin({ errorFormat: 'rfc9457' })";
+
+/** Packages whose bare call in a project stays as it is on a later `setu add`. */
+const KEEPS_BARE_CALL: ReadonlySet<string> = new Set(['validation-plugin', 'openapi-plugin']);
 
 /** The dotenv file the ConfigPlugin call `setu add config` writes declares. */
 const CONFIG_ENV_FILE = '.env';
@@ -3696,6 +3920,7 @@ const WORKERS_COMPLETE_CALLS: ReadonlySet<string> = new Set([
   'config-plugin',
   'di-plugin',
   'feature-flags-plugin',
+  'validation-plugin',
 ]);
 
 /**
@@ -3715,6 +3940,7 @@ function callArgumentText(call: string): string {
  */
 const ARM_WRITABLE: ReadonlySet<string> = new Set([
   'mail-plugin',
+  'storage-plugin',
   'database-plugin',
   'auth-plugin',
   'websocket-plugin',
@@ -4304,7 +4530,7 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
     'scheduler-plugin',
     'realtime-backplane-plugin',
   ],
-  provider: ['mail-plugin'],
+  provider: ['mail-plugin', 'storage-plugin'],
   type: ['database-plugin'],
   adapter: ['vector-store-plugin'],
   dialect: ['database-plugin'],
@@ -5067,9 +5293,11 @@ async function addOne(
   // refused, so a project never drifts to a second Redis driver.
   const usesNodeRedis = initialConfig !== undefined && importsNodeRedisHelper(initialConfig);
   const schedulerRedis = bare === 'scheduler-plugin' && args.flags['lock'] === 'redis';
-  // Both arms scope their Redis keys by the project's name.
+  // These arms scope their Redis keys, or their topic, by the project's name.
   const namesKeys =
-    schedulerRedis || (bare === 'idempotency-plugin' && args.flags['store'] === 'redis');
+    schedulerRedis ||
+    (bare === 'idempotency-plugin' && args.flags['store'] === 'redis') ||
+    bare === 'realtime-backplane-plugin';
   const manifestSources =
     namesKeys && searchDirs.length === 1 ? new Map<string, string>() : undefined;
   const redisManifest =
@@ -5233,6 +5461,11 @@ async function addOne(
           redisManifest?.name,
         );
   const transportArgs = transport?.args;
+  // The members of a workspace share one topic, named after the workspace.
+  const topicProject =
+    (bare === 'realtime-backplane-plugin' && searchDirs.length > 1
+      ? (await workspaceMemberOf(deps.fs, dir))?.manifest.name
+      : redisManifest?.name) ?? workspaceProjectSlugOf(dir);
   const bigtableTelemetry =
     bare === 'database-plugin' &&
     backendArm === 'bigtable' &&
@@ -5541,11 +5774,19 @@ async function addOne(
     : dimensions !== undefined
       ? MEMORY_VECTOR_STORE_IMPORT
       : undefined;
-  const artifactSeam = addSeam(
-    bare,
-    installedAfter,
-    await scannedSeamArtifacts(deps.fs, dir, bare, installedAfter),
-  );
+  // In a workspace the services to find are the other members, which the CLI keeps in one module.
+  const artifactSeam =
+    bare === 'service-discovery-plugin' && (await workspaceMemberOf(deps.fs, dir)) !== undefined
+      ? {
+          args: `${DISCOVERY_OPTIONS_EXPORT}()`,
+          imports: [{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }],
+          files: [],
+        }
+      : addSeam(
+          bare,
+          installedAfter,
+          await scannedSeamArtifacts(deps.fs, dir, bare, installedAfter),
+        );
   const seam =
     transportArgs === undefined
       ? artifactSeam
@@ -5678,7 +5919,11 @@ async function addOne(
             ? secret.value
             : undefined;
         let signingValue: string | undefined = '';
-        if (!keptExposedSecret && assignedEnvValue(existing ?? '', signingName) === undefined) {
+        if (
+          !keptExposedSecret &&
+          (assignedEnvValue(existing ?? '', signingName) === undefined ||
+            withFilledSecret(existing ?? '', signingName, 'x') !== undefined)
+        ) {
           signingValue = undefined;
           for (let draw = 0; draw < SIGNING_SECRET_DRAWS && signingValue === undefined; draw++) {
             const value = (deps.secret ?? generateSecret)();
@@ -5766,6 +6011,16 @@ async function addOne(
       if (args.flags['dry-run'] !== true)
         for (const notice of guards?.notices ?? []) deps.log(notice);
       edits.push(...envEdits);
+      const cloneSecrets = [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
+      if (!(await planCloneReadme(deps, dir, edits, envFile, cloneSecrets))) return EXIT_ERROR;
+      if (runtime === 'cloudflare-workers') {
+        // `.dev.vars` stays on this machine, and a Worker without its secret answers 503.
+        const commands = [variableName, ...(signedValuesRequested ? ['SIGNING_SECRET'] : [])].map(
+          (name) => `npx wrangler secret put ${name}`,
+        );
+        if (!(await planDeployReadme(deps, dir, edits, commands))) return EXIT_ERROR;
+        deps.log(`  Before the first deploy, run: ${commands.join(' && ')}`);
+      }
     } else {
       const declaration =
         blockedBy !== undefined || configText === undefined ? undefined : await readDeclaration();
@@ -5902,7 +6157,7 @@ async function addOne(
     ((bare === 'auth-plugin' || bare === 'session-plugin') && !secretUsable)
       ? undefined
       : messagingBackplane
-        ? MESSAGING_BACKPLANE_CALL
+        ? messagingBackplaneCall(topicProject)
         : transactionalWrite
           ? seam === undefined
             ? TRANSACTIONAL_IDEMPOTENCY_CALL
@@ -5917,7 +6172,9 @@ async function addOne(
               ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
               : dimensions !== undefined
                 ? memoryVectorStoreCall(dimensions)
-                : backendCallRegistration(bare, backendArm, runtime);
+                : bare === 'openapi-plugin'
+                  ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
+                  : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
   // AuthPlugin call's object literal through the same merge a transport option
@@ -5933,7 +6190,11 @@ async function addOne(
     writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs || '{}' : undefined;
   // What a plain `setu add mail` writes: a later provider choice replaces it.
   const ownArgs =
-    bare === 'mail-plugin' ? callArgumentText(mailRegistration('log', runtime)) : undefined;
+    bare === 'mail-plugin'
+      ? callArgumentText(mailRegistration('log', runtime))
+      : bare === 'storage-plugin'
+        ? callArgumentText(storageRegistration('memory', runtime))
+        : undefined;
   // The one reader of the Workers messaging arm: whether the config's
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
@@ -5993,7 +6254,10 @@ async function addOne(
         // A mail provider whose call the CLI cannot build (sendgrid: an empty
         // API key stops the app at startup) keeps today's printed registration —
         // and never a bare MailPlugin() beside it.
-        (bare === 'mail-plugin' && backendArm !== 'log' && writtenArgs === undefined)
+        // The same for a cloud storage provider, which needs its bucket.
+        ((bare === 'mail-plugin' || bare === 'storage-plugin') &&
+          backendArm !== 'log' &&
+          writtenArgs === undefined)
           ? undefined
           : composingStarter(config)?.arms.has(bare) === true
             ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral, ownArgs)
@@ -6023,7 +6287,10 @@ async function addOne(
                       // transactional option merges into the configured call's
                       // literal; a spread or a computed key refuses, and the note
                       // below reports the option by hand.
-                      writtenArgs === undefined
+                      // A bare ValidationPlugin() stays: giving it the option would
+                      // change the error bodies the application already answers.
+                      // OpenApiPlugin() keeps its title for the same reason.
+                      writtenArgs === undefined || KEEPS_BARE_CALL.has(bare)
                       ? undefined
                       : (rewroteBareCall =
                           withUpgradedCall(
@@ -6069,7 +6336,11 @@ async function addOne(
       // a merge.
       if (signedValuesEdit !== undefined && imported === signedValuesEdit)
         signedValuesMerged = true;
-      configSource = imported ?? config;
+      const handlers =
+        bare === 'messaging-plugin' && imported !== undefined && runtime !== 'cloudflare-workers'
+          ? await messageHandlersWiring(deps, dir, imported, installedAfter)
+          : undefined;
+      configSource = handlers?.source ?? imported ?? config;
       openApiEdit = await bearerOpenApiEdit(
         configSource,
         bare,
@@ -6079,7 +6350,8 @@ async function addOne(
         if (cause instanceof ConfigParseTimeoutError) throw cause;
         return undefined;
       });
-      const contents = openApiEdit?.source ?? imported;
+      const contents = openApiEdit?.source ?? handlers?.source ?? imported;
+      if (handlers?.barrel !== undefined) edits.push(handlers.barrel);
       if (contents !== undefined) edits.push({ path: configPath, contents });
       configWired = imported !== undefined;
       configSource = contents ?? config;
@@ -6256,8 +6528,7 @@ async function addOne(
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);
     if (existingCompose === null) return EXIT_ERROR;
-    // Every file is create-only: an existing Compose file is never rewritten, so a
-    // service it lacks is printed for the developer to add (PR #519 review). A
+    // An existing Compose file gains only the service it lacks. A
     // batch creates the one file from every selected backing (§3.15), so the
     // request that creates it also carries the later requests' services.
     const projectName = await projectComposeName(deps.fs, dir);
@@ -6269,6 +6540,9 @@ async function addOne(
     }
     const missing =
       existingCompose === undefined ? undefined : missingComposeServices(existingCompose, selected);
+    const extended =
+      existingCompose === undefined ? undefined : withComposeServices(existingCompose, selected);
+    const toPaste = extended === undefined ? missing : undefined;
     const nameLine =
       existingCompose === undefined ? undefined : missingComposeName(existingCompose, projectName);
     if (nameLine !== undefined) {
@@ -6277,12 +6551,15 @@ async function addOne(
       );
       deps.log(nameLine);
     }
-    if (missing !== undefined) {
+    if (extended !== undefined) {
+      edits.push({ path: composePath, contents: extended });
+      deps.log(`  ${BROKER_COMPOSE_FILE} gains the ${selected.name} service.`);
+    } else if (toPaste !== undefined) {
       deps.log(
         `  ${BROKER_COMPOSE_FILE} exists and has no ${selected.name} service; add this under services: and keep the rest:`,
       );
       // Unprefixed: the block is printed at the file's own indentation, ready to paste.
-      for (const line of missing.split('\n')) deps.log(line);
+      for (const line of toPaste.split('\n')) deps.log(line);
     }
     // After the Compose plan: this run creates the file when it is absent, and an
     // existing one lacking the service has just been given the block to paste.
@@ -6298,7 +6575,7 @@ async function addOne(
         if (!(await planLocalServicesReadme(deps, dir, edits))) return EXIT_ERROR;
         const start = `docker compose -f ${BROKER_COMPOSE_FILE} up -d ${services.join(' ')}`;
         deps.log(
-          missing === undefined
+          toPaste === undefined
             ? `  Start ${label}: ${start}`
             : `  After adding that service, start ${label}: ${start}`,
         );
@@ -6390,6 +6667,46 @@ async function addOne(
         `  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: '${MAIL_FROM_PLACEHOLDER}' } })] });`,
       );
     }
+  }
+  if (bare === 'storage-plugin') {
+    for (const variable of STORAGE_ENV[backendArm] ?? []) {
+      const env = await planVariable(edits, variable, '');
+      if (!env.ok) return EXIT_ERROR;
+      if (env.envFile === undefined) unwritten.push(variable.name);
+    }
+    if (backendArm === 'local') {
+      for (const file of ['.gitignore', '.dockerignore'] as const)
+        if (
+          !(await planIgnoreEntries(
+            deps,
+            dir,
+            edits,
+            file,
+            [`/${LOCAL_STORAGE_FOLDER}/`],
+            'it holds uploaded files',
+            args.flags['dry-run'] === true,
+          ))
+        )
+          return EXIT_ERROR;
+      const manifest = runtime === 'deno' ? await denoManifest(deps, dir) : undefined;
+      if (manifest === null) return EXIT_ERROR;
+      if (manifest !== undefined) {
+        const path = joinPath(dir, manifest.file);
+        const planned = edits.findIndex((edit) => edit.path === path);
+        const base = edits[planned]?.contents ?? manifest.source;
+        const grant = withWriteGrant(base, `./${LOCAL_STORAGE_FOLDER}`);
+        if (grant.contents !== base) {
+          if (planned >= 0) edits.splice(planned, 1);
+          edits.push({ path, contents: grant.contents });
+        }
+        if (grant.byHand.length > 0)
+          readGrantNotes.push(
+            `  Add --allow-read=./${LOCAL_STORAGE_FOLDER} and --allow-write=./${LOCAL_STORAGE_FOLDER} to the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file}: without it the app does not start.`,
+          );
+      }
+    }
+    const note = STORAGE_NOTES[backendArm];
+    if (note !== undefined && (configWired || args.flags.provider !== undefined)) deps.log(note);
   }
   if (bare === 'mail-plugin') {
     const existing = configSource === undefined ? undefined : mailOptions(configSource);
@@ -6544,8 +6861,25 @@ async function addOne(
         )
           return EXIT_ERROR;
       }
-      // The tests write records, so they get a database of their own beside the developer's.
       const workspace = await workspaceMemberOf(deps.fs, dir);
+      // Only for the address this command writes: one the developer chose names a server that the
+      // local stack must not replace.
+      if (workspace !== undefined && schemaDialect === 'postgresql' && env.envFile !== undefined) {
+        const envPath = joinPath(dir, env.envFile);
+        const text =
+          edits.find((edit) => edit.path === envPath)?.contents ??
+          (await readProjectText(deps, envPath, env.envFile));
+        if (text === null) return EXIT_ERROR;
+        const held = dotenvSecret(text ?? '', 'DATABASE_URL', runtime);
+        if (held.kind === 'value' && held.value === config.localUrl) {
+          if (!(await planMemberPostgres(deps, workspace, edits))) return EXIT_ERROR;
+          writeRoot = workspace.root;
+          deps.log(
+            `  The workspace's docker/compose.yaml gives ${workspace.member.name} a PostgreSQL server of its own, ${memberPostgresService(workspace.member.name)}.`,
+          );
+        }
+      }
+      // The tests write records, so they get a database of their own beside the developer's.
       const testUrl = testDatabaseUrl(config.localUrl, workspace?.member.name);
       const testValues = await planTestSecrets(deps, {
         dir,
@@ -6987,7 +7321,7 @@ async function addOne(
     (args.flags.backplane === undefined || messagingBackplane) &&
     !brokerBackplane.some(([key]) => key === 'topic') &&
     (await messagingRunsOnNats(deps.fs, dir, configSource, args.flags.broker))
-      ? `  On NATS the realtime backplane needs a topic under app.; add ${BACKPLANE_TOPIC} beside transport: 'messaging' in setu.config.ts. Its default topic is outside the generated stream.`
+      ? `  On NATS the realtime backplane needs a topic under app.; add topic: '${realtimeTopic(topicProject)}' beside transport: 'messaging' in setu.config.ts. Its default topic is outside the generated stream.`
       : undefined;
   const armArgs =
     transportArgs !== undefined
@@ -7003,10 +7337,10 @@ async function addOne(
   // The registration to print for a chosen backend. The log arm is mail's default
   // rather than a choice: beside a registration that exists, there is none to print.
   const printedBackend = (): string | undefined =>
-    bare === 'mail-plugin' &&
-    backendArm === 'log' &&
     configSource !== undefined &&
-    mailOptions(configSource) !== undefined
+    ((bare === 'mail-plugin' && backendArm === 'log' && mailOptions(configSource) !== undefined) ||
+      // Storage in memory is the default too, whichever way it is registered.
+      (bare === 'storage-plugin' && backendArm === 'memory'))
       ? undefined
       : backendRegistration(bare, backendArm, runtime);
 
@@ -7402,7 +7736,7 @@ async function addOne(
     // exists, said only when the registration was actually written.
     if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
       deps.log(
-        "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+        '  The idle timeout closes a connection that is gone; a connected browser answers the check by itself.',
       );
     // Asked of the configuration as it was read: a call this run wrote is a first one.
     const registeredBefore =
@@ -8042,13 +8376,6 @@ const SIGNING_SECRET_DRAWS = 8;
  * contract is that it stays least-privilege.
  */
 const PERMISSION_NOTES: ReadonlyMap<string, readonly string[]> = new Map([
-  [
-    '@setu-ts/storage-plugin',
-    [
-      "  The 'local' provider writes files, so a Deno project needs --allow-write",
-      '  in its start task. Cloud providers (s3/gcs/azure/b2) do not.',
-    ],
-  ],
   [
     // The built-in `self` indicator reads the host name. Measured on a bare Deno
     // scaffold: without the flag `/health` answers `down`, so `/ready` fails too.

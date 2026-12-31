@@ -609,15 +609,15 @@ describe('setu workspace rpc', () => {
     expect(csrf).not.toContain("new RegExp('^/grpc(?:/|$)')");
   });
 
-  for (const [label, args, expected] of [
-    ['an unknown member', ['nope', 'grpc'], 'No workspace member "nope". Members: orders.'],
-    ['an unknown style', ['orders', 'rest'], 'Unknown RPC style "rest"'],
-    ['a missing style', ['orders'], 'Usage: setu workspace rpc <member> <http|grpc>'],
+  for (const [label, args, expected, code] of [
+    ['an unknown member', ['nope', 'grpc'], 'No workspace member "nope". Members: orders.', 1],
+    ['an unknown style', ['orders', 'rest'], 'Unknown RPC style "rest"', 2],
+    ['a missing style', ['orders'], 'Usage: setu workspace rpc <member> <http|grpc>', 2],
   ] as const) {
-    it(`refuses ${label} with a usage error`, async () => {
+    it(`refuses ${label} with exit code ${code}`, async () => {
       const ws = await workspace();
       const result = await ws.run(['workspace', 'rpc', ...args]);
-      expect(result.code).toBe(2);
+      expect(result.code).toBe(code);
       expect(result.err).toContain(expected);
     });
   }

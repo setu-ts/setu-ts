@@ -147,6 +147,11 @@ async function workspaceTransportModule(fs: IFileSystem, dir: string): Promise<s
     : (await memberTransportModule(fs, found.root, found.manifest, found.member)).contents;
 }
 
+/** Whether this run only plans: a dry run, or a check that nothing needs rewriting. */
+function planOnly(args: ParsedArgs): boolean {
+  return args.flags['dry-run'] === true || args.flags.check === true;
+}
+
 /** Plans, formats and transactionally writes the same barrels as generate. */
 export async function runSyncCommand(
   args: ParsedArgs,
@@ -172,7 +177,7 @@ export async function runSyncCommand(
   return await runWithProjectLock(
     deps,
     dir,
-    args.flags['dry-run'] !== true && args.flags.help !== true && args.flags.h !== true,
+    !planOnly(args) && args.flags.help !== true && args.flags.h !== true,
     'sync',
     () => syncUnlocked(args, deps),
   );
@@ -192,6 +197,7 @@ export async function runSyncCommand(
  * @param dir - The workspace root, as the member pass classified it (never re-detected, so a
  *   manifest deleted between the passes is refused rather than skipped)
  * @param code - The exit code members already reported
+ * @param drift - Set when a dry run finds a file the real run would change
  * @returns The combined exit code
  */
 async function regenerateRootManagedFiles(
@@ -199,6 +205,7 @@ async function regenerateRootManagedFiles(
   deps: ICheckDependencies,
   dir: string,
   code: number,
+  drift: { found: boolean },
 ): Promise<number> {
   const read = await readWorkspaceManifest(deps.fs, dir);
   // The manifest read for the members but fails now (it changed mid-run):
@@ -213,7 +220,7 @@ async function regenerateRootManagedFiles(
     .map((file) => ({ ...file, path: joinPath(dir, file.path) }));
   // A dry run never reaches the writer, so it checks the signal itself, after
   // the formatting — which it skips when Ctrl-C already came during the member pass.
-  const dryRun = args.flags['dry-run'] === true;
+  const dryRun = planOnly(args);
   const formatted =
     dryRun && deps.interrupt?.aborted === true
       ? files
@@ -227,7 +234,7 @@ async function regenerateRootManagedFiles(
       // The same containment check the writer runs first, so a plan the real run
       // refuses (a linked member's discovery module) is refused here too.
       await preflightWrites(deps.fs, formatted, dir);
-      const dry = await reportDryRunPlan(deps, formatted);
+      const dry = await reportDryRunPlan(deps, formatted, undefined, drift);
       return Math.max(code, dry);
     }
     const outcomes = await writeFiles(deps.fs, formatted, {
@@ -251,10 +258,13 @@ async function regenerateRootManagedFiles(
 /** Reconciles workspace members beneath the callers single lock. */
 async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise<number> {
   if (args.flags.help === true || args.flags.h === true) {
-    deps.log('Usage: setu sync [--dir <path>] [--dry-run]');
+    deps.log('Usage: setu sync [--dir <path>] [--dry-run | --check]');
     deps.log('  --dir <path>  Sync this project or workspace instead of the CWD');
     deps.log(
       '  --dry-run     Print the file plan and the findings a sync would leave, write nothing',
+    );
+    deps.log(
+      '  --check       The same as --dry-run, and exit 1 when a sync would change a file (for CI)',
     );
     return EXIT_OK;
   }
@@ -262,7 +272,8 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   // One set per invocation, as in `setu check`: the first finding of an id
   // prints its Docs and Repair lines once, across every member of the run.
   const seen = new Set<string>();
-  const dryRun = args.flags['dry-run'] === true;
+  const dryRun = planOnly(args);
+  const drift = { found: false };
   const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
   // Before any member is touched: the root pass writes into every listed member, so
   // one whose folder is gone would come back as a folder holding two generated files.
@@ -317,7 +328,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
             );
             if (dryRun) {
               // A refused target ends the run here, as the write's refusal does.
-              const code = await reportDryRunPlan(deps, formatted, dir);
+              const code = await reportDryRunPlan(deps, formatted, dir, drift);
               if (code !== EXIT_OK) return code;
             } else {
               const outcomes = await writeFiles(deps.fs, formatted, {
@@ -461,7 +472,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
         };
         if (dryRun) {
-          const code = await reportDryRunPlan(deps, formatted, dir);
+          const code = await reportDryRunPlan(deps, formatted, dir, drift);
           // A refused plan writes nothing, and neither run prints findings then.
           if (code !== EXIT_OK) return code;
           return await reportRemaining(await plannedFileSystem(deps.fs, formatted));
@@ -511,6 +522,11 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   if (code === EXIT_INTERRUPTED) return code;
   // Only the root forEachProject classified, and only when it did not already
   // refuse (and report) the manifest.
-  if (!outcome.workspaceRoot || outcome.manifestRefused) return code;
-  return await regenerateRootManagedFiles(args, deps, dir, code);
+  const result =
+    !outcome.workspaceRoot || outcome.manifestRefused
+      ? code
+      : await regenerateRootManagedFiles(args, deps, dir, code, drift);
+  if (args.flags.check !== true || !drift.found || result === EXIT_INTERRUPTED) return result;
+  deps.error('Files the CLI writes are out of date. Run setu sync and commit the result.');
+  return EXIT_ERROR;
 }

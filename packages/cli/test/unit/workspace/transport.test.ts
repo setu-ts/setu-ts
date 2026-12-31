@@ -206,7 +206,7 @@ describe('the broker registry', () => {
       // broker creates, and the one setting outside the set.
       expect(brokerSpec('nats').connection?.note).toContain('must start with `app.`');
       expect(brokerSpec('nats').connection?.note).toContain('MESSAGING');
-      expect(brokerSpec('nats').connection?.note).toContain("topic: 'app.realtime'");
+      expect(brokerSpec('nats').connection?.note).toContain("topic: 'app.orders.realtime'");
     });
 
     // §3.16: the note now names how request-reply reaches the emulator — the

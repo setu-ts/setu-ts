@@ -2538,7 +2538,7 @@ it('reports a scalar failure from the application log and refuses an unnamed roo
       log: () => {},
       error: h.err.sink,
     }),
-  ).toBe(2);
+  ).toBe(1);
 });
 
 it('moves a root-directory file without trying to create an empty parent path', async () => {

@@ -40,7 +40,7 @@ import {
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
-import { brokerSpec } from '../workspace/transport.ts';
+import { brokerSpec, memberPostgresService } from '../workspace/transport.ts';
 import {
   assertInsideProject,
   type GeneratedFile,
@@ -108,6 +108,40 @@ export function withEnvVariable(
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   const separator = text === '' || text.endsWith('\n') ? '' : newline;
   return `${text}${separator}${newline}# ${variable.description}${newline}${variable.name}=${value}${newline}`;
+}
+
+/** A line that assigns the variable nothing: `NAME=`, `NAME=""` or `export NAME=''`. */
+function emptyAssignment(name: string): RegExp {
+  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=)[ \\t]*(?:""|'')?[ \\t]*$`);
+}
+
+/**
+ * The dotenv text with a secret written into its one empty assignment, as a
+ * copied `.env.example` has it.
+ *
+ * @param text - The dotenv file's contents
+ * @param name - The variable
+ * @param value - The secret to write
+ * @returns The filled text, or `undefined` when no line assigns the variable
+ *   nothing, or another line assigns it too
+ * @since 0.15.0
+ */
+export function withFilledSecret(text: string, name: string, value: string): string | undefined {
+  const lines = text.split('\n');
+  const assigning = lines.filter(
+    (line) => !line.trimStart().startsWith('#') && assignedEnvValue(line, name) !== undefined,
+  );
+  const at = lines.findIndex((line) => emptyAssignment(name).test(line.replace(/\r$/, '')));
+  if (at < 0 || assigning.length !== 1) return undefined;
+  const line = lines[at]!;
+  lines[at] = `${line.slice(0, line.indexOf('=') + 1)}${value}${line.endsWith('\r') ? '\r' : ''}`;
+  const filled = lines.join('\n');
+  try {
+    // A line inside another variable's quoted value assigns nothing.
+    return parseEnv(filled)[name] === value ? filled : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -223,7 +257,11 @@ export async function planEnvVariableAt(
     const pending = edits.findIndex((edit) => edit.path === path);
     const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
     if (file === envFile) localText = base;
-    const contents = withEnvVariable(base, [variable], localValue);
+    const contents =
+      withEnvVariable(base, [variable], localValue) ??
+      (file === envFile && variable.generated === 'secret'
+        ? withFilledSecret(base, variable.name, localValue)
+        : undefined);
     // The local file holds the value, so it is created owner-only (M140c); the
     // committed example is not.
     if (contents !== undefined) {
@@ -706,6 +744,83 @@ function isManifestRecord(value: unknown): value is WorkspaceManifest {
 }
 
 /**
+ * The workspace manifest this run will leave: the one it already plans to write, else the one on
+ * disk.
+ *
+ * @returns The manifest, or `undefined` after reporting planned text that is not one
+ */
+function plannedManifest(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  edits: readonly GeneratedFile[],
+): WorkspaceManifest | undefined {
+  const pending = edits.find((edit) => edit.path === joinPath(workspace.root, WORKSPACE_MANIFEST));
+  if (pending === undefined) return workspace.manifest;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(pending.contents);
+  } catch {
+    deps.error(
+      `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
+    );
+    return undefined;
+  }
+  if (isManifestRecord(parsed)) return parsed;
+  deps.error(
+    `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
+  );
+  return undefined;
+}
+
+/** Plans the workspace manifest, replacing an edit this run already holds for it. */
+function planManifest(
+  workspace: IWorkspaceEnvFileMember,
+  manifest: WorkspaceManifest,
+  edits: GeneratedFile[],
+): void {
+  const path = joinPath(workspace.root, WORKSPACE_MANIFEST);
+  const pending = edits.find((edit) => edit.path === path);
+  const edit = { path, contents: renderWorkspaceManifest(manifest) };
+  if (pending === undefined) edits.push(edit);
+  else edits.splice(edits.indexOf(pending), 1, edit);
+}
+
+/**
+ * Gives a member a PostgreSQL server in the workspace's local stack, and records it so every later
+ * render keeps it.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param edits - The run's planned files
+ * @returns `false` after reporting why it cannot, so the run must stop before anything is written
+ */
+export async function planMemberPostgres(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
+  const { name } = workspace.member;
+  const service = memberPostgresService(name);
+  if (manifest.members.some((member) => member.name === service)) {
+    deps.error(
+      `The database of ${name} would run as the Compose service "${service}", which is already a member's name. Nothing was written.`,
+    );
+    return false;
+  }
+  const next: WorkspaceManifest = {
+    ...manifest,
+    members: manifest.members.map((member) =>
+      member.name === name ? { ...member, postgres: true } : member,
+    ),
+  };
+  if (manifest.members.some((member) => member.name === name && member.postgres !== true))
+    planManifest(workspace, next, edits);
+  return await planRenderedContainerFiles(deps, workspace.root, next, edits);
+}
+
+/**
  * Records a member's database files in its `deploy.dockerignore` and regenerates
  * the root container artifacts that read it.
  *
@@ -738,29 +853,8 @@ export async function planMemberDatabaseIgnores(
   dryRun: boolean,
   edits: GeneratedFile[],
 ): Promise<boolean> {
-  const manifestPath = joinPath(workspace.root, WORKSPACE_MANIFEST);
-  const pending = edits.find((edit) => edit.path === manifestPath);
-  let manifest = workspace.manifest;
-  if (pending !== undefined) {
-    // The pending edit's rendered text is what this run writes, so the member's
-    // rules extend it rather than the manifest on disk, which lacks the change.
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(pending.contents);
-    } catch {
-      deps.error(
-        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
-      );
-      return false;
-    }
-    if (!isManifestRecord(parsed)) {
-      deps.error(
-        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
-      );
-      return false;
-    }
-    manifest = parsed;
-  }
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
   const member = manifest.members.find((entry) => entry.name === workspace.member.name);
   const existing = member?.deploy?.dockerignore ?? [];
   const wanted: string[] = [];
@@ -779,9 +873,7 @@ export async function planMemberDatabaseIgnores(
       }
     : manifest;
   if (recorded) {
-    const edit = { path: manifestPath, contents: renderWorkspaceManifest(next) };
-    if (pending === undefined) edits.push(edit);
-    else edits.splice(edits.indexOf(pending), 1, edit);
+    planManifest(workspace, next, edits);
     if (!dryRun)
       deps.log(
         `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: it is the local SQLite database.`,

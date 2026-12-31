@@ -1,0 +1,146 @@
+/** What the project's own files under `src/` say about its registrations. @module */
+import type { IFileSystem } from '@setu-ts/common';
+import { joinPath } from '../utils/file-writer.ts';
+import { identifierName, isNode, nodeList, type AstNode } from './ast.ts';
+import { readBarrel } from './barrel-drift.ts';
+import {
+  loadConfigParser,
+  parseFile,
+  reserveConfigParseBytes,
+  type ConfigParseBudget,
+} from './config-ast.ts';
+import type { Finding } from './diagnose.ts';
+import { referenceMask } from './reference-mask.ts';
+
+/** Files read in one check: far more than a project keeps under `src/`. */
+const MAX_FILES = 2_000;
+/** Directory levels walked below `src/`. */
+const MAX_DEPTH = 16;
+
+/** The project's sources, and whether every file was read. */
+interface ProjectSources {
+  readonly files: ReadonlyMap<string, string>;
+  readonly complete: boolean;
+}
+
+/**
+ * Reads the TypeScript files under `src/`, tests and declarations left out.
+ *
+ * @param fs - The project filesystem
+ * @param dir - The project root
+ * @returns The sources by project-relative path
+ */
+export async function readProjectSources(fs: IFileSystem, dir: string): Promise<ProjectSources> {
+  const files = new Map<string, string>();
+  let complete = true;
+  const walk = async (directory: string, depth: number): Promise<void> => {
+    let entries: readonly string[];
+    try {
+      entries = await fs.readdir(joinPath(dir, directory));
+    } catch {
+      return;
+    }
+    for (const entry of [...entries].sort()) {
+      const path = `${directory}/${entry}`;
+      if (entry.startsWith('.') || entry === 'node_modules') continue;
+      if (!/\.tsx?$/.test(entry)) {
+        if (entry.includes('.')) continue;
+        if (depth === MAX_DEPTH) complete = false;
+        else await walk(path, depth + 1);
+        continue;
+      }
+      if (/\.(?:test|d)\.tsx?$/.test(entry)) continue;
+      if (files.size === MAX_FILES) {
+        complete = false;
+        return;
+      }
+      const read = await readBarrel(fs, dir, joinPath(dir, path));
+      if (read.kind === 'source') files.set(path, read.source);
+      else complete = false;
+    }
+  };
+  await walk('src', 0);
+  return { files, complete };
+}
+
+/**
+ * Whether a file under `src/` calls the factory `setu.config.ts` lacks. The call
+ * must be of the package's own export, imported in that file.
+ *
+ * @param finding - A finding about the configuration
+ * @param sources - The project's sources
+ * @returns True when another file registers the plugin
+ */
+export function registeredInAnotherFile(finding: Finding, sources: ProjectSources): boolean {
+  // A call whose result is thrown away in the configuration is wrong wherever else it is called.
+  if (finding.kind !== 'plugin-unregistered' || finding.line !== undefined) return false;
+  const imported = new RegExp(`from\\s*['"]@setu-ts/${finding.pkg}['"]`);
+  const called = new RegExp(`(?<![\\w$.])${finding.symbol}\\s*\\(`);
+  return [...sources.files.values()].some(
+    (source) =>
+      source.includes(finding.symbol) &&
+      imported.test(source) &&
+      called.test(referenceMask(source) ?? ''),
+  );
+}
+
+/** The gateway classes a file declares at its top level, exported or not. */
+function gatewayClasses(program: AstNode): readonly { name: string; line: number }[] {
+  return nodeList(program.body).flatMap((statement) => {
+    const declaration = isNode(statement.declaration) ? statement.declaration : statement;
+    if (declaration.type !== 'ClassDeclaration') return [];
+    const decorated = [...nodeList(declaration.decorators), ...nodeList(statement.decorators)].some(
+      ({ expression }) =>
+        isNode(expression) &&
+        expression.type === 'CallExpression' &&
+        identifierName(expression.callee) === 'Gateway',
+    );
+    const name = identifierName(declaration.id);
+    if (!decorated || name === undefined) return [];
+    const loc = declaration.loc as { readonly start?: { readonly line?: number } } | undefined;
+    return [{ name, line: loc?.start?.line ?? 1 }];
+  });
+}
+
+/**
+ * Finds the `@Gateway` classes nothing registers: a class named by no other file
+ * and nowhere else in its own. The generated ingress list takes one class per
+ * file, so a second one there is served only when the project lists it itself.
+ *
+ * @param sources - The project's sources
+ * @param config - The text of `setu.config.ts`
+ * @param budget - The diagnosis-wide parser budget
+ * @returns One finding per class; none unless every source could be read
+ */
+export async function unlistedGateways(
+  sources: ProjectSources,
+  config: string,
+  budget: ConfigParseBudget,
+): Promise<readonly Finding[]> {
+  if (!sources.complete) return [];
+  const candidates = [...sources.files].filter(
+    ([, source]) => source.includes('@Gateway') && source.includes('@setu-ts/decorator-plugin'),
+  );
+  if (candidates.length === 0) return [];
+  const parser = await loadConfigParser();
+  const code = new Map(
+    [['setu.config.ts', config] as const, ...sources.files].map(([path, source]) => [
+      path,
+      referenceMask(source) ?? source,
+    ]),
+  );
+  const findings: Finding[] = [];
+  for (const [path, source] of candidates) {
+    if (!reserveConfigParseBytes(budget, source)) continue;
+    const parsed = parseFile(parser, source, path.endsWith('x'), path);
+    if (parsed === undefined) continue;
+    for (const { name, line } of gatewayClasses(parsed.program)) {
+      const mention = new RegExp(`(?<![\\w$])${name.replaceAll('$', '\\$')}(?![\\w$])`, 'g');
+      const named = [...code].some(
+        ([file, text]) => (text.match(mention)?.length ?? 0) > (file === path ? 1 : 0),
+      );
+      if (!named) findings.push({ kind: 'gateway-unlisted', path, symbol: name, line });
+    }
+  }
+  return findings;
+}

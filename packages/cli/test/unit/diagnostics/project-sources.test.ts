@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import { createConfigParseBudget } from '../../../src/diagnostics/config-ast.ts';
+import type { Finding } from '../../../src/diagnostics/diagnose.ts';
+import {
+  readProjectSources,
+  registeredInAnotherFile,
+  unlistedGateways,
+} from '../../../src/diagnostics/project-sources.ts';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
+
+const sourcesOf = (files: Readonly<Record<string, string>>) =>
+  readProjectSources(
+    createFakeFs(Object.fromEntries(Object.entries(files).map(([k, v]) => [`/p/${k}`, v]))),
+    '/p',
+  );
+
+describe('readProjectSources', () => {
+  it('reads the TypeScript files under src/, without tests, declarations and other files', async () => {
+    const { files, complete } = await sourcesOf({
+      'src/a.ts': '1',
+      'src/deep/b.tsx': '2',
+      'src/a.test.ts': '3',
+      'src/types.d.ts': '4',
+      'src/data.json': '5',
+      'src/.hidden/c.ts': '6',
+      'src/node_modules/d.ts': '7',
+      'setu.config.ts': '8',
+    });
+    expect([...files.keys()]).toEqual(['src/a.ts', 'src/deep/b.tsx']);
+    expect(complete).toBe(true);
+  });
+
+  it('says when it stopped before the end', async () => {
+    const deep = `src/${'d/'.repeat(20)}a.ts`;
+    expect((await sourcesOf({ [deep]: '1' })).complete).toBe(false);
+    const many = Object.fromEntries(
+      Array.from({ length: 2_001 }, (_, index) => [`src/f${index}.ts`, '']),
+    );
+    const read = await sourcesOf(many);
+    expect(read.complete).toBe(false);
+    expect(read.files.size).toBe(2_000);
+  });
+
+  it('reads nothing from a project without src/', async () => {
+    expect(await sourcesOf({ 'main.ts': '' })).toEqual({ files: new Map(), complete: true });
+  });
+});
+
+describe('registeredInAnotherFile', () => {
+  const finding: Finding = {
+    kind: 'plugin-unregistered',
+    pkg: 'cache-plugin',
+    symbol: 'CachePlugin',
+  };
+  const IMPORT = "import { CachePlugin } from '@setu-ts/cache-plugin';\n";
+
+  it.each([
+    ['a call of the imported factory', `${IMPORT}export const cache = () => CachePlugin();`, true],
+    ['an import alone', `${IMPORT}export { CachePlugin };`, false],
+    ['a call in a comment', `${IMPORT}// CachePlugin()`, false],
+    ['a call in a string', `${IMPORT}const text = 'CachePlugin()';`, false],
+    ['another module’s factory', "import { CachePlugin } from './mine.ts';\nCachePlugin();", false],
+    ['another name that ends the same', `${IMPORT}myCachePlugin();`, false],
+  ])('%s', async (_label, source, registered) => {
+    expect(registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
+  it('keeps a finding about a call the configuration throws away', async () => {
+    const sources = await sourcesOf({ 'src/x.ts': `${IMPORT}CachePlugin();` });
+    expect(registeredInAnotherFile({ ...finding, line: 4 }, sources)).toBe(false);
+  });
+});
+
+describe('unlistedGateways', () => {
+  const IMPORT = "import { Gateway } from '@setu-ts/decorator-plugin';\n";
+  const gateway = (name: string) => `@Gateway('/ws')\nexport class ${name} {}\n`;
+  const run = async (files: Readonly<Record<string, string>>, config = '') =>
+    unlistedGateways(await sourcesOf(files), config, createConfigParseBudget());
+
+  it('reports a second gateway in a file whose first is listed', async () => {
+    expect(
+      await run({
+        'src/ingress/chat.ingress.ts': IMPORT + gateway('Chat') + gateway('Feed'),
+        'src/ingress/index.ts':
+          "import { Chat } from './chat.ingress.ts';\nexport const X = [Chat];",
+      }),
+    ).toEqual([
+      { kind: 'gateway-unlisted', path: 'src/ingress/chat.ingress.ts', symbol: 'Feed', line: 4 },
+    ]);
+  });
+
+  it.each([
+    ['named in the configuration', { 'src/a.ts': IMPORT + gateway('Feed') }, 'ingress: [Feed]'],
+    ['named again in its own file', { 'src/a.ts': `${IMPORT}${gateway('Feed')}list(Feed);` }, ''],
+    ['another package’s decorator', { 'src/a.ts': gateway('Feed') }, ''],
+    ['a class without the decorator', { 'src/a.ts': `${IMPORT}export class Feed {}` }, ''],
+    ['a file that does not parse', { 'src/a.ts': `${IMPORT}@Gateway( class {` }, ''],
+    ['an unnamed class', { 'src/a.ts': `${IMPORT}@Gateway('/ws')\nexport default class {}` }, ''],
+  ])('leaves a gateway %s', async (_label, files, config) => {
+    expect(await run(files, config)).toEqual([]);
+  });
+
+  it('reports nothing when a source could not be read', async () => {
+    const sources = await sourcesOf({ 'src/a.ts': IMPORT + gateway('Feed') });
+    expect(
+      await unlistedGateways({ ...sources, complete: false }, '', createConfigParseBudget()),
+    ).toEqual([]);
+  });
+
+  it('reports nothing once the parser budget is spent', async () => {
+    const sources = await sourcesOf({ 'src/a.ts': IMPORT + gateway('Feed') });
+    expect(await unlistedGateways(sources, '', { usedBytes: 0, limitBytes: 0 })).toEqual([]);
+  });
+});

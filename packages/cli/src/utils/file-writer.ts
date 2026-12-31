@@ -810,11 +810,32 @@ export async function classifyFiles(
       outcomeFor(
         file.path,
         await previousBytes(fs, file.path),
-        file.bytes ?? encoder.encode(file.contents),
+        file.bytes ?? encoder.encode(await withDiskLineEnds(fs, file)),
       ),
     );
   }
   return outcomes;
+}
+
+/**
+ * A text file's contents with the line ends its copy on disk uses, so a project
+ * checked out with Windows line ends keeps them.
+ *
+ * @param fs - The filesystem
+ * @param file - The planned file
+ * @returns The contents, with `\r\n` when every line on disk ends that way
+ */
+async function withDiskLineEnds(fs: IFileSystem, file: GeneratedFile): Promise<string> {
+  let disk: string;
+  try {
+    disk = new TextDecoder().decode(await previousBytes(fs, file.path));
+  } catch {
+    // The write itself reports a target it may not read or replace.
+    return file.contents;
+  }
+  return disk.includes('\r\n') && !/(?<!\r)\n/.test(disk)
+    ? file.contents.replace(/\r?\n/g, '\r\n')
+    : file.contents;
 }
 
 /** The outcome of a file the developer edited, or `undefined` when the CLI may write it. */
@@ -883,6 +904,7 @@ export async function refusedDryRunContainment(
  * @param files - The planned files
  * @param root - The root the real run writes under; omitted only by a caller
  *   that runs {@linkcode preflightWrites} itself
+ * @param drift - Set to `found` when the real run would create or change a file
  * @returns The error exit code for a refusal, otherwise the success exit code
  */
 export async function reportDryRunPlan(
@@ -893,6 +915,7 @@ export async function reportDryRunPlan(
   },
   files: readonly GeneratedFile[],
   root?: string,
+  drift?: { found: boolean },
 ): Promise<number> {
   if (root !== undefined && (await refusedDryRunContainment(deps, files, root))) return EXIT_ERROR;
   const existing = await findExisting(deps.fs, files);
@@ -904,6 +927,8 @@ export async function reportDryRunPlan(
   }
   for (const outcome of await classifyFiles(deps.fs, files)) {
     deps.log(formatDryRunOutcome(outcome));
+    if (drift !== undefined && outcome.outcome !== 'unchanged' && outcome.outcome !== 'kept')
+      drift.found = true;
   }
   return EXIT_OK;
 }
@@ -1021,7 +1046,7 @@ async function writeBatch(
         // A create-only target kept during preflight may have disappeared since.
         if (file.createOnly === true) await assertInsideProject(fs, options.root, file.path);
         await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
-        const bytes = file.bytes ?? encoder.encode(file.contents);
+        const bytes = file.bytes ?? encoder.encode(await withDiskLineEnds(fs, file));
         let before: Uint8Array | undefined;
         if (file.createOnly === true && fs.createNewFile !== undefined) {
           // An exclusive create, not a check-then-write: the kernel publishes the

@@ -265,7 +265,7 @@ describe('setu client', () => {
       Promise.resolve().then(() =>
         path.startsWith('/app/src') ? path.replace('/app/src', '/elsewhere') : '/app',
       );
-    expect(await h.run()).toBe(2);
+    expect(await h.run()).toBe(1);
     expect(h.err.join('\n')).toContain('symbolic link');
     expect(h.loadApp).not.toHaveBeenCalled();
   });

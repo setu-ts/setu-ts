@@ -77,7 +77,7 @@ A module is one folder per feature, holding its controller, service, shapes and 
 ```
 src/modules/orders/
 ├── index.ts                      # CLI-owned; exports registerOrdersModule(router, services?)
-├── orders.controller.ts          # GET /orders, GET /orders/:id, POST /orders (201), PATCH /orders/:id
+├── orders.controller.ts          # list, get, create (201), update and delete (204) under /orders
 ├── orders.service.ts             # an in-memory Map keyed by id; the JSDoc says to replace it with a repository
 ├── orders.module.ts              # class-based only: @Module({ controllers, providers })
 ├── orders.schemas.ts             # only when @setu-ts/validation-plugin is installed
@@ -86,7 +86,13 @@ src/modules/orders/
 src/modules/index.ts              # CLI-owned; registerModules(router, services?), and MODULES class-based
 ```
 
-- Replace the in-memory service with a repository. A request for a missing id answers `404`.
+- Replace the in-memory service with a repository; its functions already return promises. The
+  [tutorial](./tutorial.md) shows the change.
+- One record is named in the singular: `orders` gives `getOrder`, `CreateOrderBody` and an `Order`
+  schema in the OpenAPI document. A list answers `{ items, total }`, where `total` counts every
+  record. A missing id answers `404`.
+- A name whose path an installed plugin serves is refused: `docs` with OpenAPI, `metrics` with
+  metrics, `health`, `live` and `ready` with health.
 - `--fields` names the record's fields instead of the default `name`. Types are `string`, `number`
   and `boolean`; a trailing `?` marks a field optional. Quote the list in a shell that globs `?`, as
   zsh does: `--fields 'title:string,note:string?'`.
@@ -520,7 +526,8 @@ module.
 - Modules generated before `@Module` declarations have no `<name>.module.ts`. The next generate
   reports each such directory, and the regenerated barrel keeps the deprecated `MODULE_CONTROLLERS`
   and `MODULE_SERVICES` exports so the config keeps working. Add the declaration (or delete and
-  regenerate the module), then pass `modules: [...MODULES]` and drop the deprecated arrays.
+  regenerate the module), then pass `modules: [...MODULES]` and drop the deprecated arrays; the
+  barrel stops exporting them once every module has a declaration.
 
 ### Realtime
 

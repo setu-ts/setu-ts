@@ -5,7 +5,7 @@ import type { BuildOptions, BuildResult, Metafile } from 'esbuild';
 import type { IFileSystem } from '@setu-ts/common';
 import { stringFlag, type ParsedArgs } from '../args.ts';
 import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
-import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from '../constants.ts';
+import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
 import type { ICheckDependencies } from './check.ts';
 import { runCheckCommand } from './check.ts';
 import {
@@ -165,7 +165,7 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
   const sourceMaps = process.env['SETU_SOURCE_MAPS'];
   if (sourceMaps !== undefined && sourceMaps !== '' && sourceMaps !== 'off') {
     deps.error(sourceMapsRefusal(sourceMaps));
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   const emitSourceMaps = sourceMaps !== 'off';
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
@@ -187,7 +187,7 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
     const project = await detectProject(deps.fs, dir);
     if (project.kind === 'workspace-root') {
       deps.error('setu build requires a workspace member; use setu build --dir apps/<member>.');
-      return EXIT_USAGE;
+      return EXIT_ERROR;
     }
     if (project.kind === 'none') {
       deps.error(
@@ -207,7 +207,7 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
         'cloudflare-workers': 'wrangler deploy',
       };
       deps.error(`setu build supports Node projects; for ${runtime}, run ${instead[runtime]}.`);
-      return EXIT_USAGE;
+      return EXIT_ERROR;
     }
     if ((await runCheckCommand({ positionals: [], flags: { dir } }, deps)) !== EXIT_OK)
       return EXIT_ERROR;

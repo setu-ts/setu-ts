@@ -15,7 +15,7 @@ import {
   joinPath,
   readExistingText,
 } from '../utils/file-writer.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { failureText, isMissingPath } from '../utils/filesystem-errors.ts';
 import { escapeName } from '../utils/names.ts';
 import { type AdoptedFile, moveFile } from './adopt.ts';
 
@@ -118,7 +118,12 @@ export async function writeAdoptRecord(
   const path = joinPath(project, ADOPT_RECORD);
   await assertInsideProject(fs, project, path);
   await fs.mkdir(joinPath(project, '.setu-ts'), { recursive: true });
-  await fs.writeFile(path, new TextEncoder().encode(`${JSON.stringify(record)}\n`));
+  try {
+    await fs.writeFile(path, new TextEncoder().encode(`${JSON.stringify(record)}\n`));
+  } catch (cause) {
+    // Node reports a full disk without the path.
+    throw new Error(`${ADOPT_RECORD}: ${failureText(cause)}`, { cause });
+  }
 }
 
 /**

@@ -333,7 +333,7 @@ export async function applyTransportChange(
         manifest.manifest.members.map((m) => escapeName(m.name)).join(', ') || 'none'
       }.`,
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   const reconciliation = await reconcileMembers(deps.fs, dir, manifest.manifest);
   if (!reconciliation.ok) {

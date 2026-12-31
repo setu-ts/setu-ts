@@ -34,21 +34,26 @@ async function applyFile(project: string, fence: Fence): Promise<void> {
     return;
   }
   const [instruction, ...body] = lines;
-  const rule = /^\/\/ (insert before|insert after|replace): (.+)$/.exec(instruction ?? '');
+  const rule = /^\/\/ (insert before|insert after|replace|replace in both places): (.+)$/.exec(
+    instruction ?? '',
+  );
   if (rule === null) throw new Error(`${location(fence)}: expected a file edit instruction`);
   const [, action, anchor] = rule;
   const source = (await readFile(target, 'utf8')).split('\n');
   const matches = source.flatMap((line, index) => (line === anchor ? [index] : []));
-  if (matches.length !== 1) {
+  const wanted = action === 'replace in both places' ? 2 : 1;
+  if (matches.length !== wanted) {
     throw new Error(
-      `${location(fence)}: ${path} needs one matching line for ${JSON.stringify(anchor)}; found ${matches.length}`,
+      `${location(fence)}: ${path} needs ${wanted} matching line(s) for ${JSON.stringify(anchor)}; found ${matches.length}`,
     );
   }
-  source.splice(
-    matches[0]! + (action === 'insert after' ? 1 : 0),
-    action === 'replace' ? 1 : 0,
-    ...body,
-  );
+  for (const match of matches.toReversed()) {
+    source.splice(
+      match + (action === 'insert after' ? 1 : 0),
+      action?.startsWith('replace') ? 1 : 0,
+      ...body,
+    );
+  }
   await writeFile(target, source.join('\n'));
 }
 
@@ -194,7 +199,7 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
               url: 'https://example.com',
               note: null,
             });
-            expect(JSON.parse(list!)).toEqual({ items: [bookmark] });
+            expect(JSON.parse(list!)).toEqual({ items: [bookmark], total: 1 });
             expect(status).toBe('401');
             return bookmark;
           },

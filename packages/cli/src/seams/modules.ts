@@ -17,7 +17,12 @@ import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratorMode } from '../utils/generator-mode.ts';
 import { renderImport, seamNames, type SeamArtifacts } from './seam-spec.ts';
 import { templateIdentifiers } from '../utils/template-identifiers.ts';
-import { FUNCTION_CONTROLLER_ARTIFACTS, routeRegistrarSymbol } from './http.ts';
+import {
+  FUNCTION_CONTROLLER_ARTIFACTS,
+  REGISTRAR_LIST_CALLS,
+  renderRegistrarList,
+  routeRegistrarSymbol,
+} from './http.ts';
 
 /** Application-level functional module registrar. */
 export const REGISTER_MODULES_EXPORT = 'registerModules';
@@ -49,6 +54,9 @@ function renderRegistrar(
   entries: readonly { readonly symbol: string; readonly from: string }[],
   reExports = '',
   service?: ModuleServiceRegistration,
+  // A module's own controllers may be hand-written with one parameter; the
+  // module indexes the application barrel calls are the CLI's own.
+  handWritten = true,
 ): string {
   // Through renderImport, so the specifiers sort the way `deno fmt` sorts them:
   // a Deno project is written as rendered and must pass its own `fmt --check`.
@@ -81,14 +89,17 @@ function renderRegistrar(
           '  }',
           `  services.register(${service.token}, requestService(${own.local(service.factory, `${service.kebab}ModuleService`)}));`,
         ];
-  const calls = entries.map((entry) => `  ${entry.symbol}(router, services);`);
+  const listed = handWritten && entries.length > 0;
+  const calls = listed
+    ? [REGISTRAR_LIST_CALLS]
+    : entries.map((entry) => `  ${entry.symbol}(router, services);`);
   const body =
     registration.length + calls.length === 0
       ? '  void router;\n  void services;'
       : [...registration, ...(calls.length === 0 ? ['  void router;'] : calls)].join('\n');
   return `${MODULE_INDEX_MARKER}
 ${commonImport}
-${serviceImports}${entries.map((entry) => `import { ${entry.symbol} } from '${entry.from}';\n`).join('')}${reExports}
+${serviceImports}${entries.map((entry) => `import { ${entry.symbol} } from '${entry.from}';\n`).join('')}${reExports}${listed ? `\n${renderRegistrarList(entries.map((entry) => entry.symbol))}\n` : ''}
 /** Registers the feature${service === undefined ? '' : "'s request-bound service and its"} routes. */
 export function ${symbol}(router: IRouterApi, services?: IServiceRegistry): void {
 ${body}
@@ -162,5 +173,8 @@ export function renderFunctionalModuleBarrel(modules: readonly string[]): string
       symbol: registerModuleSymbol(artifactNames(name)),
       from: `./${name}/index.ts`,
     })),
+    '',
+    undefined,
+    false,
   );
 }

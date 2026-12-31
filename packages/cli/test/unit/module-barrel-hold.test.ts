@@ -34,6 +34,7 @@
  *
  * @module
  */
+import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
@@ -70,7 +71,7 @@ const ORDERS_INDEX = renderFunctionalModuleIndex(deriveNames('orders'), { contro
 const BOTH_INDEX = renderFunctionalModuleIndex(deriveNames('orders'), {
   controller: ['extra', 'orders'],
 });
-const CLASS_BASED_PACKAGE = '{"dependencies":{"@setu-ts/decorator-plugin":"^0.10.0"}}';
+const CLASS_BASED_PACKAGE = `{"dependencies":{"@setu-ts/decorator-plugin":"${FRAMEWORK_RANGE}"}}`;
 const ORDER_DECLARATION = 'export class OrdersModule {}\n';
 const AGGREGATE_BARREL = '/app/src/modules/index.ts';
 
@@ -590,7 +591,7 @@ const MODULE_BARREL = '/app/src/modules/orders/index.ts';
 /** A modular project whose `orders` index lists both controllers the seed provides. */
 function moduleIndexProject(): Record<string, string> {
   return {
-    '/app/package.json': '{"dependencies":{"@setu-ts/sse-plugin":"^0.10.0"}}',
+    '/app/package.json': `{"dependencies":{"@setu-ts/sse-plugin":"${FRAMEWORK_RANGE}"}}`,
     '/app/src/modules/index.ts': renderFunctionalModuleBarrel(['orders']),
     [MODULE_BARREL]: BOTH_INDEX,
     '/app/src/modules/orders/orders.controller.ts': ORDER_REGISTRAR,
@@ -933,8 +934,7 @@ describe('every writer of a class-based module index decides through the shared 
 })
 export class OrdersModule {}
 `;
-  const CLASS_BASED_PROJECT =
-    '{"dependencies":{"@setu-ts/decorator-plugin":"^0.10.0","@setu-ts/sse-plugin":"^0.10.0"}}';
+  const CLASS_BASED_PROJECT = `{"dependencies":{"@setu-ts/decorator-plugin":"${FRAMEWORK_RANGE}","@setu-ts/sse-plugin":"${FRAMEWORK_RANGE}"}}`;
 
   /** A class-based `orders` module: its class controllers live in the declaration. */
   function classModuleProject(): Record<string, string> {
@@ -1070,7 +1070,7 @@ describe('a held module index whose rewrite changes only what the comparison ign
 })
 export class OrdersModule {}
 `;
-  const CLASS_PROJECT = '{"dependencies":{"@setu-ts/decorator-plugin":"^0.10.0"}}';
+  const CLASS_PROJECT = `{"dependencies":{"@setu-ts/decorator-plugin":"${FRAMEWORK_RANGE}"}}`;
   // Trailing, so the CLI's marker line stays first and the file stays one
   // the CLI may rewrite.
   const COMMENT = '// keep: orders are billed nightly\n';
@@ -1321,8 +1321,7 @@ describe('a long module name whose index a formatter wrapped', () => {
 })
 export class CustomerAccountsModule {}
 `;
-  const LONG_CLASS_PROJECT =
-    '{"dependencies":{"@setu-ts/decorator-plugin":"^0.10.0","@setu-ts/sse-plugin":"^0.10.0"}}';
+  const LONG_CLASS_PROJECT = `{"dependencies":{"@setu-ts/decorator-plugin":"${FRAMEWORK_RANGE}","@setu-ts/sse-plugin":"${FRAMEWORK_RANGE}"}}`;
 
   /** The project, its index exactly as `g module` writes it: formatted. */
   async function formattedProject(): Promise<FakeFs> {

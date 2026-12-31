@@ -141,10 +141,8 @@ function renderFunctionalServicesBarrel(artifacts: SeamArtifacts): string {
     '',
   ].join('\n');
 
-  // No empty-list arm, deliberately. Unlike the registry seams, this barrel is never
-  // scaffolded: it is rendered only by the schematic, which always passes the name it
-  // is generating right now, so `names` is never empty. An arm for that case would be
-  // a branch no code path takes.
+  // No empty-list arm: the schematic passes the name it is generating and the REST template its
+  // example, so `names` is never empty.
   const body = names
     .map((name) => {
       const derived = artifactNames(name);

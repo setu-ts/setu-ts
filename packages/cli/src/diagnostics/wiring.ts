@@ -16,6 +16,7 @@ import { MESSAGE_HANDLERS_EXPORT, MESSAGING_BARREL } from '../seams/messaging.ts
 import type { ConfigAst } from './config-ast.ts';
 import type { DelegatedCreateApp } from './delegated-create-app.ts';
 import { withoutImports } from './modules.ts';
+import { WORKERS_LIMITS } from './workers-plugins.ts';
 
 /** Tests a value reference in code outside import declarations. */
 export function referencedOutsideImports(config: string, symbol: string): boolean | undefined {
@@ -120,7 +121,8 @@ function registeredForIt(ast: ConfigAst, pkg: string): boolean {
   // serves messaging from Cloudflare Queues: an installed messaging-plugin
   // has nothing left to register there.
   if (pkg === 'messaging-plugin') return ast.cloudflareMessaging;
-  return pkg === 'cache-plugin' || pkg === 'storage-plugin';
+  // Nor is a plugin that cannot work on Workers ever asked for.
+  return WORKERS_LIMITS.has(pkg);
 }
 
 /**

@@ -3,6 +3,7 @@
  * data, `g sse --module`, `setu add view` placement, and the E014–E016 findings
  * with what `generate` and `sync` do about them.
  */
+import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/cli.ts';
@@ -20,7 +21,7 @@ async function project(style: Style, modular: boolean) {
   for (const file of projectFiles('svc', 'node', resolveHost(host, 'node')))
     seed[`/app/${file.path}`] = file.contents;
   const manifest = JSON.parse(seed['/app/package.json']!);
-  manifest.dependencies['@setu-ts/sse-plugin'] = '^0.10.0';
+  manifest.dependencies['@setu-ts/sse-plugin'] = FRAMEWORK_RANGE;
   seed['/app/package.json'] = JSON.stringify(manifest);
   const fs = createFakeFs(seed);
   const out = createRecorder();
@@ -36,10 +37,10 @@ const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 describe('the --module rules', () => {
   // The §4.8 table, as data: [schematic, flat with --module, modular without --module].
   const RULES: readonly (readonly [string, number, number])[] = [
-    ['controller', 1, 2],
-    ['route', 1, 2],
-    ['service', 1, 2],
-    ['sse', 1, 2],
+    ['controller', 1, 1],
+    ['route', 1, 1],
+    ['service', 1, 1],
+    ['sse', 1, 1],
   ];
   for (const style of ['functional', 'class-based'] as const)
     for (const [schematic, flatCode, modularCode] of RULES) {
@@ -71,9 +72,7 @@ describe('the --module rules', () => {
       const controller = h.fs.read('/app/src/modules/shop/feed.controller.ts');
       if (style === 'functional') {
         expect(controller).toContain("router.get('/shop/sse/feed'");
-        expect(h.fs.read('/app/src/modules/shop/index.ts')).toContain(
-          '  registerFeedRoutes(router, services);',
-        );
+        expect(h.fs.read('/app/src/modules/shop/index.ts')).toContain('[registerFeedRoutes]');
       } else {
         expect(controller).toContain("@Controller('/shop/sse/feed')");
         expect(h.fs.read('/app/src/modules/shop/shop.module.ts')).toContain('FeedController]');
@@ -100,9 +99,7 @@ describe('setu add view placement', () => {
     expect(modular.fs.read('/app/src/modules/shop/views.controller.ts')).toContain(
       "import { Home } from '../../views/home.tsx';",
     );
-    expect(modular.fs.read('/app/src/modules/shop/index.ts')).toContain(
-      '  registerViewsRoutes(router, services);',
-    );
+    expect(modular.fs.read('/app/src/modules/shop/index.ts')).toContain('[registerViewsRoutes]');
   });
 
   it('says when the config never calls the registrar the views controller joins', async () => {
@@ -192,7 +189,7 @@ describe('setu check, generate and sync on the one-home findings', () => {
       'error setu.E014: This project has modules and also keeps controllers or services outside them: src/controllers/stray.controller.ts.',
     );
     // generate says so too, beside its own refusal.
-    expect(await h.run(['g', 'controller', 'other'])).toBe(2);
+    expect(await h.run(['g', 'controller', 'other'])).toBe(1);
     expect(h.err.text()).toContain(
       'This project has modules and also keeps controllers or services outside them: src/controllers/stray.controller.ts.\n',
     );

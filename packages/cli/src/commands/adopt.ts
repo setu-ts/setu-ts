@@ -600,7 +600,8 @@ async function adoptProject(
       `Cannot use "${escapeName(rawName)}" as a member name: ${IDENTIFIER_NAME_RULE} ` +
         `${MEMBER_NAME_RULE}${asciiNameHint(rawName, (n) => isMemberName(n.kebab))} Pass --name <member>.`,
     );
-    return EXIT_USAGE;
+    // Without the flag the name is the project's own, so the project refuses.
+    return args.flags['name'] === undefined ? EXIT_ERROR : EXIT_USAGE;
   }
 
   const port = readPortFlag(args.flags);

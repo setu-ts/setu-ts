@@ -89,7 +89,7 @@ describe('feature-scoped generation', () => {
     expect(await h.run(['module', 'invoices'])).toBe(0);
     const writes = h.fs.projectWrites.length;
     // Once the project has modules, nothing is generated outside them.
-    expect(await h.run(['route', 'invoices'])).toBe(2);
+    expect(await h.run(['route', 'invoices'])).toBe(1);
     expect(h.err.text()).toContain('This project uses modules; pass --module <name>');
     expect(h.fs.projectWrites.length).toBe(writes);
   });
@@ -103,7 +103,7 @@ describe('feature-scoped generation', () => {
       ['schema', 'price'],
     ]) {
       expect(await h.run([kind!, name!, '--module', 'invoices'])).toBe(0);
-      expect(await h.run([kind!, name!])).toBe(kind === 'schema' ? 0 : 2);
+      expect(await h.run([kind!, name!])).toBe(kind === 'schema' ? 0 : 1);
     }
     const index = h.fs.read('/app/src/modules/invoices/index.ts');
     for (const symbol of [
@@ -111,7 +111,7 @@ describe('feature-scoped generation', () => {
       'registerSummaryRoutes',
       'registerHistoryRoutes',
     ])
-      expect(index).toContain(`${symbol}(router, services)`);
+      expect(index).toMatch(new RegExp(`GENERATED_ROUTE_REGISTRARS[^=]*=[^;]*\\b${symbol}\\b`));
     expect(h.fs.read('/app/src/modules/invoices/summary.controller.ts')).toContain(
       "router.group('/invoices/summary'",
     );
@@ -183,9 +183,16 @@ describe('feature-scoped generation', () => {
         "import { registerExportRoutes } from './export.controller.ts';",
         "export { LedgerModule } from './ledger.module.ts';",
         '',
+        '/** A generated registrar may predate the service-registry parameter. */',
+        'type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;',
+        '',
+        'const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [registerExportRoutes];',
+        '',
         '/** Registers the feature routes. */',
         'export function registerLedgerModule(router: IRouterApi, services?: IServiceRegistry): void {',
-        '  registerExportRoutes(router, services);',
+        '  for (const register of GENERATED_ROUTE_REGISTRARS) {',
+        '    register(router, services);',
+        '  }',
         '}',
         '',
       ].join('\n'),

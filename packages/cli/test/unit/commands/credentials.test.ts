@@ -802,7 +802,7 @@ describe('setu credentials init', () => {
     const h = harness();
     h.fs.realPath = (path) =>
       Promise.resolve(path === TARGET ? '/elsewhere/credentials.json' : path);
-    expect(await h.run(['init'])).toBe(2);
+    expect(await h.run(['init'])).toBe(1);
     expect(h.err.join('\n')).toContain('symbolic link');
     expect(h.fs.writes).toEqual([]);
     const outside = harness();

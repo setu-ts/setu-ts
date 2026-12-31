@@ -4,7 +4,7 @@ import { failureMessage } from '../utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
 import type { ParsedArgs } from '../args.ts';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, relative } from 'node:path';
 import { stringFlag } from '../args.ts';
 import { CONFIG_MODULE, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { detectProject } from '../utils/project-detector.ts';
@@ -185,7 +185,8 @@ export async function runCredentialsCommand(
     await assertInsideProject(deps.fs, dir, target);
   } catch (cause) {
     deps.error(cause instanceof Error ? cause.message : String(cause));
-    return EXIT_USAGE;
+    // A path typed outside the project is a mistake in the command; a link is the project's own.
+    return /^\.\.(?:[\\/]|$)/.test(relative(dir, target)) ? EXIT_USAGE : EXIT_ERROR;
   }
   // The dry run stays outside the lock, as `sync` and `generate` keep theirs out
   // of it; every usage refusal above has already returned, so a held lock cannot

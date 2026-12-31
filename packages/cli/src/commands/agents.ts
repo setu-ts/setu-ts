@@ -200,7 +200,7 @@ export async function writeAgentBriefs(
         deps.error(
           `${escapeName(dir)} holds no Setu-TS project manifest; run inside a project or pass --dir.`,
         );
-        return EXIT_USAGE;
+        return EXIT_ERROR;
       }
       const facts = await gatherFacts(deps.fs, dir);
       briefs.push({ dir, section: renderBrief(facts), facts });

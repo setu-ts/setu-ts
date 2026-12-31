@@ -52,6 +52,16 @@ const HEADERS: readonly {
     misspelling: ['windowMs', 'windowMss'],
   },
   {
+    id: 'rate-limit',
+    prelude:
+      "import { rateLimitMiddleware } from '@setu-ts/auth-plugin';\n" +
+      "import { DurableObjectRateLimitStore } from '@setu-ts/cloudflare-plugin';\n" +
+      "import type { IRuntimeServices, RouteDefinition } from '@setu-ts/common';\n" +
+      'declare const env: { readonly RATE_LIMITS: unknown };\n' +
+      'declare const runtime: IRuntimeServices;',
+    misspelling: ['namespace:', 'namespacee:'],
+  },
+  {
     id: 'upload',
     prelude:
       "import { createUploadMiddleware } from '@setu-ts/storage-plugin';\n" +
@@ -112,7 +122,10 @@ const FIXTURES = [
     installed: new Set(['common', 'runtime', 'auth-plugin', 'storage-plugin', 'cache-plugin']),
   }),
   agentFacts(),
-  agentFacts({ runtime: 'cloudflare-workers' }),
+  agentFacts({
+    runtime: 'cloudflare-workers',
+    installed: new Set(['common', 'runtime', 'auth-plugin', 'cloudflare-plugin']),
+  }),
 ];
 
 describe('brief correction compiler', () => {
@@ -162,7 +175,7 @@ describe('brief correction compiler', () => {
       expect(negative.stderr, `${entry.id} controlled break`).toContain(to.split('.').at(-1)!);
       compiled++;
     }
-    expect(compiled).toBe(7);
+    expect(compiled).toBe(8);
     expect(skipped).toBe(1);
   });
 

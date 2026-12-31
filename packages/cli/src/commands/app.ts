@@ -361,6 +361,8 @@ function planMember(
   | {
       readonly ok: false;
       readonly message: string;
+      /** Whether the workspace is what refuses, rather than the command line. */
+      readonly workspace?: true;
     } {
   const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
@@ -379,7 +381,7 @@ function planMember(
     // advice that would change nothing if followed.
     if (profile.manifestKind === 'deno') {
       const plan = planRootNodeModulesDir(rootManifest, name, rootGitignore);
-      if (plan.kind === 'refused') return { ok: false, message: plan.message };
+      if (plan.kind === 'refused') return { ok: false, message: plan.message, workspace: true };
       if (plan.kind === 'update') extra.push(plan.file, ...(plan.extra ?? []));
     }
   }
@@ -662,7 +664,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : `Create a separate workspace for it: ` +
             `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   const name = names.kebab;
@@ -674,6 +676,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   const clash = memberServiceClash(
     name,
     brokerSpec(read.manifest.broker, read.manifest.redisClient),
+    read.manifest.members,
   );
   if (clash !== undefined) {
     deps.error(`${clash} Choose another one.`);
@@ -698,7 +701,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   const missing = dependsOn.find((dependency) => !existingNames.has(dependency));
   if (missing !== undefined) {
     deps.error(`--depends-on "${escapeName(missing)}" is not an existing workspace member.`);
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   // `--devtool-port` requires `--devtool`, and its value is read through the
@@ -782,7 +785,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     const runtimeRefusal = devtoolRuntimeRefusal(read.manifest.runtime, 'scaffold');
     if (runtimeRefusal !== undefined) {
       deps.error(runtimeRefusal);
-      return EXIT_USAGE;
+      return EXIT_ERROR;
     }
     const runner = devtoolDevRunner(read.manifest.runtime);
     let existingRunner: string | undefined;
@@ -1003,7 +1006,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   );
   if (!plan.ok) {
     deps.error(plan.message);
-    return EXIT_USAGE;
+    return plan.workspace === true ? EXIT_ERROR : EXIT_USAGE;
   }
   // The alias notice, logged once, before the file list — informational, never
   // an error: the alias is byte-identical and stays.

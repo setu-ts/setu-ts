@@ -279,6 +279,7 @@ describe('workspaceRootFiles', () => {
     expect(manifest).toEqual({
       version: WORKSPACE_VERSION,
       name: 'acme',
+      cliVersion: VERSION,
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -382,7 +383,7 @@ describe('the workspace README transport section', () => {
     // V9-17: the subject scope every member must use, stated where a workspace
     // developer will look before publishing.
     expect(readmeFor('nats')).toContain('must start with `app.`');
-    expect(readmeFor('nats')).toContain("topic: 'app.realtime'");
+    expect(readmeFor('nats')).toContain("topic: 'app.orders.realtime'");
   });
 });
 

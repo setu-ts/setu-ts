@@ -48,9 +48,7 @@ describe('X91-1 same-named adoption', () => {
     const h = scaffold(host('class-based'));
     expect(await h.run(['route', 'orders'])).toBe(0);
     expect(await h.run(['module', 'orders', '--adopt-controllers']), h.err.text()).toBe(0);
-    expect(h.fs.read('/app/src/modules/orders/index.ts')).toContain(
-      'registerOrdersRoutes(router, services)',
-    );
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toContain('[registerOrdersRoutes]');
     expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).not.toContain('OrdersController');
   });
   for (const style of ['functional', 'class-based'] as const) {
@@ -231,7 +229,7 @@ describe('the first setu g module', () => {
           'registerOrdersRoutes',
           'registerShipmentRoutes',
         ])
-          expect(index).toContain(`  ${symbol}(router, services);`);
+          expect(index).toMatch(new RegExp(`GENERATED_ROUTE_REGISTRARS[^=]*=[^;]*\\b${symbol}\\b`));
       } else {
         // Class controllers and services join the declaration; the index carries no class.
         const declaration = h.fs.read('/app/src/modules/shipment/shipment.module.ts');
@@ -246,7 +244,7 @@ describe('the first setu g module', () => {
       // The stale pre-switch wiring is not reported.
       expect(h.err.text()).not.toContain('does not call registerModules');
       // From now on the project is modular.
-      expect(await h.run(['controller', 'tracking'])).toBe(2);
+      expect(await h.run(['controller', 'tracking'])).toBe(1);
       expect(h.err.text()).toContain(
         'This project uses modules; pass --module <name> (existing: shipment).',
       );
@@ -599,7 +597,7 @@ describe('the first setu g module', () => {
     expect(await h.run(['controller', 'orders', '--adopt-controllers'])).toBe(2);
     expect(h.err.text()).toContain('--adopt-controllers applies only to `g module`');
     expect(await h.run(['module', 'shipment', '--adopt-controllers'])).toBe(0);
-    expect(await h.run(['module', 'billing', '--adopt-controllers'])).toBe(2);
+    expect(await h.run(['module', 'billing', '--adopt-controllers'])).toBe(1);
     expect(h.err.text()).toContain('--adopt-controllers applies only to the first module');
   });
 });

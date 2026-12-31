@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W010`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W012`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -461,12 +461,12 @@ keeps compiling, which is why nothing else reports it.
 ### setu.W006
 
 Register the plugin in `setu.config.ts`, or set the starter's named arm — and silence this finding
-only when another module registers it.
+only when a package outside `src/` registers it.
 
 What `setu check` saw, by case:
 
 - No call: `Installed @setu-ts/<pkg> has no <symbol> call in setu.config.ts.` with
-  `Add <symbol>({ … }) in that config factory. If registered in another module, silence setu.W006 in .setu-ts/check.json.`
+  `Add <symbol>({ … }) in that config factory. If a package outside src/ registers it, silence setu.W006 in .setu-ts/check.json.`
 - A gated arm left unset:
   ``Installed @setu-ts/<pkg> is not composed: <starter> registers <symbol> only when its `<arm>` option is set, and setu.config.ts does not set it.``
   — set the arm in the starter's options.
@@ -475,9 +475,29 @@ What `setu check` saw, by case:
 
 The warning covers installed providers: zero-config ones, and those whose registration `setu add`
 prints (the database's Drizzle and Prisma arms, vector store, session and others); `auth-plugin` is
-exempt, its helpers work without the plugin. A workspace member's transport module counts for
-`GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for
-`MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm.
+exempt, its helpers work without the plugin. A call in another file under `src/` that imports the
+package counts. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config
+is not asked for a plugin `setu add` refuses there, nor for `MessagingPlugin` when its
+`CloudflarePlugin` call already carries the messaging arm.
+
+### setu.W011
+
+Replace the plugin with the `CloudflarePlugin` option or the Worker export the finding names.
+
+What `setu check` saw: `<symbol> (line <line>) cannot work on Cloudflare Workers: <reason>.` with
+`Use <replacement>.` under it. A Worker keeps no memory between isolates, has no disk and no
+long-lived timer, and holds no Redis or broker connection, so the plugin starts and then loses its
+work.
+
+### setu.W012
+
+Move the gateway to an `.ingress.ts` file of its own, or list the class in
+`DecoratorPlugin({ ingress: [...] })`.
+
+What `setu check` saw:
+`<path>:<line> declares the gateway <class>, and no other file names it, so it is never served.` The
+generated ingress list takes one class per file, so a second `@Gateway` in the same file is not in
+it. `setu generate ws-route <name>` writes such a file.
 
 ### setu.W009
 

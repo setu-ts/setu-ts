@@ -291,9 +291,16 @@ A [Setu-TS](${siteUrl('')}) workspace: one repository, many deployable services.
 ${cliInvocation(profile.runtime)} generate app orders --template microservice
 \`\`\`
 
-Each service lives in \`${MEMBERS_DIR}/<name>/\`, binds a port the CLI allocates, and is registered in every
-other service's static discovery map — so \`discovery.resolveUrl('orders')\` works from any sibling
-with no configuration.
+Each service lives in \`${MEMBERS_DIR}/<name>/\`, binds a port the CLI allocates, and is listed in
+\`src/discovery/services.ts\` of every other service. A service made with \`--template microservice\`
+reads that list, so \`discovery.resolveUrl('orders')\` works there with no configuration. In any other
+service, add it first:
+
+\`\`\`bash
+${cliInvocation(profile.runtime)} add service-discovery --dir ${MEMBERS_DIR}/<name>
+\`\`\`
+
+It prints the line to register in that service's \`setu.config.ts\`.
 
 ## Run every service
 

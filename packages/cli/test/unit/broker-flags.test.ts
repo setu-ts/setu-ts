@@ -251,7 +251,9 @@ describe('a --broker scaffold', () => {
     // Wrapped to the generated width with the inline code span kept whole, which
     // is what `deno fmt --check` on a fresh scaffold requires.
     expect(readme).toContain(
-      'must set\n`topic: ' + "'app.realtime'" + '` — its default `setu-ts.realtime`',
+      'must set a\n`topic` under `app.`, such as `topic: ' +
+        "'app.orders.realtime'" +
+        '` — its default `setu-ts.realtime`',
     );
   });
 

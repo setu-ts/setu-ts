@@ -1,5 +1,5 @@
 /** The run `setu client` and `setu types` share: one marked file, written or checked. @module */
-import { isAbsolute } from 'node:path';
+import { isAbsolute, posix } from 'node:path';
 
 import { denoInstallRefusal } from '../app-loader.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -143,7 +143,12 @@ export async function runGeneratedFileCommand(
     return EXIT_ERROR;
   }
   const output = stringFlag(args.flags, 'output') ?? command.defaultOutput;
-  if (isAbsolute(output) || /^[A-Za-z]:/.test(output) || !output.endsWith('.ts')) {
+  if (
+    isAbsolute(output) ||
+    /^[A-Za-z]:/.test(output) ||
+    /[\\]|^\.\.(?:\/|$)/.test(posix.normalize(output)) ||
+    !output.endsWith('.ts')
+  ) {
     deps.error('--output must be a relative .ts path inside the project.');
     return EXIT_USAGE;
   }
@@ -152,7 +157,7 @@ export async function runGeneratedFileCommand(
     await assertInsideProject(deps.fs, dir, path);
   } catch (cause) {
     deps.error(cause instanceof Error ? cause.message : String(cause));
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   const refuseUnowned = async (): Promise<boolean> => {
     const existing = await readExistingText(deps.fs, path);

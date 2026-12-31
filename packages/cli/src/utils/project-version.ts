@@ -24,8 +24,7 @@ type ReleaseLine = readonly number[];
 function releaseLine(specifier: string): ReleaseLine | undefined {
   // Two ranges may fit either version, so neither says which one the project is on.
   if (specifier.includes('||')) return undefined;
-  const [, major, minor] =
-    /(?:^|@)[\^~=v]*(\d{1,9})(?:\.(\d{1,9}))?[^@]*$/.exec(specifier) ?? [];
+  const [, major, minor] = /(?:^|@)[\^~=v]*(\d{1,9})(?:\.(\d{1,9}))?[^@]*$/.exec(specifier) ?? [];
   if (major === undefined) return undefined;
   return major === '0' ? [0, Number(minor ?? 0)] : [Number(major)];
 }

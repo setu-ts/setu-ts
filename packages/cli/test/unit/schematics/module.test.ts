@@ -51,15 +51,15 @@ describe('generateModule', () => {
         // A missing record answers in the application's error format: thrown
         // through `errorHandler` when `exceptions` is installed, otherwise the
         // kernel's own `{ error, detail }` shape — never a hand-rolled body.
-        const missing = 'Invoices not found.';
+        const missing = 'Invoice not found.';
         if (exceptions) {
           expect(routes).toContain("import { notFound } from '@setu-ts/exceptions';");
-          expect(routes.match(/throw notFound\('Invoices not found\.'\);/g)).toHaveLength(2);
+          expect(routes.match(/throw notFound\('Invoice not found\.'\);/g)).toHaveLength(3);
         } else {
           expect(routes).not.toContain('@setu-ts/exceptions');
           expect(
             routes.split(`.status(404).json({ error: 'Not Found', detail: '${missing}' })`),
-          ).toHaveLength(3);
+          ).toHaveLength(4);
         }
         // The caller's id is not echoed into the detail (V10-35).
         expect(routes).not.toContain('${id}');
@@ -68,12 +68,12 @@ describe('generateModule', () => {
         if (validation) {
           const schemas = source('invoices.schemas.ts');
           for (const name of [
-            'CreateInvoicesBody',
-            'UpdateInvoicesBody',
+            'CreateInvoiceBody',
+            'UpdateInvoiceBody',
             'ListInvoicesQuery',
-            'InvoicesParams',
-            'InvoicesResponse',
-            'InvoicesListResponse',
+            'InvoiceParams',
+            'InvoiceResponse',
+            'InvoiceListResponse',
           ]) {
             expect(schemas).toContain(`export const ${name}`);
             expect(schemas).toContain(`export type ${name} = z.infer<typeof ${name}>`);
@@ -82,17 +82,21 @@ describe('generateModule', () => {
           if (style === 'functional') {
             expect(routes).toContain('.value(ctx)');
             expect(routes).toContain('schema: { response:');
+            expect(routes).toContain("404: { description: 'Invoice not found.' }");
           } else {
             for (const decorator of [
               '@ValidateBody',
               '@ValidateQuery',
               '@ValidateParams',
               '@ApiResponse',
-              '@Params(Body<CreateInvoicesBody>()',
+              '@Params(Body<CreateInvoiceBody>()',
             ])
               expect(routes).toContain(decorator);
           }
-        } else expect(routes).not.toContain('@setu-ts/validation-plugin');
+        } else {
+          expect(routes).not.toContain('@setu-ts/validation-plugin');
+          expect(routes).toContain('limit: pageNumber(');
+        }
         const service = source('invoices.service.ts');
         expect(service).toContain('crypto.randomUUID()');
         expect(service).toContain('new Map');
@@ -244,19 +248,34 @@ describe('module update applies every field', () => {
     }
   });
 
-  it('runtime: updating price keeps name and applies price', async () => {
+  it('runtime: an update keeps the other fields, a list counts all records and a delete removes one', async () => {
     const source = moduleService(names, true, false);
     const js = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const mod: {
-      createInvoices: (body: Record<string, unknown>) => { id: string };
-      updateInvoices: (id: string, body: Record<string, unknown>) => Record<string, unknown>;
+      createInvoice: (body: Record<string, unknown>) => Promise<{ id: string }>;
+      listInvoices: (query: {
+        limit: number;
+        offset: number;
+      }) => Promise<{ items: unknown[]; total: number }>;
+      deleteInvoice: (id: string) => Promise<boolean>;
+      updateInvoice: (
+        id: string,
+        body: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
     } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
-    const created = mod.createInvoices({ name: 'a', price: 1 });
-    const updated = mod.updateInvoices(created.id, { price: 2 });
+    const created = await mod.createInvoice({ name: 'a', price: 1 });
+    const updated = await mod.updateInvoice(created.id, { price: 2 });
     expect(updated['price']).toBe(2);
     expect(updated['name']).toBe('a');
+    await mod.createInvoice({ name: 'b', price: 1 });
+    expect(await mod.listInvoices({ limit: 1, offset: 1 })).toMatchObject({
+      items: [{ name: 'b' }],
+      total: 2,
+    });
+    expect(await mod.deleteInvoice(created.id)).toBe(true);
+    expect(await mod.deleteInvoice(created.id)).toBe(false);
   });
 });
 
@@ -279,7 +298,9 @@ describe('moduleService signature width', () => {
           const signatures = (text: string): string[] =>
             text
               .split('\n')
-              .filter((line) => /^\s*(export function |list|get|create|update)\w*\(/.test(line));
+              .filter((line) =>
+                /^\s*(export function |list|get|create|update|delete)\w*\(/.test(line),
+              );
           expect(
             signatures(source),
             `${raw} validation=${validation} classBased=${classBased}`,
@@ -315,9 +336,11 @@ describe('module --fields', () => {
       expect(schemas).toContain(
         'z.object({ title: z.string().min(1).max(200), price: z.number(), active: z.boolean().nullish() })',
       );
-      expect(schemas).toContain('UpdateProductsBody = CreateProductsBody.partial()');
-      expect(schemas).toContain('ProductsResponse = CreateProductsBody.extend({ id: z.string() })');
+      expect(schemas).toContain('UpdateProductBody = CreateProductBody.partial()');
+      expect(schemas).toContain('ProductResponse = CreateProductBody.extend({ id: z.string() })');
       expect(schemas).not.toContain('name: z.string()');
+      for (const id of ['Product', 'ProductList', 'CreateProduct', 'UpdateProduct'])
+        expect(schemas.split(`id: '${id}'`), id).toHaveLength(2);
     });
   }
 
@@ -342,7 +365,7 @@ describe('module --fields', () => {
         await import(
           `data:text/javascript,${encodeURIComponent("import { z } from '" + import.meta.resolve('zod') + "';\n" + source + '\nexport const invalidBody = ' + body + ';')}`
         );
-      const create = loaded['CreateProductsBody']!;
+      const create = loaded['CreateProductBody']!;
       // `{}` would pass; the posted body is refused, so the generated 400 holds.
       expect(create.safeParse({}).success).toBe(true);
       expect(create.safeParse(JSON.parse(String(loaded['invalidBody'] as unknown))).success).toBe(

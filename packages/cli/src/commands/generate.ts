@@ -232,6 +232,17 @@ function messagingRefusal(
   return undefined;
 }
 
+/** What a developer types for scheduled work, which no schematic writes. */
+const SCHEDULED_WORK_NAMES: ReadonlySet<string> = new Set([
+  'schedule',
+  'scheduler',
+  'scheduled-task',
+  'scheduled-job',
+  'task',
+  'cron',
+  'cron-job',
+]);
+
 /** The sentence after `g middleware` writes: its middleware runs on every request. */
 const MIDDLEWARE_SEAM_NOTE =
   'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE.';
@@ -516,6 +527,10 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         `Unknown schematic: ${escapeName(schematicName)}.` +
           (suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`),
       );
+      if (SCHEDULED_WORK_NAMES.has(schematicName))
+        deps.error(
+          `Scheduled work has no schematic: run \`${PROGRAM_NAME} add scheduler${at}\`, then list the jobs in SchedulerPlugin({ jobs: [...] }). For background jobs, generate a \`job\`.`,
+        );
       // The listing follows the bare form's stderr path: a usage error prints
       // its guidance where the exit code sends it.
       const installed = await detectPlugins(deps.fs, dir);
@@ -570,7 +585,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         ? '  Pass --dir apps/<member>.'
         : `  Pass${dirArgument(dirFlag.replace(/\/+$/, ''))}/apps/<member>.`,
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   if (project.kind === 'unreadable') {
     deps.error(`Cannot read ${escapeName(project.path)}: ${escapeName(project.reason)}`);
@@ -713,7 +728,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.error(
         `This project uses modules; pass --module <name> (existing: ${modules.map(escapeName).join(', ')}).`,
       );
-      return EXIT_USAGE;
+      return EXIT_ERROR;
     }
   }
   if (module !== undefined) {
@@ -786,7 +801,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     deps.error(
       '--page needs the full-stack template (react-router-plugin): this project has no React Router pages.',
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   // A class-based project generates the class module shape, which has no page
   // (`generateModule` writes the full-stack shape only in functional mode).
@@ -794,7 +809,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     deps.error(
       '--page needs functional generation: decorator-plugin makes this project class-based, and the class-based module has no page.',
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   if (
@@ -1044,7 +1059,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     deps.error(
       '--adopt-controllers applies only to the first module, which switches a flat project to modules.',
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   // The aggregate barrel this run planned is the planner's: a hold filters it

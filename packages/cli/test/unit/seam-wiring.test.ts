@@ -214,6 +214,8 @@ describe('seam hosts', () => {
       );
       for (const path of emitted) {
         if (/src\/modules\/[^/]+\/index\.ts$/.test(path)) continue;
+        // The functional services barrel only re-exports: nothing registers from it.
+        if (name === 'rest' && path === 'src/services/index.ts') continue;
         expect(imported.has(path)).toBe(true);
       }
     });
@@ -239,11 +241,11 @@ describe('seam hosts', () => {
 
   it('keeps functional hosts decorator-free while class-based hosts class seams', () => {
     // Both modes now scaffold the HTTP barrel — E8 gave `controller` a
-    // functional shape, so the directory exists either way. What still
-    // separates them is the SERVICE barrel, which has a registration site only
-    // when a decorator plugin is present.
+    // functional shape, so the directory exists either way, and so does the
+    // services barrel. What separates them is what that barrel lists: classes
+    // to register only when a decorator plugin is present.
     expect(barrels(getTemplate('rest')!)).toContain('src/controllers/index.ts');
-    expect(barrels(getTemplate('rest')!)).not.toContain('src/services/index.ts');
+    expect(barrels(getTemplate('rest')!)).toContain('src/services/index.ts');
     expect(barrels(getTemplate('class-based')!)).toContain('src/controllers/index.ts');
     expect(barrels(getTemplate('class-based')!)).toContain('src/services/index.ts');
     expect(barrels(getTemplate('microservice')!)).toContain('src/cqrs/index.ts');

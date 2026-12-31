@@ -26,6 +26,7 @@ import { MODULE_TEXT_MAX_LENGTH } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { MODULES_DIR } from '../utils/module-scanner.ts';
+import { recordNames } from '../utils/singular.ts';
 import { templateIdentifiers } from '../utils/template-identifiers.ts';
 import {
   MODULE_SERVICE_ARTIFACTS,
@@ -84,7 +85,7 @@ export const API_REQUIRES_PAGE =
   '--api applies with --page: a module without a page is already reached through its /api routes.';
 
 function types(names: DerivedNames, fields?: readonly Field[]): string {
-  const p = names.pascal;
+  const one = recordNames(names).pascal;
   const members =
     fields === undefined
       ? '  /** Display name. */\n  readonly name: string;'
@@ -95,14 +96,14 @@ function types(names: DerivedNames, fields?: readonly Field[]): string {
  */
 
 /** One ${names.kebab} record. */
-export interface ${p} {
+export interface ${one} {
   /** Stable identifier. */
   readonly id: string;
 ${members}
 }
 
 /** The fields a client may set. */
-export interface ${p}Input {
+export interface ${one}Input {
 ${members}
 }
 `;
@@ -252,9 +253,10 @@ function listBody(fields?: readonly Field[]): string {
 
 function service(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
+  const one = recordNames(names).pascal;
   const [raw, input, text, partial, apply] = PARSE_LOCAL_NAMES;
   // The record type may be named after a global this file reads as a type.
-  const own = templateIdentifiers([p, `${p}Input`, `${p}Service`]);
+  const own = templateIdentifiers([one, `${one}Input`, `${p}Service`]);
   const Partial = own.global('Partial');
   const Promise = own.global('Promise');
   const parseComment =
@@ -308,11 +310,11 @@ ${fields
       };`;
   const createImpl =
     fields === undefined
-      ? `      const record: ${p} = { id: crypto.randomUUID(), name: input.name };`
-      : `      const record: ${p} = { ...input, id: crypto.randomUUID() };`;
+      ? `      const record: ${one} = { id: crypto.randomUUID(), name: input.name };`
+      : `      const record: ${one} = { ...input, id: crypto.randomUUID() };`;
   return `import type { IRequestContext } from '@setu-ts/common';
 
-import type { ${p}, ${p}Input } from './${names.kebab}.types.ts';
+import type { ${one}, ${one}Input } from './${names.kebab}.types.ts';
 
 /**
  * Sample storage: replace it with a repository before deploying.
@@ -320,22 +322,24 @@ import type { ${p}, ${p}Input } from './${names.kebab}.types.ts';
  * This \`Map\` lives in process memory with no size limit. Replace it with a real
  * store before the module serves real traffic.
  */
-const records = new Map<string, ${p}>();
+const records = new Map<string, ${one}>();
 
 /** What the ${names.kebab} module offers to pages and to its API routes. */
 export interface ${p}Service {
   /** ${parseComment} */
-  parse(value: ${parseParam(fields)}): ${p}Input | string;
+  parse(value: ${parseParam(fields)}): ${one}Input | string;
   /** ${parsePatchComment} */
-  parsePatch(value: ${parseParam(fields)}): ${Partial}<${p}Input> | string;
+  parsePatch(value: ${parseParam(fields)}): ${Partial}<${one}Input> | string;
   /** ${listComment} */
-  list(): ${Promise}<readonly ${p}[]>;
+  list(): ${Promise}<readonly ${one}[]>;
   /** One record, or undefined. */
-  get(id: string): ${Promise}<${p} | undefined>;
+  get(id: string): ${Promise}<${one} | undefined>;
   /** Creates a record from parsed input. */
-  create(input: ${p}Input): ${Promise}<${p}>;
+  create(input: ${one}Input): ${Promise}<${one}>;
   /** Updates from parsed input, or answers undefined when the record does not exist. */
-  update(id: string, input: ${Partial}<${p}Input>): ${Promise}<${p} | undefined>;
+  update(id: string, input: ${Partial}<${one}Input>): ${Promise}<${one} | undefined>;
+  /** Deletes a record; false when it does not exist. */
+  delete(id: string): ${Promise}<boolean>;
 }
 
 /**
@@ -362,13 +366,13 @@ export function ${names.camel}Service(ctx: IRequestContext): ${p}Service {
 ${parseImpl}
   };
   return {
-    parse: (${raw}): ${p}Input | string => {
+    parse: (${raw}): ${one}Input | string => {
       const ${input}: ${fieldsType} = {};
       const message = ${apply}(${raw}, false, ${input});
       if (message !== undefined) return message;
 ${parseCompletion}
     },
-    parsePatch: (${raw}): ${Partial}<${p}Input> | string => {
+    parsePatch: (${raw}): ${Partial}<${one}Input> | string => {
       const ${input}: ${fieldsType} = {};
       const message = ${apply}(${raw}, true, ${input});
       if (message !== undefined) return message;
@@ -387,10 +391,11 @@ ${createImpl}
     update: (id, input) => {
       const current = records.get(id);
       if (current === undefined) return Promise.resolve(undefined);
-      const record: ${p} = { ...current, ...input, id };
+      const record: ${one} = { ...current, ...input, id };
       records.set(id, record);
       return Promise.resolve(record);
     },
+    delete: (id) => Promise.resolve(records.delete(id)),
   };
 }
 `;
@@ -412,7 +417,7 @@ export const ${names.screaming} = requestServiceToken<${names.pascal}Service>('m
 }
 
 function controller(names: DerivedNames): string {
-  const p = names.pascal;
+  const one = recordNames(names).pascal;
   return `import { type IRouterApi, type IServiceRegistry, resolveRequestService } from '@setu-ts/common';
 import { badRequest, notFound } from '@setu-ts/exceptions';
 
@@ -438,7 +443,8 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
       middleware: [requireSignedIn],
       handler: async (ctx) => {
         const service = resolveRequestService(ctx, ${names.screaming});
-        return ctx.response.json({ items: await service.list() });
+        const items = await service.list();
+        return ctx.response.json({ items, total: items.length });
       },
     });
     routes.get('/:id', {
@@ -446,7 +452,7 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
       handler: async (ctx) => {
         const service = resolveRequestService(ctx, ${names.screaming});
         const record = await service.get(ctx.params['id'] ?? '');
-        if (record === undefined) throw notFound('${p} not found.');
+        if (record === undefined) throw notFound('${one} not found.');
         return ctx.response.json(record);
       },
     });
@@ -480,8 +486,17 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
         const input = service.parsePatch(body);
         if (typeof input === 'string') throw badRequest(input);
         const record = await service.update(ctx.params['id'] ?? '', input);
-        if (record === undefined) throw notFound('${p} not found.');
+        if (record === undefined) throw notFound('${one} not found.');
         return ctx.response.json(record);
+      },
+    });
+    routes.delete('/:id', {
+      middleware: [requireSignedIn],
+      handler: async (ctx) => {
+        const service = resolveRequestService(ctx, ${names.screaming});
+        const deleted = await service.delete(ctx.params['id'] ?? '');
+        if (!deleted) throw notFound('${one} not found.');
+        return ctx.response.status(204).send();
       },
     });
   });
@@ -554,7 +569,8 @@ function listItem(fields?: readonly Field[]): string {
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
-  const own = templateIdentifiers([p, names.camel, names.screaming]);
+  const one = recordNames(names).pascal;
+  const own = templateIdentifiers([one, names.camel, names.screaming]);
   const Form = own.local('Form', 'RouterForm');
   const Button = own.local('Button', 'UiButton');
   const Card = own.local('Card', 'UiCard');
@@ -571,7 +587,7 @@ function page(names: DerivedNames, fields?: readonly Field[]): string {
   const navigation = own.local('navigation', 'routerNavigation');
   // `x` and `v2` spell their type and their token alike.
   const type = templateIdentifiers([names.screaming]);
-  const record = type.local(p, `${p}Record`);
+  const record = type.local(one, `${one}Record`);
   return `import { ${own.specifier('useEffect', 'useFormEffect')}, ${own.specifier('useRef', 'useFormRef')} } from 'react';
 import {
   ${own.specifier('Form', 'RouterForm')},
@@ -588,7 +604,7 @@ import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiC
 import type { ${own.specifier('AppLoadContext', 'RouteLoadContext')} } from '~/lib/load-context.ts';
 import { requireUser } from '~/server/require-user.server.ts';
 import { getCsrfToken } from '~/server/session.server.ts';
-import type { ${type.specifier(p, `${p}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
+import type { ${type.specifier(one, `${one}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
 import { ${names.screaming} } from '~kernel/modules/${names.kebab}/${names.kebab}.token.ts';
 
 export function meta() {
@@ -1336,6 +1352,16 @@ function apiCase(base: string, eq: Eq, fields?: readonly Field[]): string {
         ).json()) as { items: unknown[] }
       ).items.length;
       ${eq('after', 'stored')}
+      const removed = await fetch(server.baseUrl + '${base}/' + record.id, {
+        method: 'DELETE',
+        headers: session.headers(),
+      });
+      ${eq('removed.status', '204')}
+      const gone = await fetch(server.baseUrl + '${base}/' + record.id, {
+        headers: session.headers(),
+      });
+      ${eq('gone.status', '404')}
+      await gone.text();
     } finally {
       await server.stop();
     }
@@ -1353,6 +1379,7 @@ function apiCase(base: string, eq: Eq, fields?: readonly Field[]): string {
           path: '${base}/none',
           headers: anonymous.headers({ 'content-type': 'application/json' }),
         },
+        { method: 'DELETE', path: '${base}/none', headers: anonymous.headers() },
       ] as const;
       for (const request of requests) {
         const response = await fetch(server.baseUrl + request.path, {
@@ -1412,6 +1439,16 @@ function apiCase(base: string, eq: Eq, fields?: readonly Field[]): string {
         ).json()) as { items: unknown[] }
       ).items.length;
       ${eq('after', 'stored')}
+      const removed = await fetch(server.baseUrl + '${base}/' + record.id, {
+        method: 'DELETE',
+        headers: session.headers(),
+      });
+      ${eq('removed.status', '204')}
+      const gone = await fetch(server.baseUrl + '${base}/' + record.id, {
+        headers: session.headers(),
+      });
+      ${eq('gone.status', '404')}
+      await gone.text();
     } finally {
       await server.stop();
     }
@@ -1429,6 +1466,7 @@ function apiCase(base: string, eq: Eq, fields?: readonly Field[]): string {
           path: '${base}/none',
           headers: anonymous.headers({ 'content-type': 'application/json' }),
         },
+        { method: 'DELETE', path: '${base}/none', headers: anonymous.headers() },
       ] as const;
       for (const request of requests) {
         const response = await fetch(server.baseUrl + request.path, {
@@ -1532,6 +1570,8 @@ ${invalid}${validInput}${invalidNumbers}    });
       ${eq(t.assertActual, t.assertExpected)}
       ${eq('await service.get(record.id)', 'record')}
       ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+      ${eq('await service.delete(record.id)', 'true')}
+      ${eq('await service.get(record.id)', 'undefined')}
     });
   });
   it('patches one field and leaves the others unchanged', async () => {
@@ -1572,6 +1612,8 @@ describe('${names.kebab} module', () => {
       ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
       await service.update(record.id, { name: 'Renamed' });
       ${eq('(await service.get(record.id))?.name', "'Renamed'")}
+      ${eq('await service.delete(record.id)', 'true')}
+      ${eq('await service.get(record.id)', 'undefined')}
     });
   });
 });

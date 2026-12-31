@@ -59,7 +59,7 @@ describe('M113i review regressions', () => {
           log: () => {},
           error: error.sink,
         }),
-      ).toBe(2);
+      ).toBe(1);
       expect(error.text()).toContain('Scaffold one with `setu new`');
     });
   }
@@ -94,7 +94,7 @@ describe('M113i review regressions', () => {
       log: out.sink,
       error: error.sink,
     };
-    const url = 'redis://:p{a}ss@127.0.0.1:6379';
+    const url = 'redis://127.0.0.1:6379/{a}';
     expect(
       await runNewCommand(
         parseArgs([

@@ -386,6 +386,24 @@ function idempotencyNamespace(projectName: string | undefined): string {
   return quote(readable === '' ? hash : `${readable}-${hash}`);
 }
 
+/**
+ * The realtime topic of a project: `app.<name>.realtime`, so two applications on
+ * one broker do not receive each other's frames. It starts with `app.` because
+ * the generated NATS stream takes only those subjects.
+ *
+ * @param projectName - The project's name, or the workspace's for its members
+ * @returns The topic
+ * @since 0.15.0
+ */
+export function realtimeTopic(projectName: string | undefined): string {
+  if (projectName === undefined) throw new TypeError('The backplane arm needs a project name');
+  const name = projectName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return name === '' ? 'app.realtime' : `app.${name}.realtime`;
+}
+
 const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
   ['memory']: {
     name: 'memory',
@@ -404,7 +422,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       `{ store: { type: 'redis', namespace: ${idempotencyNamespace(projectName)}, url: ${connection} } }`,
     schedulerArgs: (connection, _admin, projectName) =>
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, url: ${connection} } }`,
-    backplaneArgs: (connection) => `{ transport: 'redis', url: ${connection} }`,
+    backplaneArgs: (connection, _admin, projectName) =>
+      `{ transport: 'redis', url: ${connection}, topic: ${quote(realtimeTopic(projectName))} }`,
     connection: {
       variable: 'REDIS_URL',
       localDefault: 'redis://127.0.0.1:6379',
@@ -482,7 +501,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
         'Every topic published through NATS must start with `app.`. The broker creates its ' +
         '`MESSAGING` stream with the subjects `app.>`, `rr.req.app.>` and `rr.inbox.>` on first ' +
         'start, and uses a pre-existing stream exactly as it is. A `RealtimeBackplanePlugin` on ' +
-        "the `'messaging'` transport must set `topic: 'app.realtime'` — its default " +
+        "the `'messaging'` transport must set a `topic` under `app.`, such as `topic: 'app.orders.realtime'` — its default " +
         '`setu-ts.realtime` falls outside that subject set.',
     },
     compose: {
@@ -888,8 +907,8 @@ export function brokerSpec(name: BrokerName, redisClient: RedisClient = 'ioredis
       `{ store: { type: 'redis', namespace: ${idempotencyNamespace(projectName)}, client: ${client(connection)} } }`,
     schedulerArgs: (connection, _admin, projectName) =>
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, client: ${client(connection)} } }`,
-    backplaneArgs: (connection) =>
-      `{ transport: 'redis', client: ${client(connection)}, subscriber: ${client(connection)} }`,
+    backplaneArgs: (connection, _admin, projectName) =>
+      `{ transport: 'redis', client: ${client(connection)}, subscriber: ${client(connection)}, topic: ${quote(realtimeTopic(projectName))} }`,
   };
 }
 
@@ -923,15 +942,30 @@ export function listQueues(): readonly BrokerName[] {
   return BROKERS.filter((name) => name === 'memory' || BROKER_SPECS[name].queueArgs !== undefined);
 }
 
+/** The Compose service that holds one member's PostgreSQL database. */
+export function memberPostgresService(member: string): string {
+  return `${member}-postgres`;
+}
+
 /**
  * Why a member may not have a name under a broker: the local stack runs the broker as a Compose
  * service, and one Compose file cannot hold two services of one name.
  *
  * @param member - The member's name
  * @param spec - The workspace broker's facts
+ * @param members - The members whose databases run in the same stack
  * @returns The refusal, or `undefined` when the name is free
  */
-export function memberServiceClash(member: string, spec: BrokerSpec): string | undefined {
+export function memberServiceClash(
+  member: string,
+  spec: BrokerSpec,
+  members: readonly { readonly name: string; readonly postgres?: true }[] = [],
+): string | undefined {
+  const owner = members.find(
+    ({ name, postgres }) => postgres === true && memberPostgresService(name) === member,
+  );
+  if (owner !== undefined)
+    return `The database of ${owner.name} runs as the Compose service "${member}" in docker/compose.yaml, so no member can have that name.`;
   const services = [...(spec.compose?.services ?? '').matchAll(/^ {2}([a-z][\w-]*):$/gm)];
   if (!services.some(([, service]) => service === member)) return undefined;
   return (

@@ -265,11 +265,21 @@ function lines(finding: Finding): readonly string[] {
       if (f.starterArm !== undefined)
         return [
           `Installed @setu-ts/${escapeName(f.pkg)} is not composed: ${escapeName(f.starterArm.starter)} registers ${escapeName(f.symbol)} only when its \`${escapeName(f.starterArm.arm)}\` option is set, and setu.config.ts does not set it.`,
-          `  Set \`${escapeName(f.starterArm.arm)}\` in the starter's options. If registered in another module, silence setu.W006 in .setu-ts/check.json.`,
+          `  Set \`${escapeName(f.starterArm.arm)}\` in the starter's options. If a package outside src/ registers it, silence setu.W006 in .setu-ts/check.json.`,
         ];
       return [
         `Installed @setu-ts/${escapeName(f.pkg)} has no ${escapeName(f.symbol)} call in setu.config.ts.`,
-        `  Add ${escapeName(f.symbol)}({ … }) in that config factory. If registered in another module, silence setu.W006 in .setu-ts/check.json.`,
+        `  Add ${escapeName(f.symbol)}({ … }) in that config factory. If a package outside src/ registers it, silence setu.W006 in .setu-ts/check.json.`,
+      ];
+    case 'plugin-unsupported':
+      return [
+        `${escapeName(f.symbol)} (line ${f.line}) cannot work on Cloudflare Workers: ${f.reason}.`,
+        `  Use ${f.instead}.`,
+      ];
+    case 'gateway-unlisted':
+      return [
+        `${escapeName(f.path)}:${f.line} declares the gateway ${escapeName(f.symbol)}, and no other file names it, so it is never served.`,
+        '  Move it to an `.ingress.ts` file of its own (`setu generate ws-route <name>`), or add it to `DecoratorPlugin({ ingress: [...] })`.',
       ];
     case 'plugin-registered-twice':
       return [

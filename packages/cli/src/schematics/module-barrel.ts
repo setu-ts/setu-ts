@@ -16,9 +16,9 @@ import { REGISTER_MODULES_EXPORT, registerModuleSymbol } from '../seams/modules.
 
 /** Barrel export naming every generated module class. */
 export const MODULES_EXPORT = 'MODULES';
-/** Deprecated compatibility export for configs generated before module declarations. */
+/** Deprecated export, written only while a module directory has no declaration. */
 export const LEGACY_CONTROLLERS_EXPORT = 'MODULE_CONTROLLERS';
-/** Deprecated compatibility export for configs generated before module declarations. */
+/** Deprecated export, written only while a module directory has no declaration. */
 export const LEGACY_SERVICES_EXPORT = 'MODULE_SERVICES';
 
 /**
@@ -70,11 +70,14 @@ export function renderModuleBarrel(
 //
 //   DecoratorPlugin({ modules: [...${MODULES_EXPORT}] })
 //   ${REGISTER_MODULES_EXPORT}(app.router, app.services);
-//
-// The deprecated controller/service arrays below keep older configs working
-// while their modules migrate. New configs must use MODULES; do not add those
-// deprecated arrays to a new config.
-
+${
+  legacy.length === 0
+    ? ''
+    : `//
+// The deprecated controller/service arrays below hold the modules that have no
+// declaration yet. They leave this file with the last such module.
+`
+}
 import type { Constructor, IRouterApi, IServiceRegistry } from '@setu-ts/common';
 ${imports === '' ? '' : `\n${imports}\n`}
 /** Every generated module class, for \`DecoratorPlugin({ modules })\`. */
@@ -84,11 +87,15 @@ ${renderExportedArray(MODULES_EXPORT, 'Constructor', modules)}
 export function ${REGISTER_MODULES_EXPORT}(router: IRouterApi, services?: IServiceRegistry): void {
 ${registrars.length === 0 ? '  void router;\n  void services;' : registrars.map((symbol) => `  ${symbol}(router, services);`).join('\n')}
 }
-
-/** @deprecated Compatibility for configs generated before module declarations. */
+${
+  legacy.length === 0
+    ? ''
+    : `
+/** @deprecated Modules without a declaration; give each one a \`@Module\` class. */
 ${renderExportedArray(LEGACY_CONTROLLERS_EXPORT, 'Constructor', controllers)}
 
-/** @deprecated Compatibility for configs generated before module declarations. */
+/** @deprecated Modules without a declaration; give each one a \`@Module\` class. */
 ${renderExportedArray(LEGACY_SERVICES_EXPORT, 'Constructor', services)}
-`;
+`
+}`;
 }
