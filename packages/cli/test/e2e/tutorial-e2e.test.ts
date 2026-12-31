@@ -275,7 +275,7 @@ it('reports the page line when a copied edit block has a broken anchor', async (
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, original + '\n');
     await expect(applyFile(project, fence)).rejects.toThrow(
-      `${location(fence)}: test/support/server.ts needs one matching line for "broken anchor"; found 0`,
+      `${location(fence)}: test/support/server.ts needs 1 matching line(s) for "broken anchor"; found 0`,
     );
     expect(await readFile(target, 'utf8')).toBe(original + '\n');
   } finally {

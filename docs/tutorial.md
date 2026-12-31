@@ -280,8 +280,8 @@ In the schema, check that a bookmark URL uses HTTP or HTTPS.
 
 ```text
 // src/modules/bookmarks/bookmarks.schemas.ts
-// replace:   url: z.string().min(1).max(200),
-  url: z.url({ protocol: /^https?$/ }).max(200),
+// replace:     url: z.string().min(1).max(200),
+    url: z.url({ protocol: /^https?$/ }).max(200),
 ```
 
 ## Add sign-in

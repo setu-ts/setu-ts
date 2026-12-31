@@ -65,7 +65,10 @@ describe('a CLI on another release line than the project', () => {
     const fs = createFakeFs({ '/w/p/package.json': manifest('^0.1.0') });
     const denied = Object.assign(new Error('EACCES'), { code: 'EACCES' });
     const lines = await newerCliRefusal(
-      { ...fs, stat: () => Promise.reject(denied) },
+      {
+        ...fs,
+        stat: (path) => (path.endsWith('wrangler.toml') ? Promise.reject(denied) : fs.stat(path)),
+      },
       ['/w/p'],
       'add',
     );
