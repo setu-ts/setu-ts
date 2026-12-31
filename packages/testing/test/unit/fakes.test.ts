@@ -43,24 +43,46 @@ describe('recorded entries are copies of what each call received', () => {
     expect(notifier.sent[0]?.channels).toEqual(['email']);
   });
 
-  it('copies array and plain-object payloads and options, and keeps other values as given', async () => {
+  it('records and delivers a payload as JSON, as the real queue stores it', async () => {
     const queue = fakeQueue();
     const payload = { orderId: 1 };
     const list = [1];
     const options = { priority: 1 };
-    const date = new Date(0);
+    const mixed = { at: new Date(0), run: () => 1, nested: { n: 1 } };
+    const delivered: unknown[] = [];
+    queue.process('mixed', (job) => void delivered.push(job.data));
     await queue.add('object', payload, options);
     await queue.add('array', list);
-    await queue.add('date', date);
+    await queue.add('mixed', mixed);
     await queue.addRecurring('recurring', payload, { cron: '* * * * *' });
     payload.orderId = 2;
     list.push(2);
+    mixed.nested.n = 2;
     options.priority = 5;
-    const [object, array, kept, recurring] = queue.added;
+    const [object, array, stored, recurring] = queue.added;
     expect(object).toMatchObject({ data: { orderId: 1 }, options: { priority: 1 } });
     expect(array?.data).toEqual([1]);
-    expect(kept?.data).toBe(date);
+    const text = { at: '1970-01-01T00:00:00.000Z', nested: { n: 1 } };
+    expect(stored?.data).toEqual(text);
+    await queue.runAll();
+    expect(delivered).toEqual([text]);
+    expect(delivered[0]).not.toBe(stored?.data);
     expect(recurring?.data).toEqual({ orderId: 1 });
+  });
+
+  it('refuses a payload JSON cannot write and records nothing', async () => {
+    const queue = fakeQueue();
+    for (const value of [undefined, () => 1, Symbol('x'), { toJSON: () => undefined }]) {
+      await expect(queue.add('job', value)).rejects.toThrow(
+        "queue-plugin: 'data' must be a value JSON can write",
+      );
+      await expect(
+        queue.addRecurring('daily', value, { id: 'daily', cron: '0 0 * * *' }),
+      ).rejects.toThrow("'data' must be a value JSON can write");
+    }
+    await expect(queue.add('job', 1n)).rejects.toThrow(TypeError);
+    queue.assertNothingAdded();
+    expect(await queue.listRecurring()).toEqual([]);
   });
 });
 
@@ -368,9 +390,9 @@ describe('fakeQueue', () => {
     ];
     const queue = fakeQueue();
     const completed = vi.fn();
-    queue.process('result', (job) => job.data, { onCompleted: completed });
-    const ids = await Promise.all(invalid.map((value) => queue.add('result', value)));
-    const empty = await queue.add('result', undefined);
+    queue.process<number>('result', (job) => invalid[job.data], { onCompleted: completed });
+    const ids = await Promise.all(invalid.map((_value, index) => queue.add('result', index)));
+    const empty = await queue.add('result', invalid.length);
     await queue.runAll();
     const records = await Promise.all(ids.map((id) => queue.getJob('result', id)));
     for (const [index, record] of records.entries()) {
@@ -404,15 +426,15 @@ describe('fakeQueue', () => {
     ] as const;
     const queue = fakeQueue();
     const failed = vi.fn();
-    queue.process(
+    queue.process<number>(
       'fail',
       (job) => {
-        throw job.data;
+        throw cases[job.data]?.[0];
       },
       { onFailed: failed },
     );
-    for (const [error, name] of cases) {
-      const id = await queue.add('fail', error);
+    for (const [index, [error, name]] of cases.entries()) {
+      const id = await queue.add('fail', index);
       await queue.runAll();
       expect(await queue.getJob('fail', id)).toMatchObject({ state: 'failed', failure: { name } });
       expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ id }), error);

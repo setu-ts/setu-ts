@@ -206,6 +206,8 @@ export function markSourceErrors(
  * @internal - Not exported from package index
  */
 export class DenoHttpServerHandle {
+  /** The close in progress or done; every later `close()` waits for the same one. */
+  closing: Promise<void> | undefined;
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: DenoServer | null = null;
   readonly #upgrades = new UpgradeRouterStore();
@@ -428,6 +430,8 @@ export function isDenoHttpServerHandle(handle: ServerHandle): handle is DenoHttp
  * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`)
  */
 export class DenoHttpAdapter implements IHttpAdapter {
+  /** The bound of `RuntimePlugin({ maxBodyBytes })`; absent when there is none. */
+  declare readonly maxBodyBytes?: number;
   #host: DenoServeHost;
   #handle: DenoHttpServerHandle;
 
@@ -438,6 +442,7 @@ export class DenoHttpAdapter implements IHttpAdapter {
   constructor(host?: DenoServeHost, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultDenoServeHost;
     const read = readAdapterOptions(options);
+    if (read.maxBodyBytes !== undefined) this.maxBodyBytes = read.maxBodyBytes;
     const http2 = read.http2;
     this.#http2 = http2 !== undefined;
     this.#reportError = read.reportError;
@@ -497,6 +502,7 @@ export class DenoHttpAdapter implements IHttpAdapter {
       },
     });
     this.#handle.server = server;
+    this.#handle.closing = undefined;
     if (this.#http2) {
       // `Deno.serve` gives no session control, so a draining Deno member
       // cannot send GOAWAY: the difference from Node is stated here, once.
@@ -532,8 +538,16 @@ export class DenoHttpAdapter implements IHttpAdapter {
     if (!isDenoHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for DenoHttpAdapter');
     }
+    await (handle.closing ??= this.#closeHandle(handle, options));
+  }
 
+  async #closeHandle(
+    handle: DenoHttpServerHandle,
+    options?: { readonly graceMs?: number },
+  ): Promise<void> {
     const server = handle.server;
+    // First, so a server started during the waits below is not forgotten.
+    handle.server = null;
     if (server !== null) {
       // Deno stops accepting at once and lets the requests in flight finish.
       const shutdown = server.shutdown().catch(() => {});
@@ -545,7 +559,6 @@ export class DenoHttpAdapter implements IHttpAdapter {
       if (!closed && options?.graceMs && handle.openStreams === 0) {
         await settlesWithin(shutdown, options.graceMs);
       }
-      handle.server = null;
     }
     return Promise.resolve();
   }

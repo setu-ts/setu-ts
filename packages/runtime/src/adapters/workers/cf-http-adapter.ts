@@ -210,10 +210,13 @@ export class CloudflareWorkersServerHandle {
  * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`)
  */
 export class CloudflareWorkersHttpAdapter implements IHttpAdapter {
+  /** The bound of `RuntimePlugin({ maxBodyBytes })`; absent when there is none. */
+  declare readonly maxBodyBytes?: number;
   #handle: CloudflareWorkersServerHandle;
 
   constructor(wsHost?: CloudflareWebSocketHost, options?: HttpAdapterOptions) {
     const read = readAdapterOptions(options);
+    if (read.maxBodyBytes !== undefined) this.maxBodyBytes = read.maxBodyBytes;
     this.#handle = new CloudflareWorkersServerHandle(wsHost, read.maxBodyBytes, read.reportError);
   }
 

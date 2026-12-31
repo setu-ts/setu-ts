@@ -477,6 +477,42 @@ for (const fails of [false, true]) {
 // ---------------------------------------------------------------------------
 
 describe('NodeHttpAdapter.close bound', () => {
+  it('a second close waits for the first one', async () => {
+    const { host } = createFakeHost();
+    const adapter = new NodeHttpAdapter(host);
+    adapter.setHandler(() => createTestContext().response);
+    const handle = await adapter.listen(8080);
+    const ended = Promise.withResolvers<void>();
+    let calls = 0;
+    (handle as NodeHttpServerHandle).server = {
+      close: (done: () => void) => {
+        calls++;
+        void ended.promise.then(done);
+      },
+    } as unknown as NodeServer;
+
+    const first = adapter.close(handle);
+    let settled = false;
+    const second = adapter.close(handle).then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    ended.resolve();
+    await Promise.all([first, second]);
+    await adapter.close(handle);
+    expect(calls).toBe(1);
+
+    // A server started again is closed again.
+    const again = await adapter.listen(8080);
+    (again as NodeHttpServerHandle).server = {
+      close: (done: () => void) => {
+        calls++;
+        done();
+      },
+    } as unknown as NodeServer;
+    await adapter.close(again);
+    expect(calls).toBe(2);
+  });
+
   it('reports the warning when the server never closes', async () => {
     const records: Array<Readonly<Record<string, unknown>>> = [];
     const { host } = createFakeHost();

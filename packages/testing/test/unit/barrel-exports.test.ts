@@ -128,6 +128,7 @@ describe('barrel exports', () => {
       statusCode: 200,
       headers: new Headers(),
       body: null,
+      bytes: new Uint8Array(0),
       json: <T>(): T => ({}) as T,
     };
     expect(fromKernelRes(toKernelRes(res))).toBe(res);

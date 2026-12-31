@@ -626,6 +626,8 @@ const MAX_REPORTED_HANDSHAKE_ERRORS = 16;
  * @internal - Not exported from package index
  */
 export class NodeHttpServerHandle {
+  /** The close in progress or done; every later `close()` waits for the same one. */
+  closing: Promise<void> | undefined;
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: NodeServer | null = null;
   readonly #connections = new Set<NodeConnection>();
@@ -1102,6 +1104,8 @@ export function isNodeHttpServerHandle(handle: ServerHandle): handle is NodeHttp
  * `reportError` receives a server-side handshake failure and each request refused before routing
  */
 export class NodeHttpAdapter implements IHttpAdapter {
+  /** The bound of `RuntimePlugin({ maxBodyBytes })`; absent when there is none. */
+  declare readonly maxBodyBytes?: number;
   #host: NodeServeHost;
   #handle: NodeHttpServerHandle;
   readonly #http2: true | Http2TlsOptions | undefined;
@@ -1110,6 +1114,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
   constructor(host?: NodeServeHost, wsModule?: WsModuleLike, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultNodeServeHost;
     const read = readAdapterOptions(options);
+    if (read.maxBodyBytes !== undefined) this.maxBodyBytes = read.maxBodyBytes;
     this.#handle = new NodeHttpServerHandle(wsModule, read);
     this.#http2 = read.http2;
     this.#reportError = read.reportError;
@@ -1138,6 +1143,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
       refusalHandler: createRefusalHandler(this.#reportError),
     });
     this.#handle.server = server;
+    this.#handle.closing = undefined;
     // Every listener shape (HTTP/1, TLS HTTP/2 with HTTP/1 fallback, h2c) is
     // tracked, so a socket still open after the close bound can be destroyed
     // even where the server has no `closeAllConnections()`.
@@ -1183,7 +1189,13 @@ export class NodeHttpAdapter implements IHttpAdapter {
     if (!isNodeHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for NodeHttpAdapter');
     }
+    await (handle.closing ??= this.#closeHandle(handle, options));
+  }
 
+  async #closeHandle(
+    handle: NodeHttpServerHandle,
+    options?: { readonly graceMs?: number },
+  ): Promise<void> {
     handle.closeWebSocketServer();
     const server = handle.server;
     handle.server = null;

@@ -16,7 +16,12 @@
  * @module
  */
 import type { FormBody, HttpMethod, IPrincipal, IRequest, ITenant } from '@setu-ts/common';
-import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
+import {
+  installRequestIdentityGuard,
+  parseFormBody,
+  parseJsonBody,
+  RequestBodyTooLargeError,
+} from '@setu-ts/common';
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 
 import type { InjectRequest } from './application.ts';
@@ -36,7 +41,8 @@ export interface CoercedInjectBody {
   /**
    * The content type to default to when the caller supplied none:
    * `application/x-www-form-urlencoded` for a `URLSearchParams`,
-   * `application/json` for a string or a plain object, a `Blob`'s own `type`
+   * `text/plain;charset=UTF-8` for a string, `application/json` for a plain
+   * object, a `Blob`'s own `type`
    * when that string is non-empty (matching the platform, whose
    * `new Request(url, { body: blob })` sets the header from it and omits it
    * when the blob has none), and NONE for a `Uint8Array` or an `ArrayBuffer`
@@ -66,7 +72,11 @@ export async function coerceInjectBody(body: InjectBody | undefined): Promise<Co
     return { bytes: undefined, defaultContentType: undefined };
   }
   if (typeof body === 'string') {
-    return { bytes: new TextEncoder().encode(body), defaultContentType: 'application/json' };
+    // As the platform sends it: text is not JSON unless the caller says so.
+    return {
+      bytes: new TextEncoder().encode(body),
+      defaultContentType: 'text/plain;charset=UTF-8',
+    };
   }
   if (body instanceof URLSearchParams) {
     return {
@@ -157,6 +167,7 @@ export class InjectedRequest implements IRequest {
   declare tenant?: ITenant;
   declare locale?: string;
   readonly #bodyBytes: Uint8Array | undefined;
+  readonly #maxBodyBytes: number | undefined;
   // The form read is memoized like `json()`'s: the in-flight promise is
   // cached (a rejection with it), so two middleware reading the same
   // injected body trigger one parse, and a body that is not a form keeps
@@ -174,6 +185,7 @@ export class InjectedRequest implements IRequest {
    * @param ip - The caller-supplied client address, if any
    * @param raw - The web `Request` the handler may inspect, if it could be built
    * @param signal - The request cancellation signal, when supplied
+   * @param maxBodyBytes - The bound the HTTP adapter puts on a served body
    */
   constructor(
     method: HttpMethod,
@@ -183,6 +195,7 @@ export class InjectedRequest implements IRequest {
     ip: string | undefined,
     raw: Request | undefined,
     signal?: AbortSignal,
+    maxBodyBytes?: number,
   ) {
     // Guarded on the prototype like the runtime's served request, so an
     // injected and a served request guard identity the same way. Installed by
@@ -192,6 +205,7 @@ export class InjectedRequest implements IRequest {
     this.url = url;
     this.headers = headers;
     this.#bodyBytes = bodyBytes;
+    this.#maxBodyBytes = maxBodyBytes;
     if (ip !== undefined) (this as { ip?: string }).ip = ip;
     if (raw !== undefined) (this as { raw?: Request }).raw = raw;
     if (signal !== undefined) (this as { signal?: AbortSignal }).signal = signal;
@@ -223,21 +237,28 @@ export class InjectedRequest implements IRequest {
     return this.#take().then((bodyBytes) => bodyBytes ?? new Uint8Array(0));
   }
 
-  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  /** The body as a stream (see `IRequest.bodyStream`), bounded by `maxBytes` or the adapter's bound. */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
-    const stream = boundedBodyStream(
-      Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)),
-      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' },
-    );
+    const bound =
+      options?.maxBytes !== undefined
+        ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
+        : this.#maxBodyBytes === undefined
+          ? {}
+          : { maxBytes: this.#maxBodyBytes };
+    const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
     this.#streamed = !this.#read;
     return stream;
   }
 
-  /** The body for a buffered read, refused once a stream has taken it. */
+  /** The body for a buffered read, refused once a stream has taken it or past the adapter's bound. */
   #take(): Promise<Uint8Array | undefined> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
     this.#read = true;
+    const limit = this.#maxBodyBytes;
+    if (limit !== undefined && (this.#bodyBytes?.byteLength ?? 0) > limit) {
+      return Promise.reject(new RequestBodyTooLargeError(limit));
+    }
     return Promise.resolve(this.#bodyBytes);
   }
 

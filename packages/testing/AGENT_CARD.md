@@ -43,11 +43,12 @@ export async function checkMiddleware(middleware: MiddlewareFunction): Promise<v
   runtime provider, and nothing installs implicitly.
 - `inject` takes the request `body` (string, bytes, `Blob`, `URLSearchParams`, object — no
   `payload`); `headers` is a web `Headers` (`res.headers.get('x-cache')`), besides `statusCode`,
-  `body` (`string | null`), `json<T>()`. `stop()` stops plugin workers.
+  `body` (`string | null`), `bytes`, `json<T>()`. A string body is sent as text, an object as JSON.
 - `without` checks every exact plugin name; an unknown name throws.
 - `overrideCapability` cannot undo the real provider's registration side effects; refuses missing or
   multi-provider capabilities at initialization.
 - Record calls with `fakeMailer()`/`fakeQueue()`/`fakeNotifier()`.
+- `createTestClock` moves time and runs due timers: pass `clock.plugin` in `overrides`.
 - `createMockPlugin` provides a missing capability; beside a real provider, a duplicate-provider
   startup error.
 

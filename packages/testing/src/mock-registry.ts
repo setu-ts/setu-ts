@@ -370,7 +370,14 @@ export class MockServiceRegistry implements IServiceRegistry {
 
   #resolve(registration: Registration): object {
     if (registration.instance === undefined) {
-      registration.instance = registration.factory!();
+      const instance = registration.factory!();
+      registration.instance = instance;
+      // As the kernel does: a promise that rejects is not kept.
+      if (instance instanceof Promise) {
+        instance.catch(() => {
+          if (registration.instance === instance) delete registration.instance;
+        });
+      }
     }
     return registration.instance;
   }
