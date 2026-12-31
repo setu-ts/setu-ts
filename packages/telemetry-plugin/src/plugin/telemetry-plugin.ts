@@ -26,6 +26,7 @@ import {
   createRedactionService,
   OptionalDependencyUnavailableError,
   optionChecks,
+  createPathMatcher,
 } from '@setu-ts/common';
 import type { TracerProvider } from '@opentelemetry/api';
 import type { RedactionPolicy } from '@setu-ts/common';
@@ -40,7 +41,8 @@ import type {
 import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { NoopTelemetryService, TelemetryService } from '../services/telemetry-service.ts';
 import { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
-import { contextToTraceparent, extractContextFromHeaders } from '@setu-ts/common';
+import { contextToTraceparent, extractContextFromHeaders, parseBaggage } from '@setu-ts/common';
+import { faultFields } from '../exporters/reporting-exporter.ts';
 import {
   buildInstrumentationRegistry,
   type InstrumentationReporter,
@@ -304,12 +306,17 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
     options.queryParameters,
     QUERY_PARAMETER_MODES,
   );
+  const isExcluded = createPathMatcher(
+    checks.pathPatterns('excludePaths', options.excludePaths) ?? [],
+    'excludePaths',
+  );
   const redaction = resolveRedaction(options.redaction);
   const givenBatch = checks.object('batch', options.batch);
   const batch = resolveBatchConfig({
     ...(givenBatch === undefined ? {} : { batch: givenBatch }),
     ...(spanProcessor === undefined ? {} : { spanProcessor }),
     ...(tracerProviderFactory === undefined ? {} : { tracerProviderFactory }),
+    ...(exporter === undefined ? {} : { exporter }),
   });
   // The logger is read through this accessor at call time, so an answer the
   // plugin cannot use is reported once the application has a logger.
@@ -375,8 +382,13 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
       logger = () => ctx.logger;
       // An empty environment value names nothing, as an unset variable does.
+      // `OTEL_RESOURCE_ATTRIBUTES` is written like baggage: `key=value,key=value`.
+      const { env } = ctx.runtime;
+      const resourceAttributes = parseBaggage(env.OTEL_RESOURCE_ATTRIBUTES);
       const resolvedName =
-        (serviceName ?? ctx.runtime.env.OTEL_SERVICE_NAME) || UNKNOWN_SERVICE_NAME;
+        (serviceName ?? env.OTEL_SERVICE_NAME) ||
+        resourceAttributes['service.name'] ||
+        UNKNOWN_SERVICE_NAME;
       // M98g — which Node-only instrumentations actually enabled is learned
       // from the registry outcomes and read through this set at READ time
       // (the M52b capture-too-early lesson), never guessed at construction.
@@ -408,6 +420,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
               ? { policy: tracePolicy, collector: traceCollector }
               : undefined,
             { runtime: ctx.runtime, logger: () => ctx.logger },
+            resourceAttributes,
           );
         }
         // The one compiled filter, owned by the service: a host from the
@@ -466,8 +479,14 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           if (instrumentationHandle) {
             await instrumentationHandle.shutdown();
           }
-          if (tracerHost) {
-            await tracerHost.shutdown();
+          // The application itself stopped: a collector that is down costs the
+          // last traces, not a clean exit.
+          try {
+            await tracerHost?.shutdown();
+          } catch (error) {
+            ctx.logger?.warn('The last traces could not be sent before the stop', {
+              ...faultFields(error),
+            });
           }
         });
       } else {
@@ -516,7 +535,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           baggage?.allowlist,
           copyBaggageToSpans && redaction !== undefined,
         );
-        ctx.middleware.add(middleware, {
+        const traced: MiddlewareFunction = (request, next) =>
+          isExcluded(request.request.path) ? next() : middleware(request, next);
+        ctx.middleware.add(traced, {
           priority: MIDDLEWARE_PRIORITY.TELEMETRY,
           name: 'telemetry-middleware',
         });
@@ -622,9 +643,10 @@ async function loadOtelTracerProvider(
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
   environment?: BuildTracerHostOptions['environment'],
+  resourceAttributes?: Readonly<Record<string, string>>,
 ): Promise<TracerHost> {
   const { loadOtelTracerProvider: loader } = await import('../tracing/tracer.ts');
-  return loader(options, reportActivation, diagnostics, environment);
+  return loader(options, reportActivation, diagnostics, environment, resourceAttributes);
 }
 
 export { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';

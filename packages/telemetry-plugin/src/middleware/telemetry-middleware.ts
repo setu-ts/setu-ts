@@ -29,7 +29,7 @@ import {
 import type { TracerHost } from '../interfaces/index.ts';
 import { TELEMETRY_BAGGAGE_STATE_KEY, TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
 import { contextToTraceparent } from '@setu-ts/common';
-import { sanitizeUrl } from '../attributes/sanitize-url.ts';
+import { urlAttributes } from '../attributes/url-attributes.ts';
 import { filterBaggage } from '../services/filter-baggage.ts';
 
 /**
@@ -93,8 +93,9 @@ function parentContextOf(
  * and the service did not fail (the OpenTelemetry HTTP rule for a server span).
  */
 function recordStatus(span: ISpan, status: number): void {
-  span.setAttribute('http.status_code', status);
+  span.setAttribute('http.response.status_code', status);
   if (status >= 500) {
+    span.setAttribute('error.type', String(status));
     span.setStatus('error');
   } else if (status < 400) {
     span.setStatus('ok');
@@ -106,7 +107,7 @@ function recordStatus(span: ISpan, status: number): void {
  *
  * @param service - The `ITelemetryService` to use for span creation
  * @param tracerHost - The `TracerHost` seam for context extraction/injection
- * @param queryParameters - Query-string handling for `http.url`
+ * @param queryParameters - Whether the span carries `url.query`
  * @param redaction - The service used to redact query parameters and baggage attributes
  * @param baggageAllowlist - The compiled W3C baggage allowlist, or
  *   `undefined` when the option is absent — the header is then never read.
@@ -197,18 +198,17 @@ export function telemetryMiddleware(
 
         // Set HTTP attributes.
         // An unknown method is recorded as `_OTHER`, with the raw value in
-        // `http.request.method_original` — following the OpenTelemetry
-        // `http.request.method` rule, applied to the `http.method` key this
-        // plugin still emits — so `http.method` stays bounded; the raw value
-        // keeps only its first METHOD_ORIGINAL_MAX_LENGTH characters.
-        span.setAttribute('http.method', knownMethod ? request.method : '_OTHER');
+        // `http.request.method_original`, as the OpenTelemetry conventions ask,
+        // so `http.request.method` stays bounded; the raw value keeps only its
+        // first METHOD_ORIGINAL_MAX_LENGTH characters.
+        span.setAttribute('http.request.method', knownMethod ? request.method : '_OTHER');
         if (!knownMethod) {
           span.setAttribute(
             'http.request.method_original',
             request.method.slice(0, METHOD_ORIGINAL_MAX_LENGTH),
           );
         }
-        span.setAttribute('http.url', sanitizeUrl(request.url, queryParameters, redaction));
+        span.setAttributes(urlAttributes(request.url, queryParameters, redaction));
 
         try {
           await next();
@@ -219,7 +219,7 @@ export function telemetryMiddleware(
           const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
           const status = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
           if (status >= 500) {
-            span.setAttribute('http.status_code', status);
+            recordStatus(span, status);
             throw error;
           }
           recordStatus(span, status);

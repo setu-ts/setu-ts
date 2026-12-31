@@ -36,7 +36,7 @@ describe('barrel exports', () => {
     // Type-only export, verified at compile time
     const _options: import('../../src/index.ts').MetricsPluginOptions = {
       endpoint: '/metrics',
-      defaultMetrics: true,
+      httpMetrics: true,
     };
     expect(_options.endpoint).toEqual('/metrics');
   });

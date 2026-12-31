@@ -40,6 +40,7 @@ describe('Counter', () => {
     const config = {
       type: 'counter' as const,
       help: 'Test counter',
+      labels: ['method'],
     };
     const counter = new Counter('test_counter', config);
 

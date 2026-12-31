@@ -10,6 +10,7 @@ import type {
   RedactionPolicy,
   SpanContext,
   TelemetryContext,
+  PathPattern,
 } from '@setu-ts/common';
 
 export { TELEMETRY_SPAN_KEY } from '@setu-ts/common';
@@ -217,11 +218,14 @@ export interface BaggageConfig {
 export interface TelemetryPluginOptions {
   /**
    * The `service.name` of the exported spans, which the metrics plugin's OTLP
-   * export uses too. Defaults to `OTEL_SERVICE_NAME` when that is set, else
-   * `unknown_service`.
+   * export uses too. Defaults to `OTEL_SERVICE_NAME`, then to `service.name` in
+   * `OTEL_RESOURCE_ATTRIBUTES`, then to `unknown_service`.
    */
   serviceName?: string;
-  /** Service version (default: `'1.0.0'`). */
+  /**
+   * The `service.version` of the exported spans. Left out, it is the one
+   * `OTEL_RESOURCE_ATTRIBUTES` names, if any.
+   */
   serviceVersion?: string;
   /** Which exporter to use. Absent = noop mode. */
   exporter?: SpanExporterKind;
@@ -247,13 +251,14 @@ export interface TelemetryPluginOptions {
   /** Injectable loader for the OTel context manager. */
   contextManagerFactory?: () => Promise<{ enable(): unknown; disable(): unknown }>;
   /**
-   * Span processor to use (`'simple'` by default, `'batch'` as an option).
+   * How ended spans are sent: `'batch'` collects them, `'simple'` sends each one
+   * at once. Defaults to `'batch'`, and to `'simple'` with the console exporter.
    *
    * @since 0.2.0
    */
   spanProcessor?: SpanProcessorKind;
   /**
-   * Limits of the batch processor. Refused without `spanProcessor: 'batch'`,
+   * Limits of the batch processor. Refused with spans sent one by one,
    * and with `tracerProviderFactory`, whose host brings its own processors.
    *
    * @since 0.15.0
@@ -270,8 +275,17 @@ export interface TelemetryPluginOptions {
   instrumentations?: InstrumentationsConfig;
   /** Policy or service for retained query parameters and baggage span attributes. */
   redaction?: RedactionPolicy | IRedactionService;
-  /** Query-string handling for `http.url`; defaults to `'omit'`. */
+  /** Whether request spans carry the redacted query as `url.query`; defaults to `'omit'`. */
   queryParameters?: 'omit' | 'redact';
+  /**
+   * Requests that get no span, by path: an exact path, or a pattern such as
+   * `/health/*`. None by default. Give the probes and the metrics page here to
+   * keep them out of the traces. What such a request calls, for example a
+   * database, can still start a trace of its own.
+   *
+   * @since 0.15.0
+   */
+  excludePaths?: readonly PathPattern[];
   /**
    * Opt-in minimized completed-span observations for the local diagnostics
    * connector (M98g). Absent, the plugin still registers an

@@ -86,18 +86,22 @@ export interface MetricsPluginOptions {
   readonly excludePaths?: readonly PathPattern[];
 
   /**
-   * Enable built-in HTTP metrics.
-   *
-   * @default true
-   */
-  readonly defaultMetrics?: boolean;
-
-  /**
-   * Enable the metrics middleware for HTTP request tracking.
+   * Measure HTTP requests: their number, duration and errors, and how many are
+   * running.
    *
    * @default true
    */
   readonly httpMetrics?: boolean;
+
+  /**
+   * Put the route's pattern, such as `/users/:id`, on the HTTP metrics as the
+   * label `route`. A request that reached no route has the value `unmatched`.
+   * With `false` the series have only `method` and `status`.
+   *
+   * @default true
+   * @since 0.15.0
+   */
+  readonly routeLabel?: boolean;
 
   /**
    * Declarative metric definitions to pre-register.

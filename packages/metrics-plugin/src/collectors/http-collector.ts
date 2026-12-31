@@ -19,6 +19,7 @@ import {
   createPathMatcher,
   ERROR_RESPONDER_STATE_KEY,
   fallbackErrorStatus,
+  onResponseEnd,
   TELEMETRY_SPAN_KEY,
 } from '@setu-ts/common';
 import type { MetricsService } from '../services/metrics-service.ts';
@@ -40,6 +41,9 @@ const KNOWN_HTTP_METHODS: ReadonlySet<string> = new Set([
 function methodLabel(method: string): string {
   return KNOWN_HTTP_METHODS.has(method) ? method : '_OTHER';
 }
+
+/** The `route` of every request that reached no route; a real one starts with `/`. */
+const UNMATCHED_ROUTE = 'unmatched';
 
 /**
  * Priority constant for metrics middleware (outermost, just inside error-handler).
@@ -73,6 +77,7 @@ export class HttpCollector {
   readonly #metricsService: MetricsService;
   readonly #runtime: IRuntimeServices;
   readonly #isExcluded: (path: string) => boolean;
+  readonly #routeLabel: boolean;
 
   // Metric instances
   #durationHistogram?: IHistogram;
@@ -86,25 +91,22 @@ export class HttpCollector {
   readonly #activeOptions: MetricOptions;
 
   /**
-   * Creates the HTTP collector.
-   *
-   * @param metricsService - The metrics service
-   * @param runtime - The runtime services
-   * @param options - Collector options
-   */
-  /**
    * @param metricsService - The metrics service the instruments register into
    * @param runtime - Runtime services (monotonic `hrtime`)
    * @param durationBuckets - Upper bounds for the duration histogram; the
    *   plugin passes its `defaultBuckets` here so that option governs the
    *   built-in HTTP histogram (plan §4.1).
+   * @param excludedPaths - Paths no instrument is touched for
+   * @param routeLabel - Whether the series carry the route's pattern
    */
   constructor(
     metricsService: MetricsService,
     runtime: IRuntimeServices,
     durationBuckets: readonly number[],
     excludedPaths?: readonly PathPattern[],
+    routeLabel: boolean = true,
   ) {
+    this.#routeLabel = routeLabel;
     this.#metricsService = metricsService;
     this.#runtime = runtime;
     // Partitioned once at construction — for the all-string lists this option
@@ -112,9 +114,11 @@ export class HttpCollector {
     // the collector performed inline before M90a.
     this.#isExcluded = createPathMatcher(excludedPaths ?? []);
 
-    // HTTP series are labelled by method + status ONLY — never by path
-    // (unbounded cardinality). These labels are fixed, not configurable.
-    const labels: readonly string[] = ['method', 'status'];
+    // The route is the pattern, such as `/users/:id`, never the path: a series
+    // for every id would have no limit.
+    const labels: readonly string[] = routeLabel
+      ? ['method', 'status', 'route']
+      : ['method', 'status'];
 
     this.#durationOptions = {
       help: 'HTTP request duration in seconds',
@@ -122,7 +126,10 @@ export class HttpCollector {
       buckets: durationBuckets,
     };
     this.#requestsOptions = { help: 'Total HTTP requests', labels };
-    this.#errorsOptions = { help: 'Total HTTP request errors (5xx)', labels };
+    this.#errorsOptions = {
+      help: 'Total HTTP request errors (5xx, or a streamed body that broke)',
+      labels,
+    };
     this.#activeOptions = { help: 'Active HTTP requests' };
   }
 
@@ -146,10 +153,10 @@ export class HttpCollector {
    * Creates the metrics middleware.
    *
    * This middleware:
-   * - Wraps the request in try/catch/finally
    * - Increments active requests gauge before next()
-   * - Records duration and request count in finally
-   * - Records errors in catch and rethrows
+   * - Records duration, count and errors when the answer is finished: for a
+   *   streamed one, when its body ends
+   * - Records a thrown error and rethrows it
    *
    * @param ctx - The request context
    * @param next - The next handler
@@ -164,45 +171,40 @@ export class HttpCollector {
     }
 
     const start = this.#runtime.hrtime();
-    let errorOccurred = false;
 
-    // Increment active requests
     this.#activeGauge?.inc(1);
-
     try {
       await next();
     } catch (error) {
-      errorOccurred = true;
       // The status the request is actually served with: the error responder's
       // prediction under errorHandler, else the kernel's fallback rule (M131b).
       const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
       const code = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
-      this.#record(ctx, start, code);
-
-      // Rethrow to preserve error handling
+      this.#finish(ctx, start, code, code >= 500);
       throw error;
-    } finally {
-      // Always record duration and request count for non-error paths
-      if (!errorOccurred) {
-        // Decrement active requests
-        this.#activeGauge?.dec(1);
-
-        // `snapshot().status` is a non-optional number (IResponse contract).
-        this.#record(ctx, start, ctx.response.snapshot().status);
-      } else {
-        // Decrement active requests even on error
-        this.#activeGauge?.dec(1);
-      }
     }
+    const code = ctx.response.snapshot().status;
+    // A streamed answer is finished when its body ends. One that broke half
+    // way keeps the status that was sent, and counts as an error.
+    const streamed = onResponseEnd(ctx.response, (end) =>
+      this.#finish(ctx, start, code, code >= 500 || end === 'failed'),
+    );
+    if (!streamed) this.#finish(ctx, start, code, code >= 500);
   }
+
   /** Records one finished request, with its own span as the exemplar. */
-  #record(ctx: IRequestContext, start: number, code: number): void {
-    const labels = { method: methodLabel(ctx.request.method), status: String(code) };
+  #finish(ctx: IRequestContext, start: number, code: number, failed: boolean): void {
+    this.#activeGauge?.dec(1);
+    const labels: Record<string, string> = {
+      method: methodLabel(ctx.request.method),
+      status: String(code),
+      ...(this.#routeLabel ? { route: ctx.route ?? UNMATCHED_ROUTE } : {}),
+    };
     const duration = (this.#runtime.hrtime() - start) / 1000;
     const record = (): void => {
       this.#durationHistogram?.observe(duration, labels);
       this.#requestsCounter?.inc(1, labels);
-      if (code >= 500) this.#errorsCounter?.inc(1, labels);
+      if (failed) this.#errorsCounter?.inc(1, labels);
     };
     // The telemetry middleware runs inside this one, so its span has ended and
     // nothing is active any more: the span it left on the request is read.

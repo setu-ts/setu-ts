@@ -65,7 +65,7 @@ describe('metrics excludes its own scrape and the health probes (X10-7)', () => 
     const orders = await app.inject({ method: 'GET', url: 'http://localhost/orders' });
     expect(orders.statusCode).toBe(200);
     const moved = await scrape();
-    expect(moved).toContain('http_requests_total{method="GET",status="200"} 1');
+    expect(moved).toContain('http_requests_total{method="GET",route="/orders",status="200"} 1');
 
     await app.stop();
   });

@@ -147,7 +147,7 @@ export class Summary extends MetricBase {
    * @returns A map of quantiles to values
    */
   getQuantiles(labels?: Readonly<Record<string, string>>): ReadonlyMap<number, number> {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#data.get(key);
 
     if (!data || data.samples.length === 0) {
@@ -164,7 +164,7 @@ export class Summary extends MetricBase {
    * @returns The sum of all observations
    */
   getSum(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#data.get(key);
     return data?.sum ?? 0;
   }
@@ -176,7 +176,7 @@ export class Summary extends MetricBase {
    * @returns The count of all observations
    */
   getCount(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#data.get(key);
     return data?.count ?? 0;
   }
@@ -188,7 +188,7 @@ export class Summary extends MetricBase {
    * @returns The number of samples in the window
    */
   getSampleCount(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#data.get(key);
     return data?.samples.length ?? 0;
   }

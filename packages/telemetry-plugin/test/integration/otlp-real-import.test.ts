@@ -26,8 +26,8 @@ describe('OTel real-import integration', () => {
 
     const tracer = provider.getTracer('test', '1.0.0');
     const span = tracer.startSpan('real-integration-span');
-    span.setAttribute('http.method', 'GET');
-    span.setAttribute('http.status_code', 200);
+    span.setAttribute('http.request.method', 'GET');
+    span.setAttribute('http.response.status_code', 200);
     span.end();
 
     // Force flush and verify
@@ -42,8 +42,8 @@ describe('OTel real-import integration', () => {
     // hid (the test passed without ever asserting). Access as a record.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const attrs = finished[0]!.attributes as Record<string, any>;
-    expect(attrs['http.method']).toBe('GET');
-    expect(attrs['http.status_code']).toBe(200);
+    expect(attrs['http.request.method']).toBe('GET');
+    expect(attrs['http.response.status_code']).toBe(200);
 
     // Cleanup
     await provider.shutdown();
@@ -106,8 +106,8 @@ describe('OTel real-import integration', () => {
       { kind: 1 /* SpanKind.SERVER */ },
       parentContext,
     );
-    serverSpan.setAttribute('http.method', 'GET');
-    serverSpan.setAttribute('http.status_code', 200);
+    serverSpan.setAttribute('http.request.method', 'GET');
+    serverSpan.setAttribute('http.response.status_code', 200);
     serverSpan.end();
 
     await provider.forceFlush();
@@ -117,8 +117,8 @@ describe('OTel real-import integration', () => {
     // In SDK 2.x, attributes are a plain object, not a Map.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const spanAttrs = finished[0]!.attributes as Record<string, any>;
-    expect(spanAttrs['http.method']).toBe('GET');
-    expect(spanAttrs['http.status_code']).toBe(200);
+    expect(spanAttrs['http.request.method']).toBe('GET');
+    expect(spanAttrs['http.response.status_code']).toBe(200);
 
     // N1 assertion: the exported span MUST have:
     // 1. traceId matching the incoming traceId (trace inheritance)

@@ -21,6 +21,9 @@ import type { Histogram } from '../../src/metrics/histogram.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createFakeContext } from '../fixtures/fake-request-context.ts';
 
+/** The route of a request that matched none, as in these contexts. */
+const ROUTE = 'unmatched';
+
 const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 
 /** Wires a fresh service + registered collector over a fake runtime. */
@@ -68,7 +71,7 @@ describe('HttpCollector', () => {
       'PATCH',
     ]) {
       await collector.middleware(contextForMethod(method), () => Promise.resolve());
-      expect(requests.getValue({ method, status: '200' })).toBe(1);
+      expect(requests.getValue({ method, status: '200', route: ROUTE })).toBe(1);
     }
     expect(active.getValue()).toBe(0);
     expect(requests.values.size).toBe(12);
@@ -76,9 +79,11 @@ describe('HttpCollector', () => {
     expect(duration.getAllBucketCounts().size).toBe(12);
     for (const status of ['200', '503', '500']) {
       const count = status === '200' ? 1_001 : 1_000;
-      expect(requests.getValue({ method: '_OTHER', status })).toBe(count);
-      expect(duration.getCount({ method: '_OTHER', status })).toBe(count);
-      expect(errors.getValue({ method: '_OTHER', status })).toBe(status === '200' ? 0 : count);
+      expect(requests.getValue({ method: '_OTHER', status, route: ROUTE })).toBe(count);
+      expect(duration.getCount({ method: '_OTHER', status, route: ROUTE })).toBe(count);
+      expect(errors.getValue({ method: '_OTHER', status, route: ROUTE })).toBe(
+        status === '200' ? 0 : count,
+      );
     }
   });
 
@@ -116,11 +121,11 @@ describe('HttpCollector', () => {
     });
 
     // Request counted under method+status, duration recorded (100ms → 0.1s).
-    expect(requests.getValue({ method: 'GET', status: '200' })).toBe(1);
-    expect(duration.getCount({ method: 'GET', status: '200' })).toBe(1);
-    expect(duration.getSum({ method: 'GET', status: '200' })).toBeCloseTo(0.1, 6);
+    expect(requests.getValue({ method: 'GET', status: '200', route: ROUTE })).toBe(1);
+    expect(duration.getCount({ method: 'GET', status: '200', route: ROUTE })).toBe(1);
+    expect(duration.getSum({ method: 'GET', status: '200', route: ROUTE })).toBeCloseTo(0.1, 6);
     // A 2xx is not an error.
-    expect(errors.getValue({ method: 'GET', status: '200' })).toBe(0);
+    expect(errors.getValue({ method: 'GET', status: '200', route: ROUTE })).toBe(0);
     expect(errors.values.size).toBe(0);
     // Gauge returns to baseline.
     expect(active.getValue()).toBe(0);
@@ -132,8 +137,8 @@ describe('HttpCollector', () => {
 
     await collector.middleware(ctx, () => Promise.resolve());
 
-    expect(requests.getValue({ method: 'POST', status: '500' })).toBe(1);
-    expect(errors.getValue({ method: 'POST', status: '500' })).toBe(1);
+    expect(requests.getValue({ method: 'POST', status: '500', route: ROUTE })).toBe(1);
+    expect(errors.getValue({ method: 'POST', status: '500', route: ROUTE })).toBe(1);
     expect(active.getValue()).toBe(0);
   });
 
@@ -168,10 +173,10 @@ describe('HttpCollector', () => {
     // Rethrown unchanged — by identity, not just by type.
     expect(caught).toBe(boom);
     // Observed as a 500 error even though the handler never set a status.
-    expect(errors.getValue({ method: 'GET', status: '500' })).toBe(1);
-    expect(requests.getValue({ method: 'GET', status: '500' })).toBe(1);
-    expect(duration.getCount({ method: 'GET', status: '500' })).toBe(1);
-    expect(duration.getSum({ method: 'GET', status: '500' })).toBeCloseTo(0.03, 6);
+    expect(errors.getValue({ method: 'GET', status: '500', route: ROUTE })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '500', route: ROUTE })).toBe(1);
+    expect(duration.getCount({ method: 'GET', status: '500', route: ROUTE })).toBe(1);
+    expect(duration.getSum({ method: 'GET', status: '500', route: ROUTE })).toBeCloseTo(0.03, 6);
     // THE regression guard: the gauge must be back to 0, not stuck at 1.
     expect(active.getValue()).toBe(0);
   });
@@ -215,7 +220,7 @@ describe('HttpCollector', () => {
     });
 
     // 250ms → 0.25s, recorded on the histogram (not merely the fixture clock).
-    expect(duration.getSum({ method: 'GET', status: '200' })).toBeCloseTo(0.25, 6);
+    expect(duration.getSum({ method: 'GET', status: '200', route: ROUTE })).toBeCloseTo(0.25, 6);
   });
 });
 
@@ -238,7 +243,7 @@ it.each([
         throw failure;
       }),
     ).rejects.toBe(failure);
-    const labels = { method: 'GET', status: String(served) };
+    const labels = { method: 'GET', status: String(served), route: ROUTE };
     expect(requests.getValue(labels)).toBe(1);
     expect(errors.getValue(labels)).toBe(served >= 500 ? 1 : 0);
     expect(duration.getCount(labels)).toBe(1);
@@ -257,6 +262,6 @@ it('M131b 3.4 counts the status an error responder predicts', async () => {
       throw failure;
     }),
   ).rejects.toBe(failure);
-  expect(requests.getValue({ method: 'GET', status: '404' })).toBe(1);
-  expect(errors.getValue({ method: 'GET', status: '404' })).toBe(0);
+  expect(requests.getValue({ method: 'GET', status: '404', route: ROUTE })).toBe(1);
+  expect(errors.getValue({ method: 'GET', status: '404', route: ROUTE })).toBe(0);
 });

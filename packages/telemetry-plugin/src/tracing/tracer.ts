@@ -17,6 +17,7 @@ import {
 } from '@setu-ts/common';
 import { loadOtlpExporter } from '../exporters/otlp-exporter.ts';
 import { loadConsoleExporter } from '../exporters/console-exporter.ts';
+import { addressMaskingProcessor } from '../attributes/mask-addresses.ts';
 import { mysql2SpanProcessor } from '../instrumentation/mysql2-span-processor.ts';
 import { createSpanProcessor } from '../services/span-processor-factory.ts';
 import {
@@ -51,6 +52,7 @@ interface OtelApi {
       spanId: string;
       traceFlags: number;
       isRemote?: boolean;
+      traceState?: unknown;
     }): unknown;
     setSpan(context: unknown, span: unknown): unknown;
     /**
@@ -75,6 +77,8 @@ interface OtelApi {
    * only carries entries between the middleware and the outbound readers.
    */
   createContextKey(description: string): symbol;
+  /** Parses a `tracestate` value, dropping what is malformed. */
+  createTraceState(raw?: string): unknown;
 }
 
 /**
@@ -180,6 +184,13 @@ export interface BuildTracerHostOptions {
   validated?: boolean;
   contextActivation?: boolean;
   /**
+   * Attributes from the environment that describe this copy of the service.
+   * The plugin's own name and version replace them.
+   *
+   * @internal
+   */
+  resourceAttributes?: Readonly<Record<string, string>>;
+  /**
    * The compiled M98g trace-observation policy and its collector. When set,
    * a `DiagnosticSpanProcessor` is appended AFTER the configured exporter
    * processor in the SAME `TracerProvider` constructor — the exporter
@@ -276,10 +287,11 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     );
   }
 
-  const { serviceName = UNKNOWN_SERVICE_NAME, serviceVersion = '1.0.0' } = pluginOptions;
+  const { serviceName = UNKNOWN_SERVICE_NAME, serviceVersion } = pluginOptions;
 
   // Build resource
   const resourceAttrs: Record<string, string> = {
+    ...opts.resourceAttributes,
     'service.name': serviceName,
   };
   if (serviceVersion) {
@@ -289,8 +301,9 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
 
   // Build exporter
   let exporter: unknown;
-  const processorKind = pluginOptions.spanProcessor ?? 'simple';
   const exporterKind = pluginOptions.exporter;
+  const processorKind =
+    pluginOptions.spanProcessor ?? (exporterKind === 'console' ? 'simple' : 'batch');
 
   if (exporterKind === 'otlp') {
     const endpoint = opts.validated
@@ -364,7 +377,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       { getConfig?(): Readonly<Record<string, unknown>> } | undefined;
     spanProcessors.push(mysql2SpanProcessor(injected?.getConfig?.() ?? options?.config));
   }
-  spanProcessors.push(processor);
+  spanProcessors.push(addressMaskingProcessor(), processor);
   // The simple processor exports each span as it ends, and every export is
   // held; a batch would wait for its timer, which a Worker may never run.
   if (processorKind === 'batch' && opts.environment?.runtime.waitUntil !== undefined) {
@@ -455,6 +468,9 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
               spanId: pc.spanId,
               traceFlags,
               isRemote: true,
+              ...(pc.tracestate === undefined
+                ? {}
+                : { traceState: api.createTraceState(pc.tracestate) }),
             };
             const parentSpan = api.trace.wrapSpanContext(spanContext);
             parentContext = api.trace.setSpan(api.context.active(), parentSpan);
@@ -508,11 +524,14 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
               traceId?: unknown;
               spanId?: unknown;
               traceFlags?: unknown;
+              traceState?: { serialize(): string };
             };
+            const tracestate = raw.traceState?.serialize();
             const candidate: SpanContext = {
               traceId: String(raw.traceId ?? ''),
               spanId: String(raw.spanId ?? ''),
               traceFlags: normalizeTraceFlags(raw.traceFlags),
+              ...(tracestate === undefined || tracestate === '' ? {} : { tracestate }),
             };
             // Validity is decided by the SHARED CODEC, not by a rule spelled out
             // again here. `contextToTraceparent` already refuses an id that is
@@ -561,6 +580,7 @@ export async function loadOtelTracerProvider(
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
   environment?: ExportEnvironment,
+  resourceAttributes?: Readonly<Record<string, string>>,
 ): Promise<TracerHost> {
   // Validate options BEFORE lazy-loading (fail fast, avoid unnecessary imports)
   if (options.exporter === 'otlp' && !options.endpoint) {
@@ -644,6 +664,7 @@ export async function loadOtelTracerProvider(
     contextActivation,
     ...(diagnostics === undefined ? {} : { diagnostics }),
     ...(environment === undefined ? {} : { environment }),
+    ...(resourceAttributes === undefined ? {} : { resourceAttributes }),
   };
   if (otlpExporterCtor) {
     buildOpts.otlpExporterCtor = otlpExporterCtor;

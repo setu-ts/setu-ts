@@ -39,14 +39,17 @@ signups.inc(1);
 
 ## Options
 
-| Option             | Type                  | Default                                                     | Description                                    |
-| ------------------ | --------------------- | ----------------------------------------------------------- | ---------------------------------------------- |
-| `endpoint`         | `string`              | `'/metrics'`                                                | Scrape endpoint path.                          |
-| `defaultMetrics`   | `boolean`             | `true`                                                      | Register the built-in metric set.              |
-| `httpMetrics`      | `boolean`             | `true`                                                      | Register the HTTP request-tracking middleware. |
-| `customMetrics`    | `NamedMetricConfig[]` | `[]`                                                        | Metrics pre-registered declaratively.          |
-| `defaultBuckets`   | `number[]`            | `[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]` | Histogram bucket boundaries.                   |
-| `defaultQuantiles` | `number[]`            | `[0.5, 0.9, 0.99]`                                          | Summary quantiles.                             |
+| Option             | Type                  | Default                                                     | Description                                                                                  |
+| ------------------ | --------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `endpoint`         | `string`              | `'/metrics'`                                                | Scrape endpoint path.                                                                        |
+| `httpMetrics`      | `boolean`             | `true`                                                      | Measure HTTP requests: number, duration, errors, and how many are running.                   |
+| `routeLabel`       | `boolean`             | `true`                                                      | Put the route's pattern, such as `/users/:id`, on the HTTP metrics.                          |
+| `excludePaths`     | `PathPattern[]`       | `['/health', '/live', '/ready']`                            | Requests that are not measured. Replaces the default; the scrape endpoint is never measured. |
+| `customMetrics`    | `NamedMetricConfig[]` | `[]`                                                        | Metrics pre-registered declaratively.                                                        |
+| `defaultBuckets`   | `number[]`            | `[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]` | Histogram bucket boundaries.                                                                 |
+| `defaultQuantiles` | `number[]`            | `[0.5, 0.9, 0.99]`                                          | Summary quantiles.                                                                           |
+| `exemplars`        | `boolean`             | `false`                                                     | Link samples to traces in OpenMetrics scrapes; [more](#otlp-export-and-openmetrics-scrapes). |
+| `export`           | `{ otlp }`            | —                                                           | Send the metrics over OTLP/HTTP; [more](#otlp-export-and-openmetrics-scrapes).               |
 
 ## Instruments
 
@@ -55,15 +58,22 @@ number; a counter value is at least `0`. Bucket boundaries are finite numbers of
 `Infinity`. Quantiles are from `0` to `1`. `maxSamples` is a whole number of at least `1`. `help` is
 any text.
 
+A metric name has letters, digits, `_` and `:`; a label name has letters, digits and `_`. Another
+name throws where the metric is created, because one such name makes Prometheus refuse the whole
+page. Name every label in `labels` when you create the metric. Asking again for a name you have
+returns the first metric; its labels, buckets and help do not change.
+
 ## HTTP collectors
 
 The metrics middleware runs at **priority 20 — outermost**, so it observes all ingress and the final
 response status. The record path is wrapped in `try/finally`, so a request that throws still
 decrements the active-requests gauge rather than leaking it.
 
-HTTP series use only `method` and `status` labels. The case-sensitive known methods are `GET`,
-`HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`; every other method uses
-`_OTHER`, including on thrown-error paths. This bounds method-label cardinality.
+HTTP series have the labels `method`, `status` and `route`. `route` is the pattern, never the
+address, so ids do not make new series. A request that reached no route has `unmatched`. A streamed
+answer is measured when its body ends. The case-sensitive known methods are `GET`, `HEAD`, `POST`,
+`PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`; every other method uses `_OTHER`,
+including on thrown-error paths. This bounds method-label cardinality.
 
 ## OTLP export and OpenMetrics scrapes
 
@@ -85,10 +95,13 @@ them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused a
 error naming the package. When npm refuses to add or upgrade this plugin in a project that already
 has such a library, run `npm install @opentelemetry/api@~1.10.0` first.
 
-OTLP omits non-finite points.
+Each running copy of the app sends its own `service.instance.id`, a new one at each start. Set your
+own in `OTEL_RESOURCE_ATTRIBUTES`, such as `service.instance.id=orders-1`.
 
-Metric registration reserves the OpenMetrics family and the counter's `_total` sample name in every
-exposition format. Rename a metric if either name collides.
+OTLP omits non-finite points and summaries; use a histogram for a value you export.
+
+A metric also reserves the names of the lines it writes: `_total` for a counter, `_bucket`, `_count`
+and `_sum` for a histogram, `_count` and `_sum` for a summary. Rename a metric when a name collides.
 
 Request `application/openmetrics-text;version=1.0.0` to use OpenMetrics. Prometheus 0.0.4 text wins
 a quality tie. With `exemplars: true` and active sampled telemetry, counter samples and histogram

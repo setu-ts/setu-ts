@@ -27,7 +27,7 @@
  * @since 0.14.0
  */
 
-import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import { OptionalDependencyUnavailableError, parseBaggage } from '@setu-ts/common';
 import type { ITelemetryService } from '@setu-ts/common';
 import { type ExportsMetrics, type PushReportEnvironment, reportPushes } from './push-report.ts';
 import type { MetricSnapshot } from '../interfaces/index.ts';
@@ -42,6 +42,10 @@ export interface OtlpExportOptions {
   readonly intervalMs?: number;
   /** The `service.name` resource attribute, from {@linkcode resolveServiceName}. */
   readonly serviceName: string;
+  /** Tells this running copy of the application from the others. */
+  readonly instanceId: string;
+  /** What `OTEL_RESOURCE_ATTRIBUTES` holds; may name another instance id. */
+  readonly resourceAttributes: Readonly<Record<string, string>>;
 }
 
 /** The registry snapshot source, satisfied by `MetricsService`. @internal */
@@ -98,7 +102,8 @@ export interface OtlpResourcesModule {
 /**
  * The `service.name` of the exported metrics: the option, else the name the
  * telemetry service exports spans under, so that both signals join; else
- * `OTEL_SERVICE_NAME`, else the OpenTelemetry fallback. An empty string names
+ * `OTEL_SERVICE_NAME`, else the name in `OTEL_RESOURCE_ATTRIBUTES`, else the
+ * OpenTelemetry fallback. An empty string names
  * nothing, as an unset variable does.
  *
  * @param option - `export.otlp.serviceName`
@@ -112,7 +117,13 @@ export function resolveServiceName(
   telemetry: Pick<ITelemetryService, 'serviceName'> | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): string {
-  return option || telemetry?.serviceName || env.OTEL_SERVICE_NAME || 'unknown_service';
+  return (
+    option ||
+    telemetry?.serviceName ||
+    env.OTEL_SERVICE_NAME ||
+    parseBaggage(env.OTEL_RESOURCE_ATTRIBUTES)['service.name'] ||
+    'unknown_service'
+  );
 }
 
 /**
@@ -464,6 +475,10 @@ export function buildOtlpMetricsExport(
   });
   const provider = new sdk.MeterProvider({
     resource: resources.resourceFromAttributes({
+      // Each running copy needs its own identity: a collector keeps one value
+      // for series that look the same, so copies would overwrite each other.
+      'service.instance.id': options.instanceId,
+      ...options.resourceAttributes,
       'service.name': options.serviceName,
     }),
     readers: [reader],

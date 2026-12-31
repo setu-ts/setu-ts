@@ -40,14 +40,15 @@ app.register(MetricsPlugin({
   `@opentelemetry/resources`. `exemplars: true` links sampled spans in OpenMetrics.
 - `endpoint` defaults to /metrics. Prometheus text wins Accept ties. Malformed quality ranges are
   ignored.
-- `defaultMetrics` and `httpMetrics` both default to `true`; HTTP collection runs only when both are
-  enabled. The scrape endpoint is always excluded from HTTP collection.
+- `httpMetrics` defaults to `true`. Its series have `method`, `status` and `route` (the pattern);
+  `routeLabel: false` drops `route`. The scrape endpoint is never measured.
 - `excludePaths` replaces the default health/live/ready exclusions rather than extending them.
 - `counter`, `gauge`, `histogram` and `summary` return the existing instrument for a repeated name;
   requesting another type under that name throws. `get` returns `undefined` when absent.
 - Counters default to incrementing by one and reject negative increments. Recorded values are finite
   numbers. Record value first, optional labels second; when labels are declared, supplied names must
-  match that set.
+  match that set. Without declared labels, none is accepted.
+- Names use letters, digits and `_` (metrics also `:`); others throw.
 - `customMetrics` registers before recording. Give OpenMetrics families and counter _total samples
   distinct names.
 

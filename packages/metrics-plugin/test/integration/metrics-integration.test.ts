@@ -97,7 +97,7 @@ describe('Metrics integration (through the real kernel pipeline)', () => {
     const service = metricsOf(app);
     const requests = service.get('http_requests_total') as Counter;
     const active = service.get('http_active_requests') as Gauge;
-    expect(requests.getValue({ method: 'GET', status: '200' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '200', route: '/work' })).toBe(1);
     expect(active.getValue()).toBe(0);
 
     await app.stop();
@@ -133,8 +133,8 @@ describe('Metrics integration (through the real kernel pipeline)', () => {
     // (Read via the service rather than a /metrics scrape — a scrape is itself
     // an in-flight request, so the rendered gauge would legitimately read 1.)
     expect(active.getValue()).toBe(0);
-    expect(errors.getValue({ method: 'GET', status: '500' })).toBe(1);
-    expect(requests.getValue({ method: 'GET', status: '500' })).toBe(1);
+    expect(errors.getValue({ method: 'GET', status: '500', route: '/boom' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '500', route: '/boom' })).toBe(1);
 
     await app.stop();
   });
@@ -175,7 +175,7 @@ describe('Metrics integration (through the real kernel pipeline)', () => {
 
     // Placement: the request was still counted by the outer metrics middleware.
     const requests = metricsOf(app).get('http_requests_total') as Counter;
-    expect(requests.getValue({ method: 'GET', status: '401' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '401', route: '/guarded' })).toBe(1);
 
     await app.stop();
   });

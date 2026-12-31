@@ -36,12 +36,14 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option        | Type                       | Default                                                 | Description                                                                                                            |
-| ------------- | -------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `endpoints`   | `EndpointsOptions`         | `{ health: '/health', live: '/live', ready: '/ready' }` | Probe paths. Each starts with `/`. A member set to `undefined` registers no route; an omitted member uses its default. |
-| `indicators`  | `IHealthIndicator[]`       | `[]`                                                    | Indicators registered at startup.                                                                                      |
-| `diagnostics` | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations.                                                                                  |
-| `details`     | `boolean`                  | `false`                                                 | Include indicator data and latency in HTTP responses. Non-booleans throw at construction.                              |
+| Option               | Type                       | Default                                                 | Description                                                                                                            |
+| -------------------- | -------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `endpoints`          | `EndpointsOptions`         | `{ health: '/health', live: '/live', ready: '/ready' }` | Probe paths. Each starts with `/`. A member set to `undefined` registers no route; an omitted member uses its default. |
+| `indicators`         | `IHealthIndicator[]`       | `[]`                                                    | Indicators registered at startup.                                                                                      |
+| `diagnostics`        | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations.                                                                                  |
+| `details`            | `boolean`                  | `false`                                                 | Include indicator data and latency in HTTP responses. Non-booleans throw at construction.                              |
+| `readiness`          | `{ include?, exclude? }`   | `{}`                                                    | Which checks decide `/ready`, by name.                                                                                 |
+| `indicatorTimeoutMs` | `number`                   | `5000`                                                  | How long one check may take before it counts as failed.                                                                |
 
 Indicators passed via `indicators` are registered **before** the `onInit` drain, so they are present
 even when the lifecycle is bypassed.
@@ -62,6 +64,16 @@ An indicator reports `'up'`, `'degraded'`, or `'down'`; the overall report takes
 among them. A result that is not one of those — not an object, or a `status` outside the three — is
 reported as `{ status: 'down', data: { reason: 'invalid-result' } }` and its value is never
 published, so an unrecognized status can never hide another indicator's `down`.
+
+## Why a check fails
+
+The report names only a short reason, because anyone may read it. The log has the rest: one `warn`,
+`health check failed`, with the check's name and error when it starts to fail, and one `info` when
+it recovers. A change of `/ready` is logged the same way, as `service is not ready` with the failing
+checks. Alert on that line, or on the status of `/ready`.
+
+Each request to `/health` runs every check again. Keep checks cheap, or cache their answer, and do
+not open `/health` to the internet.
 
 ## Health observations
 
