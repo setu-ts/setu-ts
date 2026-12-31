@@ -2,9 +2,9 @@
  * Unit tests for the node worker host (`node:worker_threads` normalization),
  * driven through the injectable {@linkcode NodeWorkerModules} seam.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createNodeWorkerHost } from '../../src/adapters/node/node-worker-host.ts';
+import { createNodeWorkerHost, hasHeapSizeFlag } from '../../src/adapters/node/node-worker-host.ts';
 import type { NodeWorkerLike } from '../../src/adapters/node/node-worker-host.ts';
 
 /** Recording fake for the `worker_threads.Worker` constructor. */
@@ -74,7 +74,7 @@ describe('createNodeWorkerHost', () => {
 
   it('gives a memory limit to the worker, and no options without one', () => {
     const host = makeHost();
-    expect(host.limitsMemory?.()).toBe(true);
+    expect(host.limitsMemory?.()).toBe(!hasHeapSizeFlag());
     host.spawn('./a.js');
     host.spawn('./b.js', {});
     host.spawn('./c.js', { maxMemoryMb: 64 });
@@ -83,6 +83,27 @@ describe('createNodeWorkerHost', () => {
       [],
       [{ resourceLimits: { maxOldGenerationSizeMb: 64 } }],
     ]);
+  });
+
+  it.each([
+    [[], '', false],
+    [['--max-semi-space-size=32'], '--enable-source-maps', false],
+    [['--max-old-space-size=4096'], '', true],
+    [['--max_old_space_size', '2048'], '', true],
+    [['--max-old-space-size-percentage=50'], '', true],
+    [['--max-heap-size=2048'], '', true],
+    [[], '--enable-source-maps --max-old-space-size=2048', true],
+  ])('with the flags %j and NODE_OPTIONS "%s", a heap size is set: %s', (args, options, set) => {
+    expect(hasHeapSizeFlag(args, options)).toBe(set);
+  });
+
+  it('reports no memory limit when NODE_OPTIONS sets the heap size', () => {
+    vi.stubEnv('NODE_OPTIONS', '--max-old-space-size=2048');
+    try {
+      expect(makeHost().limitsMemory?.()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('should forward postMessage to the worker', () => {

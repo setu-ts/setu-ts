@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import {
   defer,
+  markCopy,
+  ownCopies,
   resolveMetadataSymbol,
   takePending,
   takePendingFrom,
+  THIS_COPY,
 } from '../../src/metadata/pending.ts';
+import type { MetadataCarrier } from '../../src/metadata/pending.ts';
 import type { Constructor } from '@setu-ts/common';
 
 /**
@@ -95,6 +99,21 @@ describe('pending writes are owned by their own carrier', () => {
     expect(takePendingFrom(child)).toEqual([childWrite]);
     // ...and the parent's own write must still be there afterwards.
     expect(takePendingFrom(parent)).toEqual([parentWrite]);
+  });
+
+  it('records and marks a child whose parent metadata is frozen', () => {
+    const parent: MetadataCarrier = {};
+    defer(parent, () => {});
+    markCopy(parent);
+    Object.freeze(parent);
+    const child = Object.create(parent) as MetadataCarrier;
+    const write = () => {};
+    defer(child, write);
+    markCopy(child);
+    markCopy(child);
+    expect(takePendingFrom(child)).toEqual([write]);
+    expect(ownCopies(child)).toEqual([THIS_COPY]);
+    expect(ownCopies(child)).not.toBe(ownCopies(parent));
   });
 
   it('reports no writes for a carrier whose only list is inherited', () => {

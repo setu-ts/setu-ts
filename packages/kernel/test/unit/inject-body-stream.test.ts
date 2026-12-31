@@ -91,3 +91,24 @@ describe('a FormData body made in this process', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
 });
+
+describe('bodyStream() after a buffered read', () => {
+  it('fails as the read did, also with a larger maxBytes', async () => {
+    const request = new InjectedRequest(
+      'POST',
+      URL_,
+      new Headers(),
+      encode('hello'),
+      undefined,
+      undefined,
+      undefined,
+      4,
+    );
+    await expect(request.bytes()).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+    for (const options of [undefined, { maxBytes: 8 }]) {
+      const error = await failureOf(request.bodyStream(options));
+      expect(error).toBeInstanceOf(RequestBodyTooLargeError);
+      expect((error as RequestBodyTooLargeError).message).toContain('4');
+    }
+  });
+});

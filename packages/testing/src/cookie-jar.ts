@@ -29,14 +29,15 @@ export interface CookieJar {
 
 /** Whether a `Set-Cookie` value deletes its cookie. */
 function deletes(value: string, attributes: readonly string[]): boolean {
-  const read = (name: string): string | undefined =>
+  const read = (name: string, valid: RegExp): string | undefined =>
     attributes
-      .map((attribute) => attribute.trim().split('='))
-      .findLast(([key]) => key.toLowerCase() === name)?.[1];
-  const maxAge = read('max-age');
+      .map((attribute) => attribute.split('=').map((part) => part.trim()))
+      .findLast(([key, text = '']) => key.toLowerCase() === name && valid.test(text))?.[1];
+  // A `Max-Age` that is not a whole number is ignored (RFC 6265 §5.2.2).
+  const maxAge = read('max-age', /^-?\d+$/);
   // `Max-Age` wins over `Expires` (RFC 6265 §5.3).
   if (maxAge !== undefined) return Number(maxAge) <= 0;
-  const expires = read('expires') ?? '';
+  const expires = read('expires', /./) ?? '';
   // Under a test clock a past date may be a live cookie, so its empty value decides.
   return /\b1970\b/.test(expires) || (value === '' && Date.parse(expires) <= Date.now());
 }

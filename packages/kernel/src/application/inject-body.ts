@@ -246,7 +246,11 @@ export class InjectedRequest implements IRequest {
         : this.#maxBodyBytes === undefined
           ? {}
           : { maxBytes: this.#maxBodyBytes };
-    const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
+    // After a buffered read the stream has that read's outcome, a refusal included.
+    const source = this.#read
+      ? this.bytes()
+      : Promise.resolve(this.#bodyBytes ?? new Uint8Array(0));
+    const stream = boundedBodyStream(source, bound);
     this.#streamed = !this.#read;
     return stream;
   }

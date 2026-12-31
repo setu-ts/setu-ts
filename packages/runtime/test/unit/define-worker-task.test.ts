@@ -161,6 +161,17 @@ describe('wireWorkerTask', () => {
     expect(other).not.toHaveProperty('cause');
   });
 
+  it.each(['code', 'cause'])('leaves out a %s whose getter throws', async (key) => {
+    const thrown = Object.defineProperty(new Error('outer'), key, {
+      get: () => {
+        throw new Error('getter');
+      },
+    });
+    const error = await errorReplyFor(thrown);
+    expect(error).toMatchObject({ name: 'Error', message: 'outer' });
+    expect(error).not.toHaveProperty(key);
+  });
+
   it('ends a chain of causes that comes back to itself after five errors', async () => {
     const first = new Error('first');
     first.cause = new Error('second', { cause: first });

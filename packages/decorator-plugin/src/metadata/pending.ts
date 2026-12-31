@@ -77,6 +77,19 @@ export function ownCopies(carrier: MetadataCarrier): unknown[] | null {
 }
 
 /**
+ * Gives a carrier a property of its own. An assignment would throw when the
+ * base class's metadata, which the carrier may inherit from, is frozen.
+ */
+function setOwn(carrier: MetadataCarrier, key: symbol, value: unknown): void {
+  Object.defineProperty(carrier, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+/**
  * Notes on a class's metadata object that this copy holds its records. A
  * custom decorator may have frozen the object, which then stays as it is.
  *
@@ -85,7 +98,7 @@ export function ownCopies(carrier: MetadataCarrier): unknown[] | null {
 export function markCopy(carrier: MetadataCarrier): void {
   if (!Object.isExtensible(carrier)) return;
   const copies = ownCopies(carrier);
-  if (copies === null) carrier[COPIES_KEY] = [THIS_COPY];
+  if (copies === null) setOwn(carrier, COPIES_KEY, [THIS_COPY]);
   else if (!copies.includes(THIS_COPY)) copies.push(THIS_COPY);
 }
 
@@ -164,7 +177,7 @@ export function defer(metadata: MetadataCarrier, write: PendingWrite): void {
     existing.push(write);
     return;
   }
-  metadata[PENDING_KEY] = [write];
+  setOwn(metadata, PENDING_KEY, [write]);
 }
 
 /**

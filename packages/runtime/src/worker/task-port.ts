@@ -115,19 +115,33 @@ export function resolveTaskPort(
 /** How many errors of a `cause` chain are sent, the thrown one included. */
 const MAX_ERROR_CHAIN = 5;
 
+/** Reads an optional part of an error, or nothing when its getter throws. */
+function attempt<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Serializes a thrown value to the protocol's error shape. */
 function toErrorShape(err: unknown, remaining = MAX_ERROR_CHAIN): WorkerErrorShape {
   if (err instanceof Error) {
-    const { code } = err as { readonly code?: unknown };
+    const code = attempt(() => (err as { readonly code?: unknown }).code);
+    // The bound also ends a chain that comes back to itself.
+    const cause =
+      remaining > 1
+        ? attempt(() => {
+            const inner = err.cause;
+            return inner instanceof Error ? toErrorShape(inner, remaining - 1) : undefined;
+          })
+        : undefined;
     return {
       name: err.name,
       message: err.message,
       ...(err.stack !== undefined ? { stack: err.stack } : {}),
       ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
-      // The bound also ends a chain that comes back to itself.
-      ...(err.cause instanceof Error && remaining > 1
-        ? { cause: toErrorShape(err.cause, remaining - 1) }
-        : {}),
+      ...(cause !== undefined ? { cause } : {}),
     };
   }
   return { name: 'Error', message: String(err) };

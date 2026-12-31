@@ -12,6 +12,7 @@
 import type { IWorkerHandle, IWorkerHost, WorkerSpawnOptions } from '@setu-ts/common';
 import { Worker as NodeThreadWorker } from 'node:worker_threads';
 import { availableParallelism as osAvailableParallelism } from 'node:os';
+import process from 'node:process';
 
 /**
  * Minimal shape of a `node:worker_threads` `Worker` as used by this host.
@@ -51,6 +52,21 @@ const defaultNodeWorkerModules: NodeWorkerModules = {
   Worker: NodeThreadWorker as unknown as NodeWorkerModules['Worker'],
   availableParallelism: osAvailableParallelism,
 };
+
+/**
+ * Whether Node was started with a heap size of its own. Node then gives every
+ * worker that size and ignores the worker's limit.
+ *
+ * @param args - The flags Node was started with
+ * @param nodeOptions - The `NODE_OPTIONS` variable
+ * @returns `true` when one of them sets the heap size
+ */
+export function hasHeapSizeFlag(
+  args: readonly string[] = process.execArgv,
+  nodeOptions: string = process.env.NODE_OPTIONS ?? '',
+): boolean {
+  return /--max[-_](?:old[-_]space|heap)[-_]size/.test([...args, nodeOptions].join(' '));
+}
 
 /**
  * Creates an {@linkcode IWorkerHost} backed by `node:worker_threads`.
@@ -112,7 +128,7 @@ export function createNodeWorkerHost(
       return true;
     },
     limitsMemory(): boolean {
-      return true;
+      return !hasHeapSizeFlag();
     },
   };
 }
