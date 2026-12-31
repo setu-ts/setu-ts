@@ -551,7 +551,7 @@ describe('setu add backend guidance', () => {
       if (adapter === 'pgvector') {
         expect(module).toContain('onClose: () => db.$client.end()');
         expect(module).toContain(
-          'connection: { connectionString, connectionTimeoutMillis: 5_000, query_timeout: 15_000 }',
+          'connection: { connectionString: url, connectionTimeoutMillis: 5_000, query_timeout: 15_000 }',
         );
       }
       expect(p.read('.env')).toContain(`\n${variable}=`);
