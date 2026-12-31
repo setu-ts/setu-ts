@@ -69,7 +69,15 @@ describe('application composition', () => {
         table: 'audit_logs',
       }).query();
       assert.deepEqual(
-        trail.map((entry) => [entry.action, entry.resourceId, entry.result, entry.metadata]),
+        trail.map((entry) => {
+          const { requestId, ...metadata } = entry.metadata ?? {};
+          // Only the hold came from a request.
+          assert.equal(
+            typeof requestId,
+            entry.action === 'verification.hold' ? 'string' : 'undefined',
+          );
+          return [entry.action, entry.resourceId, entry.result, metadata];
+        }),
         [
           // Written through the hold's transaction.
           ['verification.hold', id, 'success', { version: 1 }],

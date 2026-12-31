@@ -94,10 +94,11 @@ export function transportPlugins(options: TransportOptions = {}): readonly IPlug
  * The paths form CSRF must not guard: the gRPC paths this member serves.
  *
  * Only the packages this member serves are exempt — its own proto package and
- * the plugin's health and reflection services — so every other path is
- * verified. A proto package the developer adds later is not exempt, so its
- * calls fail 403. `setu sync` rewrites this file, so add its exclusion in this
- * member's config instead, after the spread there —
+ * the plugin's health service — so every other path is verified. A proto
+ * package the developer adds later, and reflection when `reflection: true`
+ * switches it on, are not exempt, so their calls fail 403. `setu sync`
+ * rewrites this file, so add an exclusion in this member's config instead,
+ * after the spread there —
  * `exclude: [...csrfExclusions(), /^\/acme\.v1\.[A-Za-z_]\w*\/[A-Za-z_]\w*$/]` —
  * one of the same shape, with the package's dots escaped.
  *

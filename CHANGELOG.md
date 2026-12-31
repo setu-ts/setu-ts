@@ -813,6 +813,13 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — decorator-plugin** (PR pending) — The start is refused for a class decorated by
   another installed copy of `@setu-ts/decorator-plugin`, with the class and version named
   ([upgrade step](docs/upgrading.md#install-one-version-of-setu-tsdecorator-plugin)).
+- **BREAKING — cli** (PR pending) — A Node project whose configuration loads `.env`, or names no
+  file, also reads `.env.local`, whose values win. This covers new start scripts, plugin commands,
+  `setu client`, `setu types` and the `dev` script `setu devtool` expects
+  ([upgrade step](docs/upgrading.md#load-envlocal-in-a-generated-node-project)).
+- **BREAKING — cli** (PR pending) — A generated gRPC member no longer exempts the reflection path
+  from form CSRF, because reflection is off by default
+  ([upgrade step](docs/upgrading.md#exempt-grpc-reflection-from-form-csrf-yourself)).
 
 ### Added
 
@@ -1158,6 +1165,12 @@ All notable changes to this project are documented here. The format follows
 - **localization-plugin** (PR pending) — `{name:plain}` prints a number without grouping, and the
   start warns about unknown placeholders and missing plural forms.
 - **rest-starter** (PR pending) — `false` leaves out `health`, `metrics` or `openapi`.
+- **cli** (PR pending) — `setu add agent-runs` writes `src/agent-runs.ts` with one example run and
+  registers it. Drizzle on PostgreSQL also gets the four tables. It needs `database-plugin`.
+- **cli** (PR pending) — `setu add audit --storage log|memory|file` chooses where the audit trail
+  goes.
+- **cli** (PR pending) — `setu credentials set <NAME>` stores one value in the encrypted credentials
+  file. It asks for the value without showing it, or reads it from standard input.
 
 ### Changed
 
@@ -1346,6 +1359,16 @@ All notable changes to this project are documented here. The format follows
 - **localization-plugin** (PR pending) — A visitor gets an offered language of the same language and
   script before the default: `en-GB` finds `en-US`, `zh-TW` finds `zh-Hant`.
 - **testing** (PR pending) — `fakeQueue()` stores payloads as JSON, as the real queue does.
+- **cli** (PR pending) — `setu add feature-flags` writes an editable flag map, starting with one
+  example flag that is off.
+- **cli** (PR pending) — `setu add vector-store --adapter pgvector` sets a connection limit of 5
+  seconds and a query limit of 15 seconds on the generated pool.
+- **cli** (PR pending) — `setu add telemetry` and the microservice template record no spans for
+  `/live`, `/ready`, `/health` and `/metrics`.
+- **cli** (PR pending) — `setu add audit` now writes `storage: 'log'`, which needs `LoggerPlugin`.
+  It wrote the memory store before.
+- **cli** (PR pending) — A new project's test scripts load only `.env.test`, on every runtime.
+  `ConfigPlugin` still reads `.env` during tests.
 
 ### Fixed
 
@@ -2042,6 +2065,13 @@ All notable changes to this project are documented here. The format follows
   any of its validators needs one, and a `format` of your own beside Zod's email pattern is kept.
 - **react-router-plugin** (PR pending) — A page form with thousands of names without a value is read
   much faster.
+- **cli** (PR pending) — `setu add idempotency` works beside `agent-runs-plugin` without
+  `database-plugin`; only run definitions with `transactionalTools` need the transactional store.
+- **cli** (PR pending) — The generated Node image contains `config/credentials.json`, so a project
+  with encrypted credentials starts in a container.
+- **cli** (PR pending) — `setu add auth --signed-values` compares `SIGNING_SECRET` with each key of
+  a comma-separated `JWT_SECRET`.
+- **cli** (PR pending) — The layout `setu add view` writes takes the page's `lang` and `dir`.
 
 ## [0.14.1] — 2026-12-24
 

@@ -83,7 +83,7 @@ export const PRINTED_REGISTRATIONS = [
   SessionPlugin(),
   GrpcPlugin({ services: [] }),
   DatabasePlugin({ type: 'memory' }),
-  FeatureFlagsPlugin({ provider: 'memory' }),
+  FeatureFlagsPlugin({ provider: 'static', options: { flags: { example: { enabled: false } } } }),
   NotificationPlugin({ channels: {} }),
   GraphqlPlugin({ typeDefs: '<your-schema>', resolvers: {} }),
   StaticPlugin({ root: '<public-directory>' }),

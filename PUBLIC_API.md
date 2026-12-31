@@ -8503,11 +8503,11 @@ load balancer.
 **Encrypted credentials file (0.14.0).** The file is one JSON envelope
 `{ "v": 1, "alg": "A256GCM", "iv", "ct" }`: AES-256-GCM over a JSON object of string values, with
 fixed additional data, under a 32-byte base64url key (`generateCredentialsKey`). The file and its
-key are created with `setu credentials init`, or `generateCredentialsKey` + `sealCredentials` in
-code. The provider decrypts it once in `register()`; a missing or wrong key, an unreadable, altered
-or foreign file, or a non-string value throws `CredentialsFileError` naming the cause and the file,
-never a key or value, so the application does not start. It is read-only: `rotate` rejects with
-`ReadOnlySecretProviderError` (`501`).
+key are created with `setu credentials init`, values are stored with `setu credentials set`, or
+`generateCredentialsKey` + `sealCredentials` in code. The provider decrypts it once in `register()`;
+a missing or wrong key, an unreadable, altered or foreign file, or a non-string value throws
+`CredentialsFileError` naming the cause and the file, never a key or value, so the application does
+not start. It is read-only: `rotate` rejects with `ReadOnlySecretProviderError` (`501`).
 
 ### Health status
 
@@ -14997,7 +14997,9 @@ encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` rea
 key into the project's dotenv file (printing it once, and only outside Workers, when the project
 loads none but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
 brings that file back into Git), with the `SecretsPlugin` registration line; an existing file is
-refused and never overwritten. See
+refused and never overwritten. `setu credentials set <NAME>` (0.15.0, the same options) opens that
+file with its key and adds or replaces one value, asked for without echo in a terminal or read from
+standard input; a value given as an argument is refused with exit 2. See
 [encrypted credentials](docs/cli-build.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
@@ -15609,10 +15611,10 @@ therefore takes `--rpc` and refuses `--broker`, naming `setu workspace broker`.
 | `pubsub`                      | `{ broker: 'pubsub', projectId }`, the project id read from `PUBSUB_PROJECT_ID`.                                | Two generated members over the real Pub/Sub emulator: one publishes, the other receives the payload.                       |
 | `service-bus`                 | `{ broker: 'service-bus', connectionString }`, read from `SERVICE_BUS_CONNECTION_STRING`.                       | Two generated members over Microsoft's emulator, started from the generated compose file and its generated entity config.  |
 
-| `--rpc` (member) | What the member gets                                                                                                                                                                                                                        | Proven by                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `http` (default) | Nothing extra. Callers reach it at `discovery.resolveUrl(name)`.                                                                                                                                                                            | Three members, one calling both peers, asserting `200` and the body.                                                                                               |
-| `grpc`           | `GrpcPlugin()` with no `basePath`, co-serving Connect/gRPC at the root on the member's own port alongside HTTP. A full-stack member exempts its proto package, health and reflection paths from form CSRF, leaving its form routes guarded. | Three members, one calling both peers at `/grpc.health.v1.Health/Check`, asserting the decoded `SERVING`; after `workspace rpc billing http`, billing answers 404. |
+| `--rpc` (member) | What the member gets                                                                                                                                                                                                            | Proven by                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `http` (default) | Nothing extra. Callers reach it at `discovery.resolveUrl(name)`.                                                                                                                                                                | Three members, one calling both peers, asserting `200` and the body.                                                                                               |
+| `grpc`           | `GrpcPlugin()` with no `basePath`, co-serving Connect/gRPC at the root on the member's own port alongside HTTP. A full-stack member exempts its proto package and health paths from form CSRF, leaving its form routes guarded. | Three members, one calling both peers at `/grpc.health.v1.Health/Check`, asserting the decoded `SERVING`; after `workspace rpc billing http`, billing answers 404. |
 
 <!-- version:history -->
 

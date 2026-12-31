@@ -51,7 +51,8 @@ for (const host of [
       if (runtime === 'node') {
         // M131a: local Node scripts run the OpenTelemetry preload (X88-4) and
         // load `.env` through the runtime (X88-2).
-        const envFile = '--import ./instrumentation.mjs --env-file-if-exists=.env ';
+        const envFile =
+          '--import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local ';
         expect(scripts['build']).toBe(
           `${full ? 'react-router typegen && react-router build && ' : ''}tsc --noEmit && setu build`,
         );

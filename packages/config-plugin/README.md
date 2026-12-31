@@ -85,6 +85,9 @@ Values are merged in the following order (highest precedence first):
 
 `undefined` entries in `runtime.env` are filtered out.
 
+The plugin reads the same files while your tests run. For a value of their own, set it in the
+environment of the test process, for example with a test script that loads `.env.test`.
+
 ## Dotenv Parsing
 
 Configured files are parsed strictly at startup. Blank lines and comments are ignored; `export`

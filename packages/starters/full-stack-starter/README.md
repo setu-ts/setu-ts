@@ -10,15 +10,12 @@ SSR support.
 ## Installation
 
 ```bash
-npm install @setu-ts/full-stack-starter
-# Deno: deno add npm:@setu-ts/full-stack-starter
+npm install @setu-ts/full-stack-starter swagger-ui-dist
+# Deno: deno add npm:@setu-ts/full-stack-starter npm:swagger-ui-dist
 ```
 
-Or via npm/yarn/pnpm:
-
-```bash
-npm install @setu-ts/full-stack-starter
-```
+`swagger-ui-dist` serves the API documentation page. Leave it out when you set `openapi: false` or
+choose the CDN assets described below.
 
 ## Usage
 

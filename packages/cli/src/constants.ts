@@ -76,6 +76,8 @@ export type TemplateName = (typeof TEMPLATES)[number];
  */
 export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'provider',
+  // `setu add audit --storage`.
+  'storage',
   'type',
   'adapter',
   'dialect',

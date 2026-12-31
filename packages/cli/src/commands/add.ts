@@ -36,6 +36,7 @@ import {
   MIGRATE_TEST_PATH,
   migrateTestScript,
   testDatabaseUrl,
+  DRIZZLE_SCHEMA_PATH,
   existingDrizzleDialect,
   existingSchemaTool,
   type ExistingSchemaTool,
@@ -270,6 +271,15 @@ import {
   nodeRedisModuleFile,
 } from '../templates/node-redis.ts';
 import {
+  AGENT_RUN_TABLES,
+  AGENT_RUN_TABLES_EXPORT,
+  AGENT_RUN_TABLES_PATH,
+  AGENT_RUNS_FACTORY,
+  AGENT_RUNS_MODULE_PATH,
+  agentRunsModuleFile,
+  agentRunTablesFile,
+} from '../templates/agent-runs-module.ts';
+import {
   POSTGRES_COMPOSE,
   VECTOR_STORE_COMPOSE,
   VECTOR_STORE_CONNECTION,
@@ -360,6 +370,13 @@ interface IAddablePackage {
  * `setu add @setu-ts/auth-plugin` are the same command.
  */
 export const ADDABLE: ReadonlyMap<string, IAddablePackage> = new Map([
+  [
+    'agent-runs',
+    {
+      pkg: 'agent-runs-plugin',
+      peers: { runtimes: ['node', 'deno', 'bun', 'cloudflare-workers'], packages: ['ai'] },
+    },
+  ],
   ['audit', { pkg: 'audit-plugin' }],
   ['auth', { pkg: 'auth-plugin' }],
   ['cache', { pkg: 'cache-plugin' }],
@@ -668,6 +685,14 @@ const MEMORY_VECTOR_STORE_IMPORT: readonly LocalImport[] = [
   { symbols: ['MemoryVectorStore'], from: '@setu-ts/vector-store-plugin' },
 ];
 
+/** The registration `setu add agent-runs` writes; the module it calls holds the definitions. */
+const AGENT_RUNS_CALL = `AgentRunsPlugin(${AGENT_RUNS_FACTORY}())`;
+
+/** The import {@linkcode AGENT_RUNS_CALL} reads. */
+const AGENT_RUNS_IMPORT: readonly LocalImport[] = [
+  { symbols: [AGENT_RUNS_FACTORY], from: `./${AGENT_RUNS_MODULE_PATH}` },
+];
+
 /** The concrete registration to show when configuration belongs to the application. */
 function registrationLine(
   bare: string,
@@ -683,6 +708,7 @@ function registrationLine(
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
+  if (bare === 'agent-runs-plugin') return AGENT_RUNS_CALL;
   if (bare === 'di-plugin') return 'DiPlugin()';
   // `rbac` is what registers the authorization service a generated guard asks;
   // without it every permission check answers 501. `signedValues` joins the call
@@ -707,7 +733,7 @@ function registrationLine(
   }
   if (bare === 'grpc-plugin') return 'GrpcPlugin({ services: [] })';
   if (bare === 'database-plugin') return "DatabasePlugin({ type: 'memory' })";
-  if (bare === 'feature-flags-plugin') return "FeatureFlagsPlugin({ provider: 'memory' })";
+  if (bare === 'feature-flags-plugin') return FEATURE_FLAGS_CALL;
   if (bare === 'notification-plugin') return 'NotificationPlugin({ channels: {} })';
   if (bare === 'graphql-plugin') {
     return "GraphqlPlugin({ typeDefs: '<your-schema>', resolvers: {} })";
@@ -908,8 +934,8 @@ function idempotencyCallIsBare(source: string): boolean {
 function printTransactionalNote(state: TransactionalState, log: (line: string) => void): void {
   log(
     state.kind === 'falsy'
-      ? `  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to ${state.value} in setu.config.ts. Set it to: ${TRANSACTIONAL_STORE_OPTION}`
-      : `  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: ${TRANSACTIONAL_STORE_OPTION}`,
+      ? `  A run definition with transactionalTools needs a transactional IdempotencyPlugin; its transactional option is set to ${state.value} in setu.config.ts. Set it to: ${TRANSACTIONAL_STORE_OPTION}`
+      : `  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: ${TRANSACTIONAL_STORE_OPTION}`,
   );
   log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
 }
@@ -1417,7 +1443,7 @@ function printWorkersIdempotencyNote(log: (line: string) => void): void {
  *   memory arm's bare call
  * @param transactionalCall - The whole transactional call a refused write beside
  *   agent-runs would have made; printed instead of the bare registration, which
- *   AgentRunsPlugin refuses
+ *   a run definition with `transactionalTools` cannot use
  * @param signedValues - Whether this run left the dotenv file holding both of
  *   AuthPlugin's signing secrets usable and different, so the printed call
  *   carries `signedValues: {}` too
@@ -1555,6 +1581,16 @@ function printWiringNote(
         return;
       }
       if (
+        !GATED_STARTER_ARMS.has(bare) &&
+        source !== undefined &&
+        starterOptionValue(source, arm) === 'false'
+      ) {
+        log(
+          `  setu.config.ts switches this plugin off with ${arm}: false; remove that option to register it.`,
+        );
+        return;
+      }
+      if (
         (fullStack || bare === 'session-plugin') &&
         source !== undefined &&
         // An auth or session arm written as `undefined`, `null` or `false`
@@ -1650,8 +1686,8 @@ function printWiringNote(
   ) {
     // The options this command would give the call. Beside agent-runs the run
     // wants the transactional write: the comparison and the printed call use the
-    // transactional call's arguments, never the bare call AgentRunsPlugin
-    // refuses, whatever the store arm says. Otherwise the transport arm's — the
+    // transactional call's arguments, never the bare call a definition with
+    // `transactionalTools` cannot use, whatever the store arm says. Otherwise the transport arm's — the
     // whole seam when one exists, so the printed call keeps the artifacts the
     // call already holds — or the backend/memory arm's target; a `memory`
     // transport arm compares against the bare call.
@@ -1681,8 +1717,8 @@ function printWiringNote(
   // text silenced the guidance for a plugin nothing registers (audit round 5).
   // Only a real call in classified code, checked above, suppresses it.
   if (registration !== undefined) {
-    // Beside agent-runs the bare registration is a call AgentRunsPlugin refuses:
-    // the whole call the transactional write would have made is printed instead,
+    // Beside agent-runs a definition with `transactionalTools` cannot use the bare
+    // registration: the whole call the transactional write would have made is printed instead,
     // store import and all (the import line registrationImports names).
     const call =
       transactionalCall !== undefined
@@ -1737,6 +1773,9 @@ function registrationImports(call: string, bare: string): readonly string[] {
       : [`  Import { ${symbols.join(', ')} } from '@setu-ts/${bare}' for it.`]),
     ...(call.includes(`${VECTOR_STORE_FACTORY}(`)
       ? [`  Import { ${VECTOR_STORE_FACTORY} } from './${VECTOR_STORE_MODULE_PATH}' for it.`]
+      : []),
+    ...(call === AGENT_RUNS_CALL
+      ? [`  Import { ${AGENT_RUNS_FACTORY} } from './${AGENT_RUNS_MODULE_PATH}' for it.`]
       : []),
     // The transactional idempotency call reads a store factory the developer
     // imports by hand: name it beside the plugin's own import.
@@ -2283,6 +2322,7 @@ const WRITTEN_PROVIDERS: ReadonlyMap<string, string> = new Map([
   ['di-plugin', 'DiPlugin'],
   ['feature-flags-plugin', 'FeatureFlagsPlugin'],
   ['vector-store-plugin', 'VectorStorePlugin'],
+  ['agent-runs-plugin', 'AgentRunsPlugin'],
 ]);
 
 /** One extra import merged into a configuration, and the new import lines the merge added. */
@@ -3283,6 +3323,8 @@ export const BACKEND_PEERS: Readonly<
       azure: ['@azure/storage-blob'],
     },
   },
+  // The two others, 'database' and a store object, need the application's own code.
+  'audit-plugin': { flag: 'storage', arms: { log: [], memory: [], file: [] } },
   'database-plugin': {
     flag: 'type',
     arms: {
@@ -3648,6 +3690,29 @@ function storageRegistration(arm: string, runtime: TargetRuntime): string {
     : `StoragePlugin({ provider: '${arm}', options: ${options[arm]} })`;
 }
 
+/**
+ * The file `setu add audit --storage file` keeps the trail in. A name without `./`, so
+ * that on Deno the plugin needs write permission for this file only, not its folder.
+ */
+const AUDIT_FILE = 'audit.log';
+
+/** The whole `AuditPlugin` call for a storage. */
+function auditRegistration(arm: string): string {
+  const options = arm === 'file' ? `, options: { path: '${AUDIT_FILE}' }` : '';
+  return `AuditPlugin({ storage: '${arm}'${options} })`;
+}
+
+/** What to know before keeping an audit trail in a storage. */
+const AUDIT_NOTES: Readonly<Record<string, string>> = {
+  log: "  storage: 'log' writes each entry to the app's log, not to a table you can query.",
+  memory: "  storage: 'memory' loses the audit trail when the app restarts.",
+  file: `  Entries are kept in ./${AUDIT_FILE}, on this machine only: replicas do not share it.`,
+};
+
+/** The audit storages the command does not write. */
+const AUDIT_OWN_CODE =
+  "  To keep entries in a table, use storage: 'database' or a store of your own. Both need code you write: see the audit-plugin README.";
+
 /** What to know before keeping files with a provider. */
 const STORAGE_NOTES: Readonly<Record<string, string>> = {
   memory:
@@ -3731,6 +3796,7 @@ function backendRegistration(
 ): string | undefined {
   if (bare === 'mail-plugin') return mailRegistration(arm, runtime);
   if (bare === 'storage-plugin') return storageRegistration(arm, runtime);
+  if (bare === 'audit-plugin') return auditRegistration(arm);
   if (bare === 'database-plugin') {
     const options: Readonly<Record<string, string>> = {
       drizzle: '{ drizzleInstance, drizzleTables }',
@@ -3756,7 +3822,7 @@ const WEBSOCKET_CONNECTION_CALL =
 
 /**
  * The transactional store option an idempotency registration beside agent-runs
- * carries: AgentRunsPlugin's committed operations need it, and database-plugin
+ * carries: a run definition with `transactionalTools` needs it, and database-plugin
  * provides the store it names.
  */
 const TRANSACTIONAL_STORE_OPTION =
@@ -3775,6 +3841,13 @@ function messagingBackplaneCall(projectName: string): string {
 
 /** What to know about the options of a first registration, per package. */
 const FIRST_OPTIONS_NOTES: ReadonlyMap<string, readonly string[]> = new Map([
+  [
+    'feature-flags-plugin',
+    [
+      '  Replace the example flag with your own: a flag is on when enabled is true, and a flag that is not listed is off.',
+      "  To switch flags while the app runs, use provider: 'database', 'launchdarkly' or 'custom'.",
+    ],
+  ],
   [
     'session-plugin',
     [
@@ -3818,8 +3891,8 @@ const TRANSACTIONAL_STORE_IMPORT: readonly LocalImport[] = [
  * Only what the CLI can render without an application-owned value: SendGrid
  * stays printed because an empty `SENDGRID_API_KEY` stops the app at startup,
  * the database's credential arms name identifiers only the project has, and
- * the vector store's dimensions are the application's, given as `--dimensions`. The bare `TelemetryPlugin()` carries no options, so it is
- * never a starter arm value.
+ * the vector store's dimensions are the application's, given as `--dimensions`. Telemetry is
+ * never a starter arm value: the starter registers it already.
  *
  * @param bare - Bare package name of the provider
  * @param arm - The selected backend arm
@@ -3835,9 +3908,10 @@ function backendCallRegistration(
   // A cloud provider stays printed: without its bucket the app does not start.
   if (bare === 'storage-plugin' && STORAGE_ENV[arm] === undefined)
     return backendRegistration(bare, arm, runtime);
+  if (bare === 'audit-plugin') return auditRegistration(arm);
   if (bare === 'database-plugin' && arm === 'memory') return "DatabasePlugin({ type: 'memory' })";
   if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
-  if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
+  if (bare === 'telemetry-plugin') return TELEMETRY_CALL;
   if (bare === 'websocket-plugin') return WEBSOCKET_CONNECTION_CALL;
   if (bare === 'validation-plugin') return VALIDATION_CALL;
   // The request bound every template carries.
@@ -3852,7 +3926,7 @@ function backendCallRegistration(
       : `ConfigPlugin({ envFilePath: '${CONFIG_ENV_FILE}', envFileOptional: true })`;
   if (bare === 'session-plugin') return 'SessionPlugin()';
   if (bare === 'di-plugin') return 'DiPlugin()';
-  if (bare === 'feature-flags-plugin') return "FeatureFlagsPlugin({ provider: 'memory' })";
+  if (bare === 'feature-flags-plugin') return FEATURE_FLAGS_CALL;
   return undefined;
 }
 
@@ -3862,8 +3936,20 @@ function backendCallRegistration(
  */
 const VALIDATION_CALL = "ValidationPlugin({ errorFormat: 'rfc9457' })";
 
+/** Probes and the metrics page get no span, as in the microservice template. */
+const TELEMETRY_CALL =
+  "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] })";
+
+/** The flags are a map in the configuration, so the project switches them by editing it. */
+const FEATURE_FLAGS_CALL =
+  "FeatureFlagsPlugin({ provider: 'static', options: { flags: { example: { enabled: false } } } })";
+
 /** Packages whose bare call in a project stays as it is on a later `setu add`. */
-const KEEPS_BARE_CALL: ReadonlySet<string> = new Set(['validation-plugin', 'openapi-plugin']);
+const KEEPS_BARE_CALL: ReadonlySet<string> = new Set([
+  'validation-plugin',
+  'openapi-plugin',
+  'telemetry-plugin',
+]);
 
 /** The dotenv file the ConfigPlugin call `setu add config` writes declares. */
 const CONFIG_ENV_FILE = '.env';
@@ -3947,7 +4033,8 @@ function printErrorHandlerNote(source: string | undefined, log: (message: string
  */
 function workersWritesRegistration(bare: string, arm: string, secretUsable: boolean): boolean {
   if (bare === 'mail-plugin') return arm === 'log';
-  if (bare === 'telemetry-plugin' || bare === 'websocket-plugin') return true;
+  if (bare === 'telemetry-plugin' || bare === 'websocket-plugin' || bare === 'audit-plugin')
+    return true;
   if (bare === 'auth-plugin' || bare === 'session-plugin') return secretUsable;
   return WORKERS_COMPLETE_CALLS.has(bare);
 }
@@ -3973,12 +4060,13 @@ function callArgumentText(call: string): string {
 
 /**
  * The providers whose §3.1 registration is also written as a full-stack starter
- * arm. Telemetry is not one: a bare `TelemetryPlugin()` has no arm value, and
+ * arm. Telemetry is not one:
  * the starter registers TelemetryPlugin with its defaults either way.
  */
 const ARM_WRITABLE: ReadonlySet<string> = new Set([
   'mail-plugin',
   'storage-plugin',
+  'audit-plugin',
   'database-plugin',
   'auth-plugin',
   'websocket-plugin',
@@ -3997,7 +4085,12 @@ const ARM_FLAGS: readonly ('broker' | 'queue' | 'store' | 'lock' | 'backplane')[
 ];
 
 /** Each backend package's own arm flag, beside the transport flags in {@linkcode ARM_FLAGS}. */
-const BACKEND_FLAGS: readonly ('type' | 'provider' | 'adapter')[] = ['type', 'provider', 'adapter'];
+const BACKEND_FLAGS: readonly ('type' | 'provider' | 'adapter' | 'storage')[] = [
+  'type',
+  'provider',
+  'adapter',
+  'storage',
+];
 
 /** The transport arm each plugin's `--broker`/`--queue`/`--store`/`--lock`/`--backplane` flag selects. */
 const ARM_PLUGINS: Readonly<Record<string, string>> = {
@@ -4315,27 +4408,28 @@ function openChoices(
 const MAX_PREFLIGHT_COMBINATIONS = 32;
 
 /**
- * Whether `--backplane messaging` has a message broker to transport over: the
- * broker plugin is installed, is added by this same batch (whose dry-run pass
- * has written nothing yet), or is registered by the starter the config
- * composes through, without the package sitting in the manifest.
+ * Whether the project has a plugin another one needs: it is installed, is added by this
+ * same batch (whose dry-run pass has written nothing yet), or is registered by the starter
+ * the config composes through, without the package sitting in the manifest.
  *
  * @param fs - The filesystem
  * @param dir - The project directory
  * @param config - The source of `setu.config.ts`, when the project has one
  * @param batch - The packages this command adds
- * @returns `true` when the project has a broker, or gets one from this batch
+ * @param needed - The package looked for
+ * @returns `true` when the project has it, or gets it from this batch
  */
-async function hasMessageBroker(
+async function hasProvider(
   fs: AddCommandDependencies['fs'],
   dir: string,
   config: string | undefined,
   batch: readonly string[],
+  needed: string,
 ): Promise<boolean> {
   return (
-    batch.includes('messaging-plugin') ||
-    (config !== undefined && composingStarter(config)?.arms.has('messaging-plugin') === true) ||
-    (await detectPlugins(fs, dir)).has('messaging-plugin')
+    batch.includes(needed) ||
+    (config !== undefined && composingStarter(config)?.arms.has(needed) === true) ||
+    (await detectPlugins(fs, dir)).has(needed)
   );
 }
 
@@ -4386,7 +4480,7 @@ async function askOpenChoices(
       const config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE)).catch(
         () => undefined,
       );
-      messageBroker = await hasMessageBroker(deps.fs, dir, config, packages);
+      messageBroker = await hasProvider(deps.fs, dir, config, packages, 'messaging-plugin');
     }
   } catch {
     // The command reports an unreadable project itself; asking first would only delay that.
@@ -4588,6 +4682,7 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
     'realtime-backplane-plugin',
   ],
   provider: ['mail-plugin', 'storage-plugin'],
+  storage: ['audit-plugin'],
   type: ['database-plugin'],
   adapter: ['vector-store-plugin'],
   dialect: ['database-plugin'],
@@ -5246,6 +5341,35 @@ async function addOne(
     // line's.
     return EXIT_ERROR;
   }
+  if (
+    bare === 'agent-runs-plugin' &&
+    !(await hasProvider(deps.fs, dir, initialConfig, batchPackages ?? [], 'database-plugin'))
+  ) {
+    deps.error(
+      'Agent runs are stored in the database: run setu add database first, or add both in one call (setu add database agent-runs).',
+    );
+    return EXIT_ERROR;
+  }
+  if (
+    bare === 'audit-plugin' &&
+    backendArm === 'log' &&
+    // An existing registration keeps its own storage until one is chosen.
+    (args.flags.storage !== undefined ||
+      initialConfig === undefined ||
+      !factoryCallsProvider(initialConfig, 'audit-plugin', 'AuditPlugin')) &&
+    !(await hasProvider(deps.fs, dir, initialConfig, batchPackages ?? [], 'logger-plugin'))
+  ) {
+    deps.error(
+      "storage: 'log' needs LoggerPlugin: run setu add logger first, add both in one call (setu add logger audit), or choose --storage memory or file.",
+    );
+    return EXIT_ERROR;
+  }
+  if (bare === 'audit-plugin' && runtime === 'cloudflare-workers' && backendArm === 'file') {
+    deps.error(
+      '--storage file cannot apply on Cloudflare Workers: a Worker has no disk. Choose log, or a store of your own.',
+    );
+    return EXIT_ERROR;
+  }
   // Every database driver but the memory one opens a socket connection, which
   // a Worker does not have: the database is served from a D1 binding instead.
   if (bare === 'database-plugin' && runtime === 'cloudflare-workers' && backendArm !== 'memory') {
@@ -5431,7 +5555,9 @@ async function addOne(
       return EXIT_ERROR;
     }
     if (flag === 'backplane' && args.flags[flag] === 'messaging') {
-      if (!(await hasMessageBroker(deps.fs, dir, initialConfig, batchPackages ?? []))) {
+      if (
+        !(await hasProvider(deps.fs, dir, initialConfig, batchPackages ?? [], 'messaging-plugin'))
+      ) {
         deps.error(
           '--backplane messaging needs a message broker: run setu add messaging first, or add both in one call (setu add messaging realtime-backplane --backplane messaging).',
         );
@@ -5801,35 +5927,22 @@ async function addOne(
       }
     }
   }
-  // Beside agent-runs, AgentRunsPlugin refuses to start unless the idempotency
-  // store is transactional, and the transactional store lives in
-  // database-plugin. Its package being absent is refused before any file is
-  // written. A batch that adds database-plugin before idempotency-plugin writes
-  // it first, so the dry-run pass — which has written nothing — reads the
-  // batch's order; database listed after idempotency is refused too.
+  // Beside agent-runs, a run definition with `transactionalTools` needs an
+  // idempotency store that commits with the database, and that store lives in
+  // database-plugin. With that package present the call is written ready for it;
+  // without it, the plain call serves every other definition. A batch that adds
+  // database-plugin before idempotency-plugin writes it first, so the dry-run
+  // pass — which has written nothing — reads the batch's order.
   const agentRuns = installedAfter.has('agent-runs-plugin');
   const databaseInBatch = batchPackages?.indexOf('database-plugin') ?? -1;
   const idempotencyInBatch = batchPackages?.indexOf('idempotency-plugin') ?? -1;
   const databaseReady =
     installedAfter.has('database-plugin') ||
     (databaseInBatch >= 0 && databaseInBatch < idempotencyInBatch);
-  if (
-    bare === 'idempotency-plugin' &&
-    runtime !== 'cloudflare-workers' &&
-    agentRuns &&
-    !databaseReady
-  ) {
-    deps.error(
-      databaseInBatch >= 0
-        ? 'Cannot add idempotency beside agent-runs before database: list database first (setu add database idempotency).'
-        : 'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
-    );
-    return EXIT_ERROR;
-  }
   const transactionalIdempotency =
     bare === 'idempotency-plugin' && runtime !== 'cloudflare-workers' && agentRuns && databaseReady;
-  // A configured call that already carries a `transactional` value meets the
-  // boot requirement on its own: the developer's transactional configuration
+  // A configured call that already carries a `transactional` value needs nothing
+  // more: the developer's transactional configuration
   // is left alone, and no note asks to set it (the offline test override is
   // still printed with the option, since it replaces that call). A key holding `false`,
   // `undefined` or `null` does not meet it.
@@ -5843,7 +5956,9 @@ async function addOne(
     ? TRANSACTIONAL_STORE_IMPORT
     : dimensions !== undefined
       ? MEMORY_VECTOR_STORE_IMPORT
-      : undefined;
+      : bare === 'agent-runs-plugin'
+        ? AGENT_RUNS_IMPORT
+        : undefined;
   // In a workspace the services to find are the other members, which the CLI keeps in one module.
   const artifactSeam =
     bare === 'service-discovery-plugin' && (await workspaceMemberOf(deps.fs, dir)) !== undefined
@@ -6049,8 +6164,9 @@ async function addOne(
                   .filter((part) => part !== '');
           const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
           const shortEntry = entries.findIndex((entry) => bytesOf(entry) < 32);
-          const equalEntry =
-            jwtValue === undefined ? -1 : entries.findIndex((entry) => entry === jwtValue);
+          // JWT_SECRET is a rotation list too, so a signing key may equal none of its keys.
+          const jwtKeys = jwtValue?.split(',').map((part) => part.trim()) ?? [];
+          const equalEntry = entries.findIndex((entry) => jwtKeys.includes(entry));
           const signingBytes = signingSecret.kind === 'value' ? bytesOf(signingSecret.value) : 0;
           const signingUsable = signing.added || signingBytes >= 32;
           if (shortEntry !== -1 || equalEntry !== -1)
@@ -6221,6 +6337,16 @@ async function addOne(
   // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin and
   // SessionPlugin wait for a secret the planning above left usable in a dotenv
   // file, on every runtime.
+  // The run store asks for the database while the plugin registers, so the call is
+  // written only below a DatabasePlugin registration; without one it is printed.
+  const databaseArm =
+    configText === undefined
+      ? undefined
+      : composingStarter(configText)?.arms.get('database-plugin');
+  const databaseRegistered =
+    configText !== undefined &&
+    (factoryCallsProvider(configText, 'database-plugin', 'DatabasePlugin') ||
+      (databaseArm !== undefined && starterArmSet(configText, databaseArm) === true));
   const writtenCall =
     (runtime === 'cloudflare-workers' &&
       !workersWritesRegistration(bare, backendArm, secretUsable)) ||
@@ -6242,9 +6368,11 @@ async function addOne(
               ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
               : dimensions !== undefined
                 ? memoryVectorStoreCall(dimensions)
-                : bare === 'openapi-plugin'
-                  ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
-                  : backendCallRegistration(bare, backendArm, runtime);
+                : bare === 'agent-runs-plugin' && databaseRegistered
+                  ? AGENT_RUNS_CALL
+                  : bare === 'openapi-plugin'
+                    ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
+                    : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
   // AuthPlugin call's object literal through the same merge a transport option
@@ -6264,7 +6392,9 @@ async function addOne(
       ? callArgumentText(mailRegistration('log', runtime))
       : bare === 'storage-plugin'
         ? callArgumentText(storageRegistration('memory', runtime))
-        : undefined;
+        : bare === 'audit-plugin'
+          ? callArgumentText(auditRegistration('log'))
+          : undefined;
   // The one reader of the Workers messaging arm: whether the config's
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
@@ -6360,7 +6490,10 @@ async function addOne(
                       // A bare ValidationPlugin() stays: giving it the option would
                       // change the error bodies the application already answers.
                       // OpenApiPlugin() keeps its title for the same reason.
-                      writtenArgs === undefined || KEEPS_BARE_CALL.has(bare)
+                      // AuditPlugin() keeps its storage until one is chosen.
+                      writtenArgs === undefined ||
+                      KEEPS_BARE_CALL.has(bare) ||
+                      (bare === 'audit-plugin' && args.flags.storage === undefined)
                       ? undefined
                       : (rewroteBareCall =
                           withUpgradedCall(
@@ -6662,9 +6795,9 @@ async function addOne(
           `  To keep generated tests offline, edit the call in test/support/app.ts, the one place every generated in-process test builds the application:`,
         );
         deps.log(`  import { ${factory} } from '@setu-ts/${bare}';`);
-        // Beside agent-runs the generated tests boot AgentRunsPlugin, which
-        // refuses a non-transactional idempotency store: the override carries
-        // the transactional option and the import it reads — also when the
+        // Beside agent-runs the generated tests boot AgentRunsPlugin, where a definition
+        // with `transactionalTools` refuses a plain idempotency store: the override
+        // carries the transactional option and the import it reads — also when the
         // config's own call already meets it, since the override replaces that call.
         if (transactionalIdempotency) {
           deps.log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
@@ -6735,14 +6868,25 @@ async function addOne(
       );
     }
   }
-  if (bare === 'storage-plugin') {
-    for (const variable of STORAGE_ENV[backendArm] ?? []) {
+  if (bare === 'storage-plugin' || bare === 'audit-plugin') {
+    const audit = bare === 'audit-plugin';
+    for (const variable of audit ? [] : (STORAGE_ENV[backendArm] ?? [])) {
       const env = await planVariable(edits, variable, '');
       if (!env.ok) return EXIT_ERROR;
       if (env.envFile === undefined) unwritten.push(variable.name);
     }
-    const elsewhere = backendArm === 'local' && storesElsewhere(configSource);
-    if (backendArm === 'local' && !elsewhere) {
+    // The folder or file this registration writes to, if any.
+    const written = audit
+      ? backendArm === 'file'
+        ? AUDIT_FILE
+        : undefined
+      : backendArm === 'local'
+        ? LOCAL_STORAGE_FOLDER
+        : undefined;
+    const ignored = audit ? `${written}` : `${written}/`;
+    const holds = audit ? 'it holds the audit trail' : 'it holds uploaded files';
+    const elsewhere = !audit && written !== undefined && storesElsewhere(configSource);
+    if (written !== undefined && !elsewhere) {
       for (const file of ['.gitignore', '.dockerignore'] as const)
         if (
           !(await planIgnoreEntries(
@@ -6750,8 +6894,8 @@ async function addOne(
             dir,
             edits,
             file,
-            [`/${LOCAL_STORAGE_FOLDER}/`],
-            'it holds uploaded files',
+            [`/${ignored}`],
+            holds,
             args.flags['dry-run'] === true,
           ))
         )
@@ -6762,8 +6906,8 @@ async function addOne(
         const planned = await planMemberIgnores(
           deps,
           workspace,
-          [`${LOCAL_STORAGE_FOLDER}/`],
-          'it holds uploaded files',
+          [ignored],
+          holds,
           args.flags['dry-run'] === true,
           edits,
         );
@@ -6775,24 +6919,29 @@ async function addOne(
         const path = joinPath(dir, manifest.file);
         const planned = edits.findIndex((edit) => edit.path === path);
         const base = edits[planned]?.contents ?? manifest.source;
-        const grant = withWriteGrant(base, `./${LOCAL_STORAGE_FOLDER}`);
+        const grant = withWriteGrant(base, `./${written}`);
         if (grant.contents !== base) {
           if (planned >= 0) edits.splice(planned, 1);
           edits.push({ path, contents: grant.contents });
         }
         if (grant.byHand.length > 0)
           readGrantNotes.push(
-            `  Add --allow-read=./${LOCAL_STORAGE_FOLDER} and --allow-write=./${LOCAL_STORAGE_FOLDER} to the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file}: without it the app does not start.`,
+            `  Add --allow-read=./${written} and --allow-write=./${written} to the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file}: without it ${audit ? 'an entry is refused' : 'the app does not start'}.`,
           );
       }
     }
-    const note = STORAGE_NOTES[backendArm];
-    if (note !== undefined && !elsewhere && (configWired || args.flags.provider !== undefined)) {
+    const note = (audit ? AUDIT_NOTES : STORAGE_NOTES)[backendArm];
+    const chosen = args.flags[audit ? 'storage' : 'provider'] !== undefined;
+    if (note !== undefined && !elsewhere && (configWired || chosen)) {
       deps.log(note);
-      if (backendArm === 'local' && (runtime === 'node' || runtime === 'bun' || runtime === 'deno'))
+      if (audit) deps.log(AUDIT_OWN_CODE);
+      if (written !== undefined && (runtime === 'node' || runtime === 'bun' || runtime === 'deno'))
         deps.log(
-          `  In a container, mount a volume its user can write at ./${LOCAL_STORAGE_FOLDER}` +
-            `${runtime === 'deno' ? `, and add --allow-write=./${LOCAL_STORAGE_FOLDER} to the CMD of the Dockerfile` : ''}: without it the app does not start there.`,
+          audit
+            ? '  In a container, pass options: { path } on a volume its user can write' +
+                `${runtime === 'deno' ? ', and add --allow-write for it to the CMD of the Dockerfile' : ''}: without it an entry is refused there.`
+            : `  In a container, mount a volume its user can write at ./${written}` +
+                `${runtime === 'deno' ? `, and add --allow-write=./${written} to the CMD of the Dockerfile` : ''}: without it the app does not start there.`,
         );
     }
   }
@@ -6831,6 +6980,54 @@ async function addOne(
     deps.log(
       "  MemoryVectorStore keeps vectors in one isolate's memory, lost between requests. For a durable index, pass a Vectorize binding: adapter: new VectorizeVectorStore({ index: env.DOCUMENTS_INDEX }), from '@setu-ts/cloudflare-plugin' (its README's Vectorize section).",
     );
+  }
+  if (bare === 'agent-runs-plugin') {
+    const modulePath = joinPath(dir, AGENT_RUNS_MODULE_PATH);
+    if ((await readExistingText(deps.fs, modulePath)) === undefined) {
+      createOnlyPaths.add(modulePath);
+      edits.push({ path: modulePath, contents: agentRunsModuleFile(runtime).contents });
+      deps.log(
+        `${AGENT_RUNS_MODULE_PATH} holds one example run. The app starts with it, but a run fails until you choose its model there.`,
+      );
+    } else {
+      deps.log(`left ${AGENT_RUNS_MODULE_PATH} unchanged: already present.`);
+    }
+    if (!databaseRegistered)
+      deps.log('  Register it after DatabasePlugin: the app does not start without one.');
+    // A dry run of a batch that adds the database has no drizzle.config.ts yet.
+    const drizzle =
+      (await existingDrizzleDialect(deps.fs, dir)) === 'postgresql' ||
+      (batchPackages?.includes('database-plugin') === true &&
+        args.flags.type === 'drizzle' &&
+        (args.flags.dialect ?? 'postgresql') === 'postgresql');
+    if (drizzle) {
+      const schemaPath = joinPath(dir, DRIZZLE_SCHEMA_PATH);
+      const schema = await readProjectText(deps, schemaPath, DRIZZLE_SCHEMA_PATH);
+      if (schema === null) return EXIT_ERROR;
+      const tablesPath = joinPath(dir, AGENT_RUN_TABLES_PATH);
+      if ((await readExistingText(deps.fs, tablesPath)) === undefined) {
+        createOnlyPaths.add(tablesPath);
+        edits.push({ path: tablesPath, contents: agentRunTablesFile().contents });
+      } else {
+        deps.log(`left ${AGENT_RUN_TABLES_PATH} unchanged: already present.`);
+      }
+      if (schema === undefined) {
+        createOnlyPaths.add(schemaPath);
+        edits.push({ path: schemaPath, contents: `${AGENT_RUN_TABLES_EXPORT}\n` });
+      } else if (!schema.includes('./agent-run-tables')) {
+        edits.push({
+          path: schemaPath,
+          contents: `${schema}${schema === '' || schema.endsWith('\n') ? '' : '\n'}${AGENT_RUN_TABLES_EXPORT}\n`,
+        });
+      }
+      deps.log(
+        `  Runs need four tables: pass ...${AGENT_RUN_TABLES} from ${AGENT_RUN_TABLES_PATH} in DatabasePlugin's drizzleTables, then run db:generate and db:migrate.`,
+      );
+    } else {
+      deps.log(
+        `  On a database other than the memory one, runs need four tables: ${siteUrl('packages/agent-runs-plugin/#tables')}`,
+      );
+    }
   }
   if (bare === 'vector-store-plugin' && (backendArm === 'qdrant' || backendArm === 'pgvector')) {
     const modulePath = joinPath(dir, VECTOR_STORE_MODULE_PATH);
@@ -7440,7 +7637,8 @@ async function addOne(
     configSource !== undefined &&
     ((bare === 'mail-plugin' && backendArm === 'log' && mailOptions(configSource) !== undefined) ||
       // Storage in memory is the default too, whichever way it is registered.
-      (bare === 'storage-plugin' && backendArm === 'memory'))
+      (bare === 'storage-plugin' && backendArm === 'memory') ||
+      (bare === 'audit-plugin' && args.flags.storage === undefined))
       ? undefined
       : backendRegistration(bare, backendArm, runtime);
 

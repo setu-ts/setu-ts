@@ -506,9 +506,9 @@ describe('a Deno project keeps its own format after the adds that rewrite it', (
   // `setu add idempotency` beside agent-runs merges the transactional store
   // import into the config's database-plugin import, and the merge re-renders
   // the clause in `deno fmt`'s order, so a Deno project whose config already
-  // imports DatabasePlugin keeps passing its own format check. agent-runs is
-  // not addable, so the dependency joins the manifest directly — where the
-  // command reads it, the way the unit tests set it up.
+  // imports DatabasePlugin keeps passing its own format check. The
+  // dependency joins the manifest directly, as in a project that registers
+  // agent-runs by hand.
   it('passes deno fmt --check after add idempotency merges the store import beside agent-runs', async () => {
     expect(await run(['new', '--runtime', 'deno', 'svc', '--template', 'microservice'])).toBe(0);
     const project = `${root}/svc`;

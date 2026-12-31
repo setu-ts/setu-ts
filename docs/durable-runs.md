@@ -11,6 +11,9 @@ restarted server finishes. [Examples](./examples.md#durable-agent) walks through
 
 ## Install and register
 
+`setu add database agent-runs` sets up the packages and one example run in `src/agent-runs.ts`;
+choose its model there. The whole composition by hand:
+
 ```sh
 pnpm add @setu-ts/agent-runs-plugin @setu-ts/database-plugin @setu-ts/idempotency-plugin @setu-ts/auth-plugin @setu-ts/messaging-plugin @ai-sdk/openai-compatible ai@^7.0.159 zod
 ```

@@ -309,14 +309,12 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
     const module = renderTransportModule(
       input({ host: 'app-factory', rpc: 'grpc', grpcTargets: ['billing'] }),
     );
-    // One literal per served package: the member's own proto package, health
-    // and reflection, with the dots in the package escaped.
+    // One literal per served package: the member's own proto package and health,
+    // with the dots in the package escaped.
     expect(module).toContain("new RegExp('^/orders\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
     expect(module).toContain("new RegExp('^/grpc\\\\.health\\\\.v1\\\\.Health/[A-Za-z_]\\\\w*$')");
-    expect(module).toContain(
-      "new RegExp('^/grpc\\\\.reflection\\\\.v1\\\\.ServerReflection/[A-Za-z_]\\\\w*$')",
-    );
-    expect(exclusionsOf(module)).toHaveLength(3);
+    expect(module).not.toContain('ServerReflection');
+    expect(exclusionsOf(module)).toHaveLength(2);
   });
 
   it('a caller on an app-factory host exempts nothing from CSRF', () => {
@@ -464,25 +462,23 @@ describe('the transport module — per-client gRPC options', () => {
 
 describe('the gRPC CSRF exclusions — OD2 A', () => {
   // The plan's shapes (OD2 A): the member's own proto package — `<member with
-  // - replaced by _>.v1`, dots escaped — then the plugin's health and
-  // reflection services, as patterns (the rendered literals double each
+  // - replaced by _>.v1`, dots escaped — then the plugin's health service, as patterns (the rendered literals double each
   // backslash). The render is asserted separately, so these patterns and the
   // generated literals cannot drift apart.
-  it('exempts the member package, health and reflection at the root', () => {
+  it('exempts the member package and health at the root', () => {
     const exclusions = renderedExclusions();
-    expect(exclusions).toHaveLength(3);
+    expect(exclusions).toHaveLength(2);
     expect(exclusions[0]!.test('/orders.v1.OrdersService/Create')).toBe(true);
     expect(exclusions[0]!.test('/orders.v1.OrdersService/CreateExtra')).toBe(true);
     expect(exclusions[1]!.test('/grpc.health.v1.Health/Check')).toBe(true);
-    expect(exclusions[2]!.test('/grpc.reflection.v1.ServerReflection/ServerReflectionInfo')).toBe(
-      true,
-    );
-    // The plugin serves reflection v1 only, so v1alpha is not exempt (security re-audit F4).
-    expect(
-      exclusions.some((exclusion) =>
-        exclusion.test('/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo'),
-      ),
-    ).toBe(false);
+    // Reflection is off unless a member switches it on, so no version of it is exempt.
+    for (const version of ['v1', 'v1alpha']) {
+      expect(
+        exclusions.some((exclusion) =>
+          exclusion.test(`/grpc.reflection.${version}.ServerReflection/ServerReflectionInfo`),
+        ),
+      ).toBe(false);
+    }
   });
 
   it('uses the underscored proto package for an underscored member name', () => {
@@ -519,7 +515,7 @@ describe('the gRPC CSRF exclusions — OD2 A', () => {
       ).toBe(false);
     }
     const module = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
-    expect(module).toContain('A proto package the developer adds later is not exempt');
+    expect(module).toContain('switches it on, are not exempt, so their calls fail 403.');
     // The comment states the accepted residual instead of claiming page routes never match.
     expect(module).not.toContain('A page route does not take that shape in practice');
     expect(module).toContain(

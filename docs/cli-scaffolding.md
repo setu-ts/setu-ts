@@ -32,6 +32,12 @@ setu new my-app --template rest --dotenv config/local.env
   and the CLI reads plugin commands from it, so the plugin list has one home.
 - Config-backed templates on Node, Deno and Bun write a gitignored `.env` and a tracked
   `.env.example`. `--dotenv` picks another relative path. Workers writes no dotenv file.
+- On Node the start scripts also load `.env.local` when it exists, and its values win. Use it for
+  what differs on your machine; Git and the image leave it out. A project made with `--dotenv` loads
+  only the file you named.
+- The test scripts load only `.env.test`, on Bun also `.env.test.local`. Put a value your tests need
+  there or in the shell, as in CI. `ConfigPlugin` still reads the files in its `envFilePath` during
+  tests; a value from `.env.test` or the shell wins over them.
 - A template with a signing secret also writes `.env.test`. Commit it: it holds a separate
   `test-only-` value that only tests load, so a fresh clone's tests run.
 - Socket targets get `test/app.test.ts`, which starts the real app, checks `/health` (`/` on the

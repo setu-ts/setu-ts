@@ -86,7 +86,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'audit-plugin',
     {
-      description: 'Immutable audit trail over memory, log, database, or file storage',
+      description: 'Immutable audit trail over memory, log, database, file, or your own store',
       tokens: ['AUDIT'],
     },
   ],

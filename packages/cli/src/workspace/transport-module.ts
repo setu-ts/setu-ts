@@ -284,7 +284,6 @@ function grpcPluginCall(serving: boolean, targets: readonly string[]): string | 
  *   shape `protoToolchainFiles` writes into the stub module (`rpc.ts`). Dots
  *   escaped, and anchored the way Connect's `/Service/Method` path is.
  * - The health service (`grpc.health.v1.Health`), served by the plugin itself.
- * - The reflection service, served by the plugin itself.
  *
  * A package the developer adds later is not exempt, so its calls fail 403; the
  * generated module's JSDoc says so and how to add one.
@@ -301,10 +300,9 @@ function csrfExclusionLiterals(member: string): string[] {
     `new RegExp('^/${escaped}\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')`,
     // Anchored at both ends, like the member's own package: one method segment and nothing
     // after it, so `/grpc.health.v1.Health/x/y` cannot reach a catch-all page action.
-    // Reflection v1 only: the plugin serves no v1alpha, and an exempt path nothing serves
-    // would reach a page action instead (security re-audit F4).
+    // No reflection path: the plugin serves reflection only when a member switches it on,
+    // and an exempt path nothing serves would reach a page action instead.
     `new RegExp('^/grpc\\\\.health\\\\.v1\\\\.Health/[A-Za-z_]\\\\w*$')`,
-    `new RegExp('^/grpc\\\\.reflection\\\\.v1\\\\.ServerReflection/[A-Za-z_]\\\\w*$')`,
   ];
 }
 
@@ -528,10 +526,11 @@ ${GRPC_RESERVED_KEYS_GUARD}
  * The paths form CSRF must not guard: the gRPC paths this member serves.
  *
  * Only the packages this member serves are exempt — its own proto package and
- * the plugin's health and reflection services — so every other path is
- * verified. A proto package the developer adds later is not exempt, so its
- * calls fail 403. \`setu sync\` rewrites this file, so add its exclusion in this
- * member's config instead, after the spread there —
+ * the plugin's health service — so every other path is verified. A proto
+ * package the developer adds later, and reflection when \`reflection: true\`
+ * switches it on, are not exempt, so their calls fail 403. \`setu sync\`
+ * rewrites this file, so add an exclusion in this member's config instead,
+ * after the spread there —
  * \`exclude: [...csrfExclusions(), /^\\/acme\\.v1\\.[A-Za-z_]\\w*\\/[A-Za-z_]\\w*$/]\` —
  * one of the same shape, with the package's dots escaped.
  *

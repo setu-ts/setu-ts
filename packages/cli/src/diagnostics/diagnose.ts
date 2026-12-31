@@ -911,10 +911,11 @@ export async function diagnoseProject(
     // optional arm when a call of the starter itself sets it or hides it. The rest
     // may be registered over there.
     const unsetArm = (pkg: string): boolean =>
-      GATED_STARTER_ARMS.has(pkg) &&
       configAst.starterCalls.every((call) => {
         const state = call.arms.get(pkg)?.state;
-        return state !== 'set' && state !== 'unknown';
+        return GATED_STARTER_ARMS.has(pkg)
+          ? state !== 'set' && state !== 'unknown'
+          : state === 'off';
       });
     const registeredHere = (pkg: string): boolean =>
       registersProvider(configAst, pkg) ||

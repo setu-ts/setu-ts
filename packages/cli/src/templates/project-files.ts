@@ -48,7 +48,7 @@ import type {
   WorkerExportRoute,
 } from './registry.ts';
 import { packagesOf } from './registry.ts';
-import { renderConfigOptions } from './env-file.ts';
+import { nodeDotenvFlags, renderConfigOptions } from './env-file.ts';
 import {
   ENV_TEST_FILE,
   ENV_TEST_IGNORE_LINE,
@@ -1381,8 +1381,9 @@ function denoTasks(
   // executes them (V10-23). A `deno test --permit-no-files` task beside it was
   // the defect's visible symptom — a "test" command that ran nothing.
   const test = {
-    test: `deno test -A ${denoEnvFile}${testSecrets}--ignore='**/*.e2e.test.ts'`,
-    'test:e2e': `deno test -A ${denoEnvFile}${testSecrets}'**/*.e2e.test.ts'`,
+    // Tests never load the project's own dotenv file, only `.env.test`.
+    test: `deno test -A ${testSecrets}--ignore='**/*.e2e.test.ts'`,
+    'test:e2e': `deno test -A ${testSecrets}'**/*.e2e.test.ts'`,
   };
   const development = {
     'start:dev': `deno run --watch ${denoPermissions(manifest)} ${denoEnvFile}main.ts`,
@@ -1789,7 +1790,7 @@ function dotenvFlag(runtime: TargetRuntime, manifest?: TemplateManifest): string
     ? path === '.env'
       ? ''
       : `--env-file=${path} `
-    : `--env-file-if-exists=${path} `;
+    : nodeDotenvFlags([path]);
 }
 
 /**
@@ -1812,16 +1813,16 @@ function generatedTestScripts(
   runtime: TargetRuntime,
   manifest?: TemplateManifest,
 ): Record<string, string> {
-  // `bun test` loads `.env`, `.env.test` and `.env.test.local` in that order (the last
-  // wins) until any `--env-file` is named, so a custom dotenv is followed by both test
-  // layers it would otherwise hide (measured on Bun 1.4.5).
-  const startEnv = dotenvFlag(runtime, manifest);
+  // Tests take their values from the test files and the shell, never from the project's
+  // own dotenv file. `bun test` loads `.env` by itself until any `--env-file` is named;
+  // a named file that is missing is skipped in silence (measured on Bun 1.4.5 and 1.5.0).
+  // Node reports a missing file, so its flag waits until the project has a test file.
   const envFile =
-    runtime === 'bun' && startEnv !== ''
-      ? `${startEnv}--env-file=.env.test --env-file=.env.test.local `
+    runtime === 'bun'
+      ? `--env-file=${ENV_TEST_FILE} --env-file=${ENV_TEST_FILE}.local `
       : signingSecretNames(manifest).length === 0
-        ? startEnv
-        : `${startEnv}${envTestFlag(runtime)}`;
+        ? ''
+        : envTestFlag(runtime);
   // A3 applies to every target, not just the Deno ones: `setu generate module`
   // emits a `<name>.test.ts` here too, and before this nothing could run it.
   // Each runtime's own runner, matching the harness the schematic emits — `bun

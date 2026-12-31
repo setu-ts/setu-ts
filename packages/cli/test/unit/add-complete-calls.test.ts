@@ -46,7 +46,10 @@ describe('setu add writes complete calls', () => {
     ['config', "ConfigPlugin({ envFilePath: '.env', envFileOptional: true })"],
     ['session', 'SessionPlugin()'],
     ['di', 'DiPlugin()'],
-    ['feature-flags', "FeatureFlagsPlugin({ provider: 'memory' })"],
+    [
+      'feature-flags',
+      "FeatureFlagsPlugin({ provider: 'static', options: { flags: { example: { enabled: false } } } })",
+    ],
   ];
 
   it.each(CALLS)('registers %s, and changes nothing on a second run', async (pkg, call) => {

@@ -275,15 +275,16 @@ export function planViewSetup(input: IViewSetupInput): IViewSetupPlan {
   return { files, manifestEdits, configEdits, notes };
 }
 
-const HOME = `import { Layout } from './layout.tsx';
+const HOME = `import { Layout, type LayoutProps } from './layout.tsx';
 
 /**
  * A server-rendered page: class recipes need no React or client component runtime.
  * \`nonce\` is the request's CSP nonce, which the layout puts on its inline scripts.
+ * \`lang\` and \`dir\` are the page's language and its direction.
  */
-export function Home({ nonce }: { nonce?: string | undefined }) {
+export function Home({ nonce, lang, dir }: Pick<LayoutProps, 'nonce' | 'lang' | 'dir'>) {
   return (
-    <Layout title='Welcome' nonce={nonce}>
+    <Layout title='Welcome' nonce={nonce} lang={lang} dir={dir}>
       <section class='flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm'>
         <div class='px-6'>
           <h1 class='text-2xl font-semibold'>Welcome</h1>
@@ -351,6 +352,16 @@ const TOGGLE_SCRIPT =
   apply();
 })();`)};
 
+/** What every page gives the layout. */
+export interface LayoutProps {
+  title: string;
+  nonce?: string | undefined;
+  /** The page's language; with LocalizationPlugin, \`localizerFor(ctx).locale\`. */
+  lang?: string | undefined;
+  /** \`rtl\` for a language written from right to left, such as Arabic. */
+  dir?: 'ltr' | 'rtl' | undefined;
+}
+
 /**
  * A fixed shell; only the content scrolls. \`nonce\` is the request's CSP nonce
  * (\`cspNonceOf(ctx)\`), which both inline scripts carry, so a nonce-based
@@ -359,16 +370,14 @@ const TOGGLE_SCRIPT =
 export function Layout({
   title,
   nonce,
+  lang = 'en',
+  dir,
   children,
-}: {
-  title: string;
-  nonce?: string | undefined;
-  children: Child;
-}) {
+}: LayoutProps & { children: Child }) {
   return (
     <>
       {raw('<!DOCTYPE html>')}
-      <html lang='en'>
+      <html lang={lang} dir={dir}>
         <head>
           <script nonce={nonce}>{raw(THEME_SCRIPT)}</script>
           <meta charSet='utf-8' />

@@ -304,14 +304,18 @@ describe('setu add telemetry (M131a X88-10)', () => {
     expect(imports).not.toContain(`"${HOOK}"`);
   });
 
-  it('writes the bare TelemetryPlugin() into a non-starter config', async () => {
+  it('writes TelemetryPlugin without probe spans into a non-starter config', async () => {
     const h = harness();
     expect(await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node'])).toBe(0);
     expect(await h.run(['add', 'telemetry', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
     const config = h.fs.read('/work/svc/setu.config.ts');
-    expect(config).toContain('TelemetryPlugin(),');
+    expect(config).toContain(
+      "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] }),",
+    );
     expect(config).toContain("import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';");
-    expect(h.logs.join('\n')).toContain('  setu.config.ts now registers TelemetryPlugin().');
+    expect(h.logs.join('\n')).toContain(
+      "  setu.config.ts now registers TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] }).",
+    );
     expect(h.logs.join('\n')).not.toMatch(/Register .+ in setu\.config\.ts\./);
   });
 });

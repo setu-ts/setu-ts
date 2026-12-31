@@ -548,7 +548,12 @@ describe('setu add backend guidance', () => {
       expect(module).toContain(`process.env.${variable} ||`);
       expect(module).toContain('export function vectorStoreAdapter()');
       // pgvector's factory builds the pool from the URL, so it ends it at shutdown.
-      if (adapter === 'pgvector') expect(module).toContain('onClose: () => db.$client.end()');
+      if (adapter === 'pgvector') {
+        expect(module).toContain('onClose: () => db.$client.end()');
+        expect(module).toContain(
+          'connection: { connectionString, connectionTimeoutMillis: 5_000, query_timeout: 15_000 }',
+        );
+      }
       expect(p.read('.env')).toContain(`\n${variable}=`);
       expect(p.read('.env.example')).toContain(`\n${variable}=\n`);
       expect(p.read('docker/compose.yaml')).toContain(`  ${service}:`);

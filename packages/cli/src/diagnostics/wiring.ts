@@ -197,6 +197,7 @@ export function duplicatePluginFindings(ast: ConfigAst): Finding[] {
     // Only the factory the arm stands for: another export of the same package
     // (EventsMessagingBridge beside MessagingPlugin) is not a second instance.
     if (STARTER_ARM_FACTORIES.get(call.pkg) !== call.factory) continue;
+    if (fact.state === 'off') continue;
     if (GATED_STARTER_ARMS.has(call.pkg) && fact.state !== 'set') continue;
     const defaultName = NAMED_INSTANCE_DEFAULTS.get(call.pkg);
     if (defaultName !== undefined) {

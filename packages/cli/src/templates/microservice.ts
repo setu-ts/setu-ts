@@ -37,7 +37,12 @@ const MICROSERVICE_ADDITIONS: readonly Wiring[] = [
   { pkg: 'messaging-plugin', symbol: 'MessagingPlugin' },
   { pkg: 'queue-plugin', symbol: 'QueuePlugin' },
   { pkg: 'resilience-plugin', symbol: 'ResiliencePlugin' },
-  { pkg: 'telemetry-plugin', symbol: 'TelemetryPlugin' },
+  // Probes and the metrics page would fill the traces with spans nobody reads.
+  {
+    pkg: 'telemetry-plugin',
+    symbol: 'TelemetryPlugin',
+    args: "{ excludePaths: ['/live', '/ready', '/health', '/metrics'] }",
+  },
   { pkg: 'cqrs-plugin', symbol: 'CqrsPlugin' },
   { pkg: 'events-plugin', symbol: 'EventsPlugin' },
   // The only wiring here that takes arguments for a reason other than a seam:

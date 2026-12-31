@@ -1,7 +1,7 @@
 # @setu-ts/agent-runs-plugin — durable agent runs
 
-Provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`). Install manually; no CLI add arm yet.
-Requires the runtime capability, the `ai@^7.0.159` peer and a persistent database.
+**Add it:** `setu add database agent-runs` writes `src/agent-runs.ts` with one example run and
+provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`). Choose its model there.
 
 ## Register
 

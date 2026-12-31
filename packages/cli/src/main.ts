@@ -28,6 +28,7 @@ import { interruptedExitCode, interruptClaimed, writePhaseClaimed } from './util
 const DUPLICATE_SIGNAL_WINDOW_MS = 100;
 import { createTerminalPrompter, type PickerTerminal } from './prompt.ts';
 import { createPicker } from './terminal-keys.ts';
+import { readSecretValue } from './secret-input.ts';
 import { createLineReader } from './terminal-line.ts';
 import { watchTerminal } from './terminal-watch.ts';
 import { logicalCwdFor } from './utils/logical-cwd.ts';
@@ -64,6 +65,8 @@ export interface MainProcess {
    * interrupt, or the signal aborting first.
    */
   readonly prompt: (message: string, signal?: AbortSignal) => Promise<string | null>;
+  /** Reads one secret: hidden in a terminal, whole from piped input otherwise. */
+  readonly readSecret?: (message: string, signal?: AbortSignal) => Promise<string | null>;
   readonly log: (message: string) => void;
   readonly error: (message: string) => void;
   readonly portAvailable: (port: number) => Promise<boolean>;
@@ -205,6 +208,10 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
       error: host.error,
       interrupt: interruption.signal,
       ...(prompter === undefined ? {} : { ask: prompter }),
+      // A CI job with a terminal has nobody to answer; one with a pipe has the value.
+      ...(host.readSecret === undefined || (host.isTerminal() && prompter === undefined)
+        ? {}
+        : { readSecret: host.readSecret }),
       portAvailable: host.portAvailable,
       ...(host.isProcessAlive === undefined ? {} : { isProcessAlive: host.isProcessAlive }),
       ...(host.runCommand === undefined ? {} : { runCommand: host.runCommand }),
@@ -277,6 +284,20 @@ export function nodeProcess(
     cwd: () => process.cwd(),
     isTerminal: () => process.stdin.isTTY === true,
     prompt: (message, signal) => reader.read(message, signal),
+    readSecret: (message, signal) => {
+      reader.suspend();
+      return readSecretValue(
+        {
+          input: process.stdin,
+          output: process.stdout,
+          terminal,
+          onInterrupt,
+          ...(watch === undefined ? {} : { watch }),
+        },
+        message,
+        signal,
+      );
+    },
     log: (message) => console.log(message),
     error: (message) => console.error(message),
     portAvailable: (port) => portIsFree(port),

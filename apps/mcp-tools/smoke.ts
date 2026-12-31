@@ -81,6 +81,16 @@ function rpc(app: IKernelApplication, name: string, credential: string) {
   );
 }
 
+/** A repeated call gets the stored answer, and says that nothing ran. */
+function assertReplayOf(
+  first: Awaited<ReturnType<Client['callTool']>>,
+  repeated: Awaited<ReturnType<Client['callTool']>>,
+): void {
+  assert.deepEqual(repeated.structuredContent, first.structuredContent);
+  assert.equal(first._meta?.['setu-ts.dev/replayed'], undefined);
+  assert.equal(repeated._meta?.['setu-ts.dev/replayed'], true);
+}
+
 describe('MCP tools through the scaffolded application', () => {
   it('1: scopes filter the exact tool set and schemas include query, path and output', async () => {
     const app = await appFor();
@@ -136,7 +146,7 @@ describe('MCP tools through the scaffolded application', () => {
     const client = await clientFor(app, await token(app));
     try {
       const call = { name: 'create_item', arguments: { name: 'one' } };
-      assert.deepEqual(await client.callTool(call), await client.callTool(call));
+      assertReplayOf(await client.callTool(call), await client.callTool(call));
       const rows = async () =>
         z
           .object({ items: z.array(ItemsResponse) })
@@ -269,7 +279,7 @@ describe('MCP tools through the scaffolded application', () => {
       const call = { name: 'archive_item', arguments: { id: one.id, reason: 'done' } };
       const first = await client.callTool(call);
       assert.notEqual(first.isError, true);
-      assert.deepEqual(await client.callTool(call), first, 'replay must bypass quota');
+      assertReplayOf(first, await client.callTool(call));
       assert.equal(
         errorText(
           await client.callTool({

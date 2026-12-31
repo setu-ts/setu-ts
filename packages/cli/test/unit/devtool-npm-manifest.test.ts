@@ -7,7 +7,9 @@ import {
 import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 
 const plugin = '@setu-ts/diagnostics-plugin';
-const NODE_DEVTOOL_DEV_SCRIPT = nodeDevtoolDevScript('--env-file-if-exists=.env ');
+const NODE_DEVTOOL_DEV_SCRIPT = nodeDevtoolDevScript(
+  '--env-file-if-exists=.env --env-file-if-exists=.env.local ',
+);
 const base = { devDependencies: { tsx: '^4.20.0' } };
 const complete = {
   scripts: { dev: NODE_DEVTOOL_DEV_SCRIPT },
@@ -16,8 +18,12 @@ const complete = {
 
 describe('nodeDevtoolEnvFileFlag', () => {
   it('defaults to .env and reverses the list, because a later Node flag wins', () => {
-    expect(nodeDevtoolEnvFileFlag()).toBe('--env-file-if-exists=.env ');
-    expect(nodeDevtoolEnvFileFlag(['.env'])).toBe('--env-file-if-exists=.env ');
+    expect(nodeDevtoolEnvFileFlag()).toBe(
+      '--env-file-if-exists=.env --env-file-if-exists=.env.local ',
+    );
+    expect(nodeDevtoolEnvFileFlag(['.env'])).toBe(
+      '--env-file-if-exists=.env --env-file-if-exists=.env.local ',
+    );
     // ConfigPlugin: the first file wins. Node: the last flag wins. Reversed.
     expect(nodeDevtoolEnvFileFlag(['local.env', '.env'])).toBe(
       '--env-file-if-exists=.env --env-file-if-exists=local.env ',
@@ -35,13 +41,14 @@ describe('planNodeDevtool setu-shaped dev scripts', () => {
   const earlier: readonly { script: string; envFileFlag?: string }[] = [
     { script: 'tsx main.dev.ts' },
     { script: 'tsx --import ./instrumentation.mjs main.dev.ts' },
-    { script: 'tsx --env-file-if-exists=.env main.dev.ts' },
+    { script: 'tsx --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts' },
     {
       script:
         'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
     },
     {
-      script: 'tsx --import ./instrumentation.mjs --env-file-if-exists=.env main.dev.ts',
+      script:
+        'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
       envFileFlag: '--env-file-if-exists=local.env ',
     },
   ];
@@ -50,14 +57,14 @@ describe('planNodeDevtool setu-shaped dev scripts', () => {
       const result = planNodeDevtool(
         JSON.stringify({ ...base, scripts: { dev: script } }),
         'package.json',
-        envFileFlag ?? '--env-file-if-exists=.env ',
+        envFileFlag ?? '--env-file-if-exists=.env --env-file-if-exists=.env.local ',
       );
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error('expected a refusal');
       expect(result.message).toContain(`current: ${script}`);
       expect(result.message).toContain('has the shape `setu` writes');
       expect(result.message).toContain(
-        `use instead: ${nodeDevtoolDevScript(envFileFlag ?? '--env-file-if-exists=.env ')}`,
+        `use instead: ${nodeDevtoolDevScript(envFileFlag ?? '--env-file-if-exists=.env --env-file-if-exists=.env.local ')}`,
       );
       expect(result.message).not.toContain('A script you wrote is yours');
     });

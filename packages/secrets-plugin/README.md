@@ -436,11 +436,13 @@ Cloudflare Workers the key is never printed. Elsewhere it is printed only when t
 dotenv file but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
 brings that file back into Git. Outside Cloudflare Workers, plugin commands (`setu commands` and any
 command a plugin registers), `setu client` and `setu types` load that dotenv file before booting the
-application, so they read the key from it too; a key already set in the shell wins over the file. To
-create or edit the file, run a script with the helpers that reads the key from your shell; export a
-printed key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on
-Node 22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
-Workers); never write the key into the repository:
+application, so they read the key from it too; a key already set in the shell wins over the file.
+
+`setu credentials set <NAME>` stores one value: it asks for it without showing it, or reads it from
+standard input. To change many values at once, run a script with the helpers that reads the key from
+your shell; export a printed key there, or load the dotenv file that holds it first
+(`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types` on 22.15
+to 22.17; `--env-file=.dev.vars` on Workers); never write the key into the repository:
 
 ```typescript
 import { readFile, writeFile } from 'node:fs/promises';
@@ -515,11 +517,11 @@ export const secrets = SecretsPlugin({
 
 `EnvProvider` and `CredentialsFileProvider` are read-only: `rotate()` (and provider `set`) rejects
 with `ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime and
-the credentials file changes only through its editing script. The error is branded
-`501 Not Implemented`: nothing is wrong with the caller — the configured provider cannot store or
-rotate secrets, permanently — so an application running `errorHandler` answers the write attempt
-with a `501` in its configured format instead of a masked `500`. Both public write paths inherit the
-refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
+the credentials file changes only outside the application, with `setu credentials set`. The error is
+branded `501 Not Implemented`: nothing is wrong with the caller — the configured provider cannot
+store or rotate secrets, permanently — so an application running `errorHandler` answers the write
+attempt with a `501` in its configured format instead of a masked `500`. Both public write paths
+inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
 `provider.set()`.
 
 ### What `set()` means per provider

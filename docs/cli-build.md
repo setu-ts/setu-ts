@@ -17,6 +17,7 @@ own.
 | Generate the route names             | `setu types`                                        |
 | Check the route names (CI)           | `setu types --check`                                |
 | Create an encrypted credentials file | `setu credentials init`                             |
+| Store one value in that file         | `setu credentials set <NAME>`                       |
 | List plugin commands                 | `setu commands`                                     |
 | Run a plugin command                 | `setu db:migrate up 3`                              |
 
@@ -116,8 +117,25 @@ setu credentials init --dir apps/api --dry-run
   for example), the CLI finds it cannot read `envFilePath`, or a nested `.gitignore` brings the file
   back into Git. Then it is printed once; keep that output out of shared logs. Set the key in your
   production secret store too.
-- It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
-  README.
+- The generated Node image copies `config/credentials.json`. For another `--file`, add a `COPY` line
+  to the last stage of the Dockerfile.
+- It never replaces a key or a file.
+
+### Store a value (`setu credentials set`)
+
+```bash
+setu credentials set STRIPE_KEY                  # asks for the value without showing it
+setu credentials set TLS_KEY < tls.pem           # reads the value from standard input
+```
+
+- The value is never an argument, because your shell would keep it in its history. It is not printed
+  and not written unencrypted. The last line break of piped input is dropped.
+- It adds the name or replaces its value, and keeps the others. Commit the changed file and restart
+  the application.
+- The key is read from the shell, then from the dotenv file. `--file`, `--key-name` and `--dir` are
+  those of `init`; `--dry-run` checks that the key opens the file and asks nothing.
+- To change many values at once, use the editing script in the
+  [secrets-plugin README](../packages/secrets-plugin/README.md#encrypted-credentials-file).
 
 ## Plugin-contributed commands
 
@@ -303,13 +321,13 @@ setu db:migrate -- --verbose --dry
   socket. Init and bootstrap hooks run, and the app is always stopped afterwards, including when a
   handler throws.
 - Before importing the configuration, `setu` loads the project's dotenv files — the paths
-  `envFilePath` declares, in order, or `.env` when it declares none and the CLI is sure of that;
-  none on Workers, whose `.dev.vars` Wrangler owns, and none on Deno when the configuration declares
-  no dotenv file. When it cannot read the declaration, as when `createApp` comes from another file,
-  or when the configuration names no path and imports a package such as `zod`, it says so on stderr
-  and loads none. A variable already set in the shell wins over every file. On Bun only those files
-  load, without the `.env.local`/`.env.<NODE_ENV>` auto-loading or `${VAR}` expansion Bun's own
-  start applies.
+  `envFilePath` declares, in order, or `.env` when it declares none and the CLI is sure of that (on
+  Node, `.env` alone also loads `.env.local`, whose values win); none on Workers, whose `.dev.vars`
+  Wrangler owns, and none on Deno when the configuration declares no dotenv file. When it cannot
+  read the declaration, as when `createApp` comes from another file, or when the configuration names
+  no path and imports a package such as `zod`, it says so on stderr and loads none. A variable
+  already set in the shell wins over every file. On Bun only those files load, without the
+  `.env.local`/`.env.<NODE_ENV>` auto-loading or `${VAR}` expansion Bun's own start applies.
 - A dotenv file the CLI's bounded reader cannot read as text — a symbolic link, a file over 1 MiB,
   bytes that are not UTF-8 — or whose real location is outside the project, is named once on stderr
   and skipped. A filesystem failure, such as a permission error, still fails the command.

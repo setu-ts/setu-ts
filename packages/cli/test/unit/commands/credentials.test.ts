@@ -518,7 +518,16 @@ describe('setu credentials init', () => {
   it('prints a registration line whose path survives a quote', async () => {
     const h = harness();
     expect(await h.run(['init', '--file', "it's.json"])).toBe(0);
-    expect(h.out.at(-1)).toContain(`path: ${JSON.stringify("it's.json")}`);
+    expect(h.out.join('\n')).toContain(`path: ${JSON.stringify("it's.json")}`);
+  });
+
+  it('names the image copy only for another file in a Node project', async () => {
+    const node = harness();
+    expect(await node.run(['init', '--file', 'config/other.json'])).toBe(0);
+    expect(node.out.join('\n')).toContain('add a COPY line for config/other.json');
+    const usual = harness();
+    expect(await usual.run(['init'])).toBe(0);
+    expect(usual.out.join('\n')).not.toContain('COPY');
   });
 
   it('lets exactly one of two concurrent inits create the file', async () => {

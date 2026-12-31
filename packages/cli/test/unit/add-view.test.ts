@@ -100,7 +100,10 @@ describe('add view planner', () => {
       expect(after.get('src/views/home.tsx')).toContain('bg-primary');
       // Both inline scripts carry the request's CSP nonce, passed down by the page.
       expect(after.get('src/views/layout.tsx')!.match(/<script nonce=\{nonce\}>/g)).toHaveLength(2);
-      expect(after.get('src/views/home.tsx')).toContain("<Layout title='Welcome' nonce={nonce}>");
+      expect(after.get('src/views/home.tsx')).toContain(
+        "<Layout title='Welcome' nonce={nonce} lang={lang} dir={dir}>",
+      );
+      expect(after.get('src/views/layout.tsx')).toContain('<html lang={lang} dir={dir}>');
       expect(after.get('src/controllers/views.controller.ts')).toBe(
         [
           "import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';",

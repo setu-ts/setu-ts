@@ -1,7 +1,7 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
-`CAPABILITIES.AUDIT` (`IAuditLogger`).
+**Add it:** `setu add audit [--storage log|memory|file]` registers `AuditPlugin` (default `log`),
+providing `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
 

@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
-import { localDotenvPath } from '../templates/env-file.ts';
+import { localDotenvPath, nodeDotenvFiles } from '../templates/env-file.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -264,6 +264,9 @@ export async function existingDrizzleDialect(
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
   return existing === undefined ? undefined : await configString(existing, 'dialect');
 }
+
+/** The Drizzle schema file the CLI's own `drizzle.config.ts` names. */
+export const DRIZZLE_SCHEMA_PATH = 'src/database/schema.ts';
 
 /**
  * The folder drizzle-kit writes migrations to: the one a kept `drizzle.config.ts` names, or
@@ -637,6 +640,7 @@ export function databaseConfig(
   const local = localDotenvPath(envFiles);
   // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
   // against the file's database instead: there the file fills only what is unset.
+  const loaded = runtime === 'node' ? nodeDotenvFiles(envFiles) : envFiles;
   const loadEnv =
     runtime === 'deno'
       ? `import { existsSync, readFileSync } from 'node:fs';
@@ -644,7 +648,7 @@ import process from 'node:process';
 import { parseEnv } from 'node:util';
 
 // Fills only what is unset, so a DATABASE_URL from the shell wins.
-for (const file of ${JSON.stringify(envFiles)}) {
+for (const file of ${JSON.stringify(loaded)}) {
   if (!existsSync(file)) continue;
   for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
     process.env[name] ??= value;
@@ -654,14 +658,14 @@ for (const file of ${JSON.stringify(envFiles)}) {
       : `import { existsSync } from 'node:fs';
 import process from 'node:process';
 
-for (const file of ${JSON.stringify(envFiles)}) {
+for (const file of ${JSON.stringify(loaded)}) {
   if (existsSync(file)) process.loadEnvFile(file);
 }
 `;
   if (type === 'drizzle')
     return {
       path: 'drizzle.config.ts',
-      schema: 'src/database/schema.ts',
+      schema: DRIZZLE_SCHEMA_PATH,
       localUrl: dialect === 'sqlite' ? 'file:./local.db' : LOCAL_POSTGRES_URL,
       contents: `${runtime === 'deno' ? '' : "import { defineConfig } from 'drizzle-kit';\n"}${loadEnv}
 export default ${runtime === 'deno' ? '{' : 'defineConfig({'}

@@ -465,12 +465,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
   // The typed token example in docs/custom-plugins.md (+1 compiling).
-  total: 547,
+  // Storing one credentials value in docs/cli-build.md (+1 skipped shell fence).
+  total: 548,
   ts: 381,
   compile: 339,
   external: 33,
   pseudocode: 0,
-  skipped: 166,
+  skipped: 167,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

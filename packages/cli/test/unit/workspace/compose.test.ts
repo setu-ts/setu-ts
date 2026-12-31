@@ -258,6 +258,7 @@ describe('workspaceContainerFiles', () => {
       'COPY --from=build /srv/apps/${MEMBER}/dist ./dist',
       'COPY --from=build /srv/apps/${MEMBER}/instrumentation.mjs ./',
       'COPY --from=build /srv/apps/${MEMBER}/buil[d] ./build/',
+      'COPY --from=build /srv/apps/${MEMBER}/confi[g]/credentials.jso[n] ./config/',
     ]);
     expect(runtimeStage).not.toContain('diagnostics-plugin');
     expect(contentsOf(files, DOCKERIGNORE)).toContain('apps/*/main.dev.ts');

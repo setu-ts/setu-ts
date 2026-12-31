@@ -199,8 +199,12 @@ describe('starter arms in setu check', () => {
       )
       .join('\n');
     const gated = new Map(
-      [...sources.matchAll(/options\.(?:(realtime)\?\.)?(\w+)\s+\?\s+\[(\w+)\(/g)].map(
-        ([, parent, arm, symbol]) => [symbol!, parent === undefined ? arm! : `${parent}.${arm}`],
+      [...sources.matchAll(/\.\.\.\((?:options\.(?:(realtime)\?\.)?)?(\w+)\s+\?\s+\[(\w+)\(/g)].map(
+        ([, parent, arm, symbol]) => [
+          symbol!,
+          // `static` is a reserved word, so the starter reads that arm under another name.
+          parent === undefined ? arm!.replace(/^staticFiles$/, 'static') : `${parent}.${arm}`,
+        ],
       ),
     );
     const fullStackArms = STARTER_ARMS.find(({ pkg }) => pkg === 'full-stack-starter')!.arms;

@@ -184,8 +184,8 @@ export interface FactoryCallFact {
   readonly backend: PluginNameFact;
 }
 
-/** Whether a starter arm is present and enabled. */
-export type StarterArmState = 'absent' | 'unset' | 'set' | 'unknown';
+/** Whether a starter arm is present and enabled; `off` is a literal `false`. */
+export type StarterArmState = 'absent' | 'unset' | 'off' | 'set' | 'unknown';
 
 /** One starter option arm and its statically visible instance name. */
 export interface StarterArmFact {
@@ -442,6 +442,11 @@ function isUnsetValue(node: AstNode): boolean {
   if (node.type === 'Identifier') return node.name === 'undefined';
   if (node.type === 'NullLiteral') return true;
   return node.type === 'BooleanLiteral' && node.value === false;
+}
+
+/** An arm set to `false` is off even when the starter registers it by default. */
+function emptyArmState(node: AstNode): 'unset' | 'off' {
+  return node.type === 'BooleanLiteral' ? 'off' : 'unset';
 }
 
 function isRegisterCall(node: AstNode): boolean {
@@ -1223,7 +1228,7 @@ function starterArmFact(
   const [parentKey, childKey] = arm.split('.');
   let value = options.properties.get(parentKey!);
   if (value === undefined) return { state: 'absent', name: { kind: 'absent' } };
-  if (isUnsetValue(value)) return { state: 'unset', name: { kind: 'absent' } };
+  if (isUnsetValue(value)) return { state: emptyArmState(value), name: { kind: 'absent' } };
   if (childKey !== undefined) {
     const parentObject =
       value.type === 'ObjectExpression' ? state.objects.get(startOf(value)) : undefined;
@@ -1231,7 +1236,7 @@ function starterArmFact(
       return { state: 'unknown', name: { kind: 'opaque' } };
     value = parentObject.properties.get(childKey);
     if (value === undefined) return { state: 'absent', name: { kind: 'absent' } };
-    if (isUnsetValue(value)) return { state: 'unset', name: { kind: 'absent' } };
+    if (isUnsetValue(value)) return { state: emptyArmState(value), name: { kind: 'absent' } };
   }
   return {
     state: 'set',

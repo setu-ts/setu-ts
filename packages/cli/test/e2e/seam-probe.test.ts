@@ -397,18 +397,22 @@ describe('generated artifacts are wired — end to end', () => {
     await nodeFs.rm(root, { recursive: true });
   });
 
-  it('the eight added default providers compile and boot', async () => {
+  it('the added default providers compile and boot', async () => {
     expect(await run(['new', '--runtime', 'deno', 'added'])).toBe(0);
     const project = `${root}/added`;
     for (const plugin of [
       'worker-pool',
       'secrets',
       'storage',
+      // `add audit` writes the log storage, which needs the logger.
+      'logger',
       'audit',
       'mail',
       'resilience',
       'view',
       'idempotency',
+      'database',
+      'agent-runs',
     ]) {
       expect(await run(['add', plugin, '--dir', project]), err.join('\n')).toBe(0);
     }

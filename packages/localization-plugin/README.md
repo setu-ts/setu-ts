@@ -246,6 +246,8 @@ export function layout(ctx: IRequestContext, content: string) {
 }
 ```
 
+The layout `setu add view` writes takes both as `lang` and `dir`; pass them from the controller.
+
 ## Translating validation errors
 
 The error texts of `ValidationPlugin` stay in the language of the schema. Its `errorFormat` option

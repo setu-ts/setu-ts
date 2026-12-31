@@ -2651,6 +2651,32 @@ of the package while `DecoratorPlugin` comes from another. Run `pnpm why @setu-t
 point every package at the same version, and install again. With `autoDiscover`, a file that exports
 such a class is skipped with a warning.
 
+### Load `.env.local` in a generated Node project
+
+**Who:** Node projects made with `setu new` or `setu generate app` whose configuration loads `.env`.
+
+Add the second flag to `start`, `start:dev` and `start:debug`, so they read the same files as plugin
+commands do now. A later flag wins:
+
+```text
+--env-file-if-exists=.env --env-file-if-exists=.env.local
+```
+
+With the devtool, change the `dev` script the same way; `setu devtool enable` refuses the old one
+and prints the new line. Delete a `.env.local` you do not want read. A project whose `envFilePath`
+names other files is unchanged.
+
+### Exempt gRPC reflection from form CSRF yourself
+
+**Who:** Full-stack workspace members that serve gRPC with `reflection: true`.
+
+`setu sync` removes the reflection path from `csrfExclusions()`. Add it in the member's
+`setu.config.ts`, or `grpcurl` gets a 403:
+
+```typescript
+exclude: [...csrfExclusions(), /^\/grpc\.reflection\.v1\.ServerReflection\/[A-Za-z_]\w*$/],
+```
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

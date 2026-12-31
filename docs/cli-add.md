@@ -35,6 +35,7 @@ setu add messaging --broker redis
 | Package            | Flag          | Values                                                                     | Default                             |
 | ------------------ | ------------- | -------------------------------------------------------------------------- | ----------------------------------- |
 | mail               | `--provider`  | `log`, `smtp`, `ses`, `sendgrid`                                           | `log`                               |
+| audit              | `--storage`   | `log`, `memory`, `file`                                                    | `log`                               |
 | storage            | `--provider`  | `memory`, `local`, `s3`, `b2`, `gcs`, `azure`                              | `memory`                            |
 | database           | `--type`      | `memory`, `drizzle`, `prisma`, `mongodb`, `dynamodb`, `cosmos`, `bigtable` | `memory`, or the schema tool in use |
 | database (Drizzle) | `--dialect`   | `postgresql`, `sqlite`                                                     | `postgresql`                        |
@@ -59,12 +60,15 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add config`                                          | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`                                                         |
 | `add exceptions`                                      | the `errorHandler({ format: 'rfc9457' })` middleware, before the generated routes                                      |
 | `add session`                                         | `SessionPlugin()` when the dotenv file holds a usable `SESSION_SECRET`, else printed                                   |
-| `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin({ provider: 'memory' })`                                                             |
+| `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin` with one example flag, switched off, that you replace                               |
 | `add database --type memory`                          | `DatabasePlugin({ type: 'memory' })`                                                                                   |
 | `add database --type drizzle` or `prisma`             | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                   |
 | `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`) |
 | `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself          |
 | `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                        |
+| `add agent-runs`                                      | `src/agent-runs.ts` with one example run, and `AgentRunsPlugin(agentRuns())`; it needs `database-plugin`               |
+| `add audit`                                           | `AuditPlugin` writing each entry to the app's log; it needs `LoggerPlugin` (`setu add logger audit`)                   |
+| `add audit --storage file`                            | `AuditPlugin` writing `./audit.log`, which Git and the image leave out; one machine only                               |
 | `add storage --provider local`                        | `StoragePlugin` keeping files in `./uploads`, which Git and the image leave out; one machine only                      |
 | `add storage --provider s3` (or `b2`, `gcs`, `azure`) | the provider's client and its variables; the registration is printed, because it needs your bucket                     |
 | `add validation`                                      | `ValidationPlugin` answering RFC 9457 problem details; a bare `ValidationPlugin()` you have is kept                    |
@@ -72,7 +76,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add messaging`                                       | `MessagingPlugin`, and in a functional project the registration of the handlers `g subscription` writes                |
 | `add auth`                                            | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed          |
 | `add websocket`                                       | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                               |
-| `add telemetry`                                       | `TelemetryPlugin()`                                                                                                    |
+| `add telemetry`                                       | `TelemetryPlugin` without spans for `/live`, `/ready`, `/health` and `/metrics`                                        |
 | `add vector-store --dimensions <n>`                   | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                    |
 | `add vector-store --adapter qdrant`                   | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                                   |
 | `add vector-store --adapter pgvector`                 | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433                  |
@@ -239,6 +243,14 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `--backplane redis` and `messaging` write `topic: 'app.<project>.realtime'`, so two applications
   on one Redis or broker do not receive each other's messages. A workspace member uses the
   workspace's name, so members share one topic.
+- `add agent-runs` writes a definition that starts, but whose runs fail until you choose its model.
+  With Drizzle on PostgreSQL it also writes the four tables to `src/database/agent-run-tables.ts`
+  and exports them from `src/database/schema.ts`; pass `AGENT_RUN_TABLES` in `drizzleTables`. On
+  another database, see [the tables](../packages/agent-runs-plugin/README.md#tables).
+- `add audit` writes `storage: 'log'`: entries go to the app's log, not to a table you can query.
+  `memory` loses them at a restart. `--storage file` on Deno gives the start tasks
+  `--allow-write=./audit.log`. `storage: 'database'` and a store of your own need code you write;
+  see [the audit README](../packages/audit-plugin/README.md).
 - `add storage --provider local` on Deno gives the start tasks `--allow-write=./uploads`; an edited
   task is named instead. A container needs a volume its user can write at `./uploads`, and on Deno
   the same flag in the Dockerfile's `CMD`; without them the app does not start there.
@@ -285,10 +297,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `add` allows `.env.test` in `.gitignore` with `!/.env.test`; a `.env.test` you wrote yourself is
   not changed, but the tests load it. One that `setu.config.ts` names is neither written nor
   changed, because the application would load its values: take it out of `setu.config.ts` and run
-  `add` again. They load the dotenv file first and `.env.test` after it:
-  - On Node and Deno through flags `add` puts into the generated `test` and `test:e2e` scripts (an
-    edited script is named with the flag to add). A variable set in the shell wins over both files.
-  - On Bun, `bun test` loads both files itself, so no script changes.
+  `add` again. The tests load it this way:
+  - On Node and Deno through a flag `add` puts into the generated `test` and `test:e2e` scripts (an
+    edited script is named with the flag to add). A variable set in the shell wins over the file.
+  - On Bun, the generated scripts already name `.env.test` and `.env.test.local`.
   - On Workers, `test/support/server.ts` passes the values of `.env.test` to the Worker under test,
     so a shell variable does not replace them.
 - The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
@@ -390,6 +402,7 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - A different backend than the existing call names leaves the call unchanged, exits 0 and prints the
   call to set. A transport's variables go only into a dotenv file `setu.config.ts` already loads; a
   missing one is named, not created.
+- An audit registration keeps its storage until you pass `--storage`.
 - The bare calls `add mail`, `add websocket` and (beside agent-runs) `add idempotency` wrote earlier
   are upgraded to the call this run writes.
 

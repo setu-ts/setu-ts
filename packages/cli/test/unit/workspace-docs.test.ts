@@ -22,7 +22,7 @@ async function document(path: string): Promise<string> {
 }
 
 describe('M143d workspace documentation claims', () => {
-  it('serves gRPC at the root and exempts only served package, health and reflection paths', async () => {
+  it('serves gRPC at the root and exempts only served package and health paths', async () => {
     const api = await document('PUBLIC_API.md');
     expect(api).not.toContain('co-serves Connect/gRPC under `/grpc`');
     expect(api).not.toContain("GrpcPlugin({ basePath: '/grpc' })");
@@ -30,7 +30,7 @@ describe('M143d workspace documentation claims', () => {
     expect(api).not.toContain('exempts that RPC prefix');
     expect(api).toContain('`GrpcPlugin()` with no `basePath`');
     expect(api).toContain('`/grpc.health.v1.Health/Check`');
-    expect(api).toContain('proto package, health and reflection paths');
+    expect(api).toContain('proto package and health paths');
   });
 
   it('refuses stale members.yaml and repairs it with root setu sync', async () => {

@@ -4,7 +4,11 @@ Durable agent runs over AI SDK 7. A run persists model responses before tools ex
 leases across instances, stores approvals with deadlines, and replays retained UI-message chunks.
 The application supplies its model and database. This package owns persistence and recovery.
 
-Install `@setu-ts/agent-runs-plugin`, `ai@^7.0.159`, `@setu-ts/database-plugin` and
+`setu add database agent-runs` installs the packages, writes `src/agent-runs.ts` with one example
+run and registers it. Choose the run's model there. With `--type drizzle` on PostgreSQL it also
+writes the four [tables](#tables).
+
+By hand, install `@setu-ts/agent-runs-plugin`, `ai@^7.0.159`, `@setu-ts/database-plugin` and
 `@setu-ts/idempotency-plugin` beside your other Setu packages. The SDK is a required peer, loaded
 once at registration with a guarded dynamic import. The supported SDK range is `^7.0.159`.
 
