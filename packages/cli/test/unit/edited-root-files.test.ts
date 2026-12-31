@@ -72,6 +72,7 @@ describe('an edited workspace Dockerfile or .dockerignore', () => {
     expect(added.code, added.err).toBe(0);
     expect(fs.has('/w/ws/apps/orders/local.vars')).toBe(true);
     expect(fs.read(IGNORE)).toContain('\napps/orders/local.vars\n');
+    expect(fs.read('/w/ws/apps/orders/.gitignore').split('\n')).toContain('local.vars');
     const manifest = fs.read('/w/ws/setu.workspace.json');
     expect(JSON.parse(manifest).members[0].envFilePaths).toEqual(['local.vars']);
     await run(['sync']);

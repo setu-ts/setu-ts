@@ -512,7 +512,7 @@ async function planDotenvIgnore(
 
 /**
  * The safeguards `setu add` and `setu credentials init` owe a dotenv file they
- * write a secret into: the `.gitignore` entry, the line saying it was added,
+ * write a secret or a custom path's value into: the `.gitignore` entry, the line saying it was added,
  * the `git rm --cached` hint when the file existed before the run (listed in
  * `.gitignore` or not, and not when a nested rule blocks it), and the
  * `.dockerignore` row keeping an image from copying it. Recording a custom
@@ -557,8 +557,10 @@ export async function planSecretEnvFileGuards(
   // .dockerignore (when it has one) must list the file too. The generated
   // one already excludes `.env` and `.env.*` through its `**/` rules.
   const dockerPath = joinPath(dir, '.dockerignore');
-  const docker = await readProjectText(deps, dockerPath, '.dockerignore');
-  if (docker === null) return { ok: false, notices };
+  const dockerRead = await readProjectText(deps, dockerPath, '.dockerignore');
+  if (dockerRead === null) return { ok: false, notices };
+  const pending = edits.find((edit) => edit.path === dockerPath);
+  const docker = pending?.contents ?? dockerRead;
   const covering =
     envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
   if (
@@ -566,7 +568,9 @@ export async function planSecretEnvFileGuards(
     !listedLast(docker, [envFile, `/${envFile}`, ...covering], '.dockerignore')
   ) {
     const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
-    edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
+    const edit = { path: dockerPath, contents: `${base}${envFile}\n` };
+    if (pending === undefined) edits.push(edit);
+    else edits.splice(edits.indexOf(pending), 1, edit);
     notices.push(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
   }
   return {

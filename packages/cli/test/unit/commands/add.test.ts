@@ -6033,6 +6033,27 @@ describe('the complete registrations are written', () => {
     },
   );
 
+  it('says on Workers that the client must answer the websocket check', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(
+        parseArgs(['shop', '--template', 'rest', '--runtime', 'cloudflare-workers']),
+        {
+          warnAboutAncestorManifest: () => {},
+          fs: h.fs,
+          secret: generateSecret,
+          cwd: '/app',
+          log: (line) => h.out.push(line),
+          error: (line) => h.err.push(line),
+        },
+      ),
+    ).toBe(0);
+    expect(await h.run(['websocket', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain('On Workers the check is the text "ping": the client must send');
+    expect(out).not.toContain('answers the check by itself');
+  });
+
   it('writes the websocket connection bounds into a rest scaffold, once', async () => {
     const h = harness();
     expect(

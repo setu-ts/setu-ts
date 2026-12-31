@@ -238,7 +238,7 @@ export interface WorkspaceMember {
   /**
    * Whether the workspace's local stack runs a PostgreSQL server for this member.
    *
-   * Recorded by `setu add database`: inside a container the member's own `DATABASE_URL`, a
+   * Recorded by `setu add database` and `setu adopt`: inside a container the member's own `DATABASE_URL`, a
    * loopback address, would name the member itself. ABSENT means "no server".
    */
   readonly postgres?: true;

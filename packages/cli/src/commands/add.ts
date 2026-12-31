@@ -3610,7 +3610,10 @@ export const STORAGE_ENV: Readonly<Record<string, readonly EnvVariable[]>> = (()
     description,
   });
   return {
-    s3: [bucket, region('STORAGE_REGION is the AWS region of the bucket, such as us-east-1.')],
+    s3: [
+      bucket,
+      region('STORAGE_REGION is required: the AWS region of the bucket, such as us-east-1.'),
+    ],
     b2: [bucket, region('STORAGE_REGION is required: the Backblaze region, such as us-west-004.')],
     gcs: [bucket],
     azure: [
@@ -5719,13 +5722,26 @@ async function addOne(
     runtime === 'cloudflare-workers'
       ? '.dev.vars'
       : dotenvDestination(runtime, await readDeclaration());
+  // The first variable this run adds to the dotenv file, which the ignore notices name.
+  let dotenvVariable: string | undefined;
   const planVariable = async (
     edits: GeneratedFile[],
     variable: EnvVariable,
     value: string | (() => string),
     keepLocal = false,
-  ): ReturnType<typeof planEnvVariableAt> =>
-    planEnvVariableAt(deps, dir, await envDestination(), edits, variable, value, keepLocal);
+  ): ReturnType<typeof planEnvVariableAt> => {
+    const plan = await planEnvVariableAt(
+      deps,
+      dir,
+      await envDestination(),
+      edits,
+      variable,
+      value,
+      keepLocal,
+    );
+    if (plan.ok && plan.added) dotenvVariable ??= variable.name;
+    return plan;
+  };
   // The option facts this run's `--signed-values` and `--remember` decisions
   // read, parsed once from the configuration as it was read, before any edit.
   // Only a registration written directly — the starter's arm, a `plugins` list
@@ -7820,7 +7836,9 @@ async function addOne(
     // exists, said only when the registration was actually written.
     if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
       deps.log(
-        '  The idle timeout closes a connection that is gone; a connected browser answers the check by itself.',
+        runtime === 'cloudflare-workers'
+          ? '  The idle timeout closes a connection that is gone. On Workers the check is the text "ping": the client must send a message back, as createRealtimeClient in @setu-ts/sdk does.'
+          : '  The idle timeout closes a connection that is gone; a connected browser answers the check by itself.',
       );
     // Asked of the configuration as it was read: a call this run wrote is a first one.
     const registeredBefore =
@@ -7900,13 +7918,32 @@ async function addOne(
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
   };
 
-  // Whatever put a variable in a custom dotenv file, the member's image must not copy that file.
+  // Whatever put a variable in a custom dotenv file, Git and the image must not take that file.
   const envFile = await envDestination();
+  const dotenvNotices: string[] = [];
   if (
     envFile !== undefined &&
-    !isCoveredDotenvName(envFile.split('/').at(-1) ?? '') &&
-    edits.some((edit) => edit.path === joinPath(dir, envFile))
+    dotenvVariable !== undefined &&
+    !isCoveredDotenvName(envFile.split('/').at(-1) ?? '')
   ) {
+    // The auth and session arms planned these before they wrote their secret.
+    if (bare !== 'auth-plugin' && bare !== 'session-plugin') {
+      const guards = await planSecretEnvFileGuards(
+        deps,
+        dir,
+        edits,
+        envFile,
+        dotenvVariable,
+        (await findExisting(deps.fs, [{ path: joinPath(dir, envFile), contents: '' }])).length > 0,
+        true,
+      );
+      if (!guards.ok) return EXIT_ERROR;
+      dotenvNotices.push(...guards.notices);
+      if (guards.blockedBy !== undefined)
+        dotenvNotices.push(
+          `${escapeName(guards.blockedBy)} exposes ${escapeName(envFile)} to Git: change that rule, or set ${dotenvVariable} in the environment.`,
+        );
+    }
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
       if (!(await planMemberEnvFile(deps, workspace, envFile, edits))) return EXIT_ERROR;
@@ -8019,6 +8056,7 @@ async function addOne(
       `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
     );
   }
+  for (const notice of dotenvNotices) deps.log(notice);
   reportAddGuidance(false);
   if (summary)
     await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));

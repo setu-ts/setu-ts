@@ -1060,8 +1060,7 @@ All notable changes to this project are documented here. The format follows
   line is filled in.
 - **cli** (PR pending) — `--backplane redis` and `messaging` write a topic with the project's name,
   `app.<project>.realtime`; a working call without a topic is kept. New and running instances must
-  use one topic: older releases wrote `app.realtime` for messaging, and none for Redis
-  (`setu-ts.realtime`).
+  use one topic: older releases wrote none, which means `setu-ts.realtime`.
 - **cli** (PR pending) — New Workers projects read the visitor's address from `CF-Connecting-IP`,
   and `g job` there describes `WorkersQueue` and the `queue` export.
 - **cli** (PR pending) — `setu check` accepts a plugin registered in another file under `src/`, and
@@ -1172,8 +1171,8 @@ All notable changes to this project are documented here. The format follows
   `acquireTimeoutMs`, then the request gets a 503.
 - **service-discovery-plugin** (#673) — On Cloudflare Workers, a request no longer waits for another
   request's lookup, and an older answer does not replace a newer one.
-- **cloudflare-plugin** (#673) — On Workers, each request opens its own reply inbox until one is
-  stored; extra ones are closed.
+- **cloudflare-plugin** (#673) — On Workers, a request no longer waits for a reply inbox that
+  another request opens.
 - **database-plugin** (#673) — The per-tenant database pool frees a slot once its work ends, also
   when the request ended first.
 - **database-plugin** (#673) — On Cloudflare Workers, a Cosmos request no longer waits for another
@@ -1641,8 +1640,8 @@ All notable changes to this project are documented here. The format follows
   and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
   worker threads. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#refresh-instrumentationmjs)).
-- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
-  `app.realtime`, which NATS accepts. Not breaking: an existing project keeps its files
+- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes a topic under `app.`,
+  which NATS accepts. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#name-the-topic-of-a-messaging-backplane-on-nats)).
 - **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
   before any write when `setu.config.ts` cannot be read.
@@ -1685,12 +1684,12 @@ All notable changes to this project are documented here. The format follows
   a source folder called `build` or `dist` is committed and copied into the image. Not breaking
   ([upgrade step](docs/upgrading.md#write-build-and-dist-with-a-leading-slash-in-the-ignore-files)).
 - **cli** (PR pending) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
-  `.dockerignore` you edited as it is and print the lines it lacks. A command that writes a secret
-  to a custom dotenv file stops until the edited `.dockerignore` lists it.
-- **cli** (PR pending) — `setu add` lists the custom dotenv file of a workspace member in the root
-  `.dockerignore` whichever package writes to it, not only for `auth` and `session`.
-- **common** (PR pending) — Static files ignore a range whose end is before its start, and read
-  `Q=0` in `Accept-Encoding` like `q=0`.
+  `.dockerignore` you edited as it is and print the lines it lacks. A command that writes a
+  workspace member's custom dotenv file stops until the edited `.dockerignore` lists it.
+- **cli** (PR pending) — `setu add` lists a custom dotenv file in `.gitignore` and `.dockerignore`
+  whichever package writes to it, not only for `auth` and `session`.
+- **common** (PR pending) — Static files ignore `bytes=-` and a range whose end is before its start,
+  and read `Q=0` in `Accept-Encoding` like `q=0`.
 - **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a
   member cannot take the name of a Compose service.
 - **cli** (PR pending) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields
