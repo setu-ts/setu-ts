@@ -78,8 +78,9 @@ export interface SizingSnapshot {
  *   safe integer, `startupTimeoutMs` is not a positive integer no greater
  *   than {@linkcode MAX_TIMER_DELAY_MS}, a task timeout is not `0` or such an
  *   integer, a pool `label` is malformed or shared by two pools, or
- *   `defaultPoolSize`, a pool `size` or a `maxMemoryMb` is not a whole number
- *   of at least 1 or a `maxQueue` is not a whole number of at least 0
+ *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1, a
+ *   `maxMemoryMb` is not one of at least 16, or a `maxQueue` is not one of at
+ *   least 0
  */
 export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnapshot {
   options = checks.object('options', options);

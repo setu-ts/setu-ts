@@ -137,8 +137,9 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
   `run()` rejects with `WorkerQueueFullError`. A cancelled or expired call leaves the queue at once.
 - **Memory limit.** With `maxMemoryMb`, a worker whose JavaScript heap grows past the limit ends,
   its task rejects with `WorkerTaskError` (`remoteCode: 'ERR_WORKER_OUT_OF_MEMORY'`) and the process
-  goes on. The limit does not cover the bytes of buffers. Deno and Bun cannot limit a worker; the
-  plugin warns at start there.
+  goes on. The limit does not cover the bytes of buffers. Deno and Bun cannot limit a worker, and
+  Node ignores the limit when it was started with a heap size flag such as `--max-old-space-size`,
+  also in `NODE_OPTIONS`. The plugin warns at start in these cases.
   - **It is not a safety wall.** One very large allocation, such as parsing a huge JSON text, can
     still end the whole process. Check the size of outside input before you call `run()`, and use a
     separate process for work you do not trust.

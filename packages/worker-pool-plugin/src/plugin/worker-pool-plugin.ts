@@ -52,8 +52,9 @@ const PLUGIN_NAME = 'worker-pool-plugin';
  *   safe integer; when `startupTimeoutMs` or a task timeout is not `0` or a
  *   positive integer no greater than 2 147 483 647 (`startupTimeoutMs` never
  *   `0`); when a pool `label` is malformed or shared by two pools; or when
- *   `defaultPoolSize`, a pool `size` or a `maxMemoryMb` is not a whole number
- *   of at least 1, or a `maxQueue` is not a whole number of at least 0
+ *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1, a
+ *   `maxMemoryMb` is not one of at least 16, or a `maxQueue` is not one of at
+ *   least 0
  * @throws {TypeError} When `pools` is not a plain object with text keys, or
  *   `defaultPoolSize`, a `maxQueue`, a `maxMemoryMb` or a pool `size` is not a
  *   number
@@ -263,7 +264,7 @@ function warnIfMemoryUnlimited(
   if (host === undefined || !limited || host.limitsMemory?.() === true) return;
   ctx.logger?.warn(
     'worker-pool: maxMemoryMb has no effect, because this runtime cannot limit the memory of a ' +
-      'worker',
+      'worker, or Node was started with a heap size flag such as --max-old-space-size',
     { runtime: ctx.runtime.platform() },
   );
 }

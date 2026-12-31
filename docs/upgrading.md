@@ -1960,7 +1960,8 @@ does not run.
 A form is now compared by its fields, not by its raw bytes. A key stored before the update answers
 `422` when its form is sent again.
 
-- Update when few repeats are expected, or let the client send a new key after a `422`.
+- Update when few repeats are expected. A new key runs the handler again, so a client should not
+  send one for a form that was already processed.
 - The answers end when the stored keys expire.
 
 ### Install one version of `@setu-ts/decorator-plugin`
