@@ -8,112 +8,110 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — decorator-plugin** (PR pending) — A class listed in `DecoratorPlugin` uses the
-  decorators of its base classes; an overriding method keeps those of the method it overrides
+- **BREAKING — decorator-plugin** (#674) — A class listed in `DecoratorPlugin` uses the decorators
+  of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
-- **BREAKING — decorator-plugin** (PR pending) — The start is refused for two listed classes with
-  one token, a `scoped` class or `@Module` provider without `DiPlugin`, and a class whose `@Inject`
-  is missing or names fewer tokens than the constructor requires
+- **BREAKING — decorator-plugin** (#674) — The start is refused for two listed classes with one
+  token, a `scoped` class or `@Module` provider without `DiPlugin`, and a class whose `@Inject` is
+  missing or names fewer tokens than the constructor requires
   ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
-- **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
-  `Blob` or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`
+- **BREAKING — decorator-plugin** (#674) — A method that returns a web `Response`, bytes, a `Blob`
+  or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`
   ([upgrade step](docs/upgrading.md#answer-bytes-and-streams-through-ctxresponse)).
-- **BREAKING — common, decorator-plugin** (PR pending) — `ctx.query` and `Query()` values are typed
+- **BREAKING — common, decorator-plugin** (#674) — `ctx.query` and `Query()` values are typed
   `string | undefined`, and `@Params` refuses a parameter that does not accept every value of its
   source ([upgrade step](docs/upgrading.md#handle-a-missing-ctxquery-value)).
-- **BREAKING — kernel** (PR pending) — After a start that fails or is cancelled, the `onStopping`
-  and `onShutdown` hooks registered so far run before the close hooks, so running work finishes
-  first ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
-- **BREAKING — kernel** (PR pending) — `onClose` hooks run newest first, like `onStopping` and
+- **BREAKING — kernel** (#674) — After a start that fails or is cancelled, the `onStopping` and
+  `onShutdown` hooks registered so far run before the close hooks, so running work finishes first
+  ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
+- **BREAKING — kernel** (#674) — `onClose` hooks run newest first, like `onStopping` and
   `onShutdown` ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
-- **BREAKING — kernel** (PR pending) — A request that no handler or middleware answers gets a logged
-  500 instead of an empty 200, so a middleware must await or return `next()`
+- **BREAKING — kernel** (#674) — A request that no handler or middleware answers gets a logged 500
+  instead of an empty 200, so a middleware must await or return `next()`
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
-- **BREAKING — kernel, testing** (PR pending) — `ctx.response.status()` and `redirect()` throw a
+- **BREAKING — kernel, testing** (#674) — `ctx.response.status()` and `redirect()` throw a
   `RangeError` at the call for a status that is not a whole number from 200 to 599
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
-- **BREAKING — common, kernel** (PR pending) — A route that declares a 2xx response and has an
-  enforced schema answers 500 when `json()` is sent at a 2xx status it does not declare
+- **BREAKING — common, kernel** (#674) — A route that declares a 2xx response and has an enforced
+  schema answers 500 when `json()` is sent at a 2xx status it does not declare
   ([upgrade step](docs/upgrading.md#declare-every-2xx-status-sent-with-json)).
-- **BREAKING — common, kernel** (PR pending) — Each stopping, shutdown and close hook may take up to
+- **BREAKING — common, kernel** (#674) — Each stopping, shutdown and close hook may take up to
   `hookTimeoutMs`, 30 seconds by default. After that, `stop()` goes on and rejects at the end
   ([upgrade step](docs/upgrading.md#raise-hooktimeoutms-for-slow-shutdown-hooks)).
-- **BREAKING — kernel, testing** (PR pending) — `json()`, `text()` and `html()` keep a
-  `content-type` that the application set before
+- **BREAKING — kernel, testing** (#674) — `json()`, `text()` and `html()` keep a `content-type` that
+  the application set before
   ([upgrade step](docs/upgrading.md#set-the-content-type-you-want-before-json)).
-- **BREAKING — kernel** (PR pending) — Route patterns with spaces or non-ASCII text match, so
-  `/café` and `/caf%C3%A9` are one route and `urlFor()` returns the encoded path
+- **BREAKING — kernel** (#674) — Route patterns with spaces or non-ASCII text match, so `/café` and
+  `/caf%C3%A9` are one route and `urlFor()` returns the encoded path
   ([upgrade step](docs/upgrading.md#expect-encoded-paths-from-urlfor)).
-- **BREAKING — kernel** (PR pending) — A path with a malformed percent-escape passes the request
-  hooks and global middleware before its 400, so CORS and security headers are on the answer
+- **BREAKING — kernel** (#674) — A path with a malformed percent-escape passes the request hooks and
+  global middleware before its 400, so CORS and security headers are on the answer
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
-- **BREAKING — common, exceptions, kernel, testing, validation-plugin** (PR pending) — Error answers
-  no longer carry headers set for another body, such as `content-encoding`, `etag` or a
-  `cache-control` without `no-store`; one with `private` is sent as plain `private`
+- **BREAKING — common, exceptions, kernel, testing, validation-plugin** (#674) — Error answers no
+  longer carry headers set for another body, such as `content-encoding`, `etag` or a `cache-control`
+  without `no-store`; one with `private` is sent as plain `private`
   ([upgrade step](docs/upgrading.md#set-caching-headers-for-errors-in-respond)).
-- **BREAKING — http-security-plugin** (PR pending) — Client address resolution (`ipSecurity`) runs
-  at priority 35 and `cors` at 38, before tenant (40) and locale (45) resolution and request logging
+- **BREAKING — http-security-plugin** (#674) — Client address resolution (`ipSecurity`) runs at
+  priority 35 and `cors` at 38, before tenant (40) and locale (45) resolution and request logging
   (100); they ran at 120 and 125
   ([upgrade step](docs/upgrading.md#check-middleware-that-runs-around-cors-and-ipsecurity)).
-- **BREAKING — http-security-plugin** (PR pending) — A `cors.origin` or `csrf.trustedOrigins` entry
-  that is not spelled as a browser sends it is refused at start
+- **BREAKING — http-security-plugin** (#674) — A `cors.origin` or `csrf.trustedOrigins` entry that
+  is not spelled as a browser sends it is refused at start
   ([upgrade step](docs/upgrading.md#write-corsorigin-and-csrftrustedorigins-as-a-browser-sends-them)).
-- **BREAKING — multi-tenancy-plugin** (PR pending) — A tenant resolver that throws answers `503` and
-  stops the chain, instead of counting as no tenant. Return `none()` for no tenant
+- **BREAKING — multi-tenancy-plugin** (#674) — A tenant resolver that throws answers `503` and stops
+  the chain, instead of counting as no tenant. Return `none()` for no tenant
   ([upgrade step](docs/upgrading.md#return-none-from-a-tenant-resolver-instead-of-throwing)).
-- **BREAKING — multi-tenancy-plugin** (PR pending) — The path resolver decodes its segment, so an id
-  with an encoded character changes
+- **BREAKING — multi-tenancy-plugin** (#674) — The path resolver decodes its segment, so an id with
+  an encoded character changes
   ([upgrade step](docs/upgrading.md#expect-decoded-ids-from-the-path-tenant-resolver)).
-- **BREAKING — multi-tenancy-plugin** (PR pending) — `header.name` and `jwt.headerName` must be HTTP
+- **BREAKING — multi-tenancy-plugin** (#674) — `header.name` and `jwt.headerName` must be HTTP
   header names, and a static `tenants` list whose ids cannot name schemas is refused at start
   ([upgrade step](docs/upgrading.md#correct-tenants-ids-and-header-names-that-cannot-work)).
-- **BREAKING — http-security-plugin** (PR pending) — `csrf` refuses an unsafe request with
+- **BREAKING — http-security-plugin** (#674) — `csrf` refuses an unsafe request with
   `Sec-Fetch-Site: cross-site` that has neither `Origin` nor `Referer`
   ([upgrade step](docs/upgrading.md#send-origin-with-cross-site-requests-that-csrf-checks)).
-- **BREAKING — idempotency-plugin** (PR pending) — A route behind `idempotent()` records the `504`
-  that answers a thrown error, and a repeat gets that `504` instead of running the handler.
+- **BREAKING — idempotency-plugin** (#674) — A route behind `idempotent()` records the `504` that
+  answers a thrown error, and a repeat gets that `504` instead of running the handler.
   `onUnknownOutcome: 'release'` frees the key
   ([upgrade step](docs/upgrading.md#choose-onunknownoutcome-for-idempotent-routes)).
-- **BREAKING — idempotency-plugin** (PR pending) — `idempotent()` throws at once for a `redaction`
-  it cannot use; requests failed before
+- **BREAKING — idempotency-plugin** (#674) — `idempotent()` throws at once for a `redaction` it
+  cannot use; requests failed before
   ([upgrade step](docs/upgrading.md#pass-idempotent-a-redaction-policy-with-fields)).
-- **BREAKING — session-plugin** (PR pending) — `SessionPlugin` refuses cookie names, domains, paths
-  and lifetimes and a `csrf.headerName` that cannot work
+- **BREAKING — session-plugin** (#674) — `SessionPlugin` refuses cookie names, domains, paths and
+  lifetimes and a `csrf.headerName` that cannot work
   ([upgrade step](docs/upgrading.md#correct-sessionplugin-cookie-settings-that-cannot-work)).
-- **BREAKING — auth-plugin** (PR pending) — A `keySet.minRefreshIntervalMs` above `maxStaleMs` is
-  refused at start
-  ([upgrade step](docs/upgrading.md#keep-keysetminrefreshintervalms-within-maxstalems)).
-- **BREAKING — sdk** (PR pending) — Each attempt of `createClient` may wait 30 seconds for the
-  answer to start; set `timeoutMs` for another limit. Reading a body has no limit
+- **BREAKING — auth-plugin** (#674) — A `keySet.minRefreshIntervalMs` above `maxStaleMs` is refused
+  at start ([upgrade step](docs/upgrading.md#keep-keysetminrefreshintervalms-within-maxstalems)).
+- **BREAKING — sdk** (#674) — Each attempt of `createClient` may wait 30 seconds for the answer to
+  start; set `timeoutMs` for another limit. Reading a body has no limit
   ([upgrade step](docs/upgrading.md#set-timeoutms-for-calls-that-take-longer-than-30-seconds)).
-- **BREAKING — sdk** (PR pending) — `createClient` keeps the path of `baseUrl` when it has no final
-  `/`, and sends a `Date` in `query` as ISO text
+- **BREAKING — sdk** (#674) — `createClient` keeps the path of `baseUrl` when it has no final `/`,
+  and sends a `Date` in `query` as ISO text
   ([upgrade step](docs/upgrading.md#keep-the-path-of-baseurl-out-of-request-paths)).
-- **BREAKING — sdk** (PR pending) — A request with a key from `createApiKeyAuthInterceptor` follows
+- **BREAKING — sdk** (#674) — A request with a key from `createApiKeyAuthInterceptor` follows
   redirects within one origin only, and none in a browser
   ([upgrade step](docs/upgrading.md#call-the-final-address-with-createapikeyauthinterceptor)).
-- **BREAKING — sdk** (PR pending) — An error thrown in `responseInterceptors` ends the call; `GET`
-  and other safe calls were retried
+- **BREAKING — sdk** (#674) — An error thrown in `responseInterceptors` ends the call; `GET` and
+  other safe calls were retried
   ([upgrade step](docs/upgrading.md#retry-without-an-error-from-responseinterceptors)).
-- **BREAKING — sdk** (PR pending) — `createSseClient` and `createRealtimeClient` stop when the
-  server refuses the connection, instead of connecting again
+- **BREAKING — sdk** (#674) — `createSseClient` and `createRealtimeClient` stop when the server
+  refuses the connection, instead of connecting again
   ([upgrade step](docs/upgrading.md#reopen-createsseclient-and-createrealtimeclient-after-a-refusal)).
-- **BREAKING — sdk, cli** (PR pending) — Clients from `setu client` type an answer without a
-  documented body as `unknown` and refuse empty and dot path arguments. The generator refuses
-  documents it cannot serve
-  ([upgrade step](docs/upgrading.md#regenerate-a-client-made-with-setu-client)).
-- **BREAKING — openapi-plugin** (PR pending) — `OpenApiPlugin` documents a `*` in a path as
-  `{wildcard}`, and paths that differ only in parameter names are one path. A declared error schema
-  is under two media types with `errorSchema`
+- **BREAKING — sdk, cli** (#674) — Clients from `setu client` type an answer without a documented
+  body as `unknown` and refuse empty and dot path arguments. The generator refuses documents it
+  cannot serve ([upgrade step](docs/upgrading.md#regenerate-a-client-made-with-setu-client)).
+- **BREAKING — openapi-plugin** (#674) — `OpenApiPlugin` documents a `*` in a path as `{wildcard}`,
+  and paths that differ only in parameter names are one path. A declared error schema is under two
+  media types with `errorSchema`
   ([upgrade step](docs/upgrading.md#compare-the-document-of-openapiplugin)).
-- **BREAKING — exceptions** (PR pending) — `validationError()` is a `400` titled "Validation Error";
-  it was a `422`. `HttpError` refuses a status outside 400 to 599
+- **BREAKING — exceptions** (#674) — `validationError()` is a `400` titled "Validation Error"; it
+  was a `422`. `HttpError` refuses a status outside 400 to 599
   ([upgrade step](docs/upgrading.md#expect-400-from-validationerror)).
-- **BREAKING — validation-plugin** (PR pending) — An answer lists the first 100 errors and counts
-  the rest in `omittedErrors`; `maxErrors` changes the limit. Each error names its `location`
+- **BREAKING — validation-plugin** (#674) — An answer lists the first 100 errors and counts the rest
+  in `omittedErrors`; `maxErrors` changes the limit. Each error names its `location`
   ([upgrade step](docs/upgrading.md#set-maxerrors-to-list-more-than-100-errors)).
-- **BREAKING — validation-plugin** (PR pending) — In `validateQuery`, a field declared as a union of
-  text and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
+- **BREAKING — validation-plugin** (#674) — In `validateQuery`, a field declared as a union of text
+  and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
   optional schema, or one with a default, accepts a request without a body
   ([upgrade step](docs/upgrading.md#handle-lists-and-empty-requests-in-validatequery-and-validatebody)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
@@ -575,21 +573,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **kernel** (PR pending) — One warning at start lists the routes whose pattern an earlier route
-  already has, such as `/users/:name` after `/users/:id`.
-- **decorator-plugin** (PR pending) — `@Inject` and `Optional` accept tokens from `createToken()`
-  when `DiPlugin` is registered.
-- **decorator-plugin** (PR pending) — A class listed in `services` or `policies` that also has
-  ingress decorators, such as `@Every` or `@OnEvent`, logs a warning when it is not in `ingress`.
-- **sdk** (PR pending) — `timeoutMs` on `createClient`, on a request and on generated methods.
-- **sdk** (PR pending) — `headers` of `createSseClient` and `url` of `createRealtimeClient` accept a
+- **kernel** (#674) — One warning at start lists the routes whose pattern an earlier route already
+  has, such as `/users/:name` after `/users/:id`.
+- **decorator-plugin** (#674) — `@Inject` and `Optional` accept tokens from `createToken()` when
+  `DiPlugin` is registered.
+- **decorator-plugin** (#674) — A class listed in `services` or `policies` that also has ingress
+  decorators, such as `@Every` or `@OnEvent`, logs a warning when it is not in `ingress`.
+- **sdk** (#674) — `timeoutMs` on `createClient`, on a request and on generated methods.
+- **sdk** (#674) — `headers` of `createSseClient` and `url` of `createRealtimeClient` accept a
   function that runs before every connection, for a fresh token.
-- **sdk** (PR pending) — `generateOpenApiClient` reads shared parameters, request bodies and
-  responses given by `$ref`, comma-joined query lists, and wildcard parameters whose slashes are
-  kept.
-- **common, kernel, testing** (PR pending) — `ctx.queries?.(name)` returns every value sent under
-  one query name; `ctx.query` still holds the last.
-- **validation-plugin** (PR pending) — `maxErrors`, and a third argument for a custom formatter,
+- **sdk** (#674) — `generateOpenApiClient` reads shared parameters, request bodies and responses
+  given by `$ref`, comma-joined query lists, and wildcard parameters whose slashes are kept.
+- **common, kernel, testing** (#674) — `ctx.queries?.(name)` returns every value sent under one
+  query name; `ctx.query` still holds the last.
+- **validation-plugin** (#674) — `maxErrors`, and a third argument for a custom formatter,
   `ValidationErrorInfo`, with the part of the request and the number of errors left out.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
@@ -788,13 +785,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **common** (PR pending) — Some large urlencoded form bodies are read faster on Node.
-- **sdk** (PR pending) — `backoff` in `retry` may be left out and is then `'fixed'`, and
-  `Retry-After` is read as an HTTP date as well as in seconds.
-- **sdk** (PR pending) — Reconnect waits of the realtime clients are shortened by a random part of
-  up to half, and a server's `retry:` below 100 ms counts as 100 ms.
-- **openapi-plugin** (PR pending) — `ProblemDetails` documents `errors` and `omittedErrors`, and a
-  schema from `z.email()` carries no `pattern` unless you give one.
+- **common** (#674) — Some large urlencoded form bodies are read faster on Node.
+- **sdk** (#674) — `backoff` in `retry` may be left out and is then `'fixed'`, and `Retry-After` is
+  read as an HTTP date as well as in seconds.
+- **sdk** (#674) — Reconnect waits of the realtime clients are shortened by a random part of up to
+  half, and a server's `retry:` below 100 ms counts as 100 ms.
+- **openapi-plugin** (#674) — `ProblemDetails` documents `errors` and `omittedErrors`, and a schema
+  from `z.email()` carries no `pattern` unless you give one.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -909,48 +906,46 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **runtime, websocket-plugin, cli** (PR pending) — The optional `ws` package starts at `^8.23.2`,
-  which fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr. Not breaking: 8.23 has the same API
+- **runtime, websocket-plugin, cli** (#674) — The optional `ws` package starts at `^8.23.2`, which
+  fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr. Not breaking: 8.23 has the same API
   ([upgrade step](docs/upgrading.md#upgrade-ws-to-8232-or-later)).
-- **common, kernel, runtime** (PR pending) — During `stop()`, an answer that is still being sent
-  gets what is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second.
-  On Deno no extra time is given while a stream is open.
-- **di-plugin** (PR pending) — The start check visits a dependency shared by many services once; its
-  time no longer doubles with every shared layer.
-- **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of
-  `createGuardedFetch` that answers something other than a list of addresses fails its own request
-  with a clear error, and the published types compile without `skipLibCheck`. The new type
-  `DenoFile` is what `DenoHost.open()` returns.
-- **decorator-plugin** (PR pending) — Without `DiPlugin`, a service listed before the one it needs
-  is refused with the order that works, and a circle of services is named.
-- **session-plugin** (PR pending) — A session is tied to its tenant only when it holds application
-  data, and `csrf.signInPage` also answers for a new anonymous session.
-- **idempotency-plugin** (PR pending) — A repeat whose body was not stored says so with
+- **common, kernel, runtime** (#674) — During `stop()`, an answer that is still being sent gets what
+  is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second. On Deno
+  no extra time is given while a stream is open.
+- **di-plugin** (#674) — The start check visits a dependency shared by many services once; its time
+  no longer doubles with every shared layer.
+- **runtime** (#674) — `randomBytes` accepts any length, a custom resolver of `createGuardedFetch`
+  that answers something other than a list of addresses fails its own request with a clear error,
+  and the published types compile without `skipLibCheck`. The new type `DenoFile` is what
+  `DenoHost.open()` returns.
+- **decorator-plugin** (#674) — Without `DiPlugin`, a service listed before the one it needs is
+  refused with the order that works, and a circle of services is named.
+- **session-plugin** (#674) — A session is tied to its tenant only when it holds application data,
+  and `csrf.signInPage` also answers for a new anonymous session.
+- **idempotency-plugin** (#674) — A repeat whose body was not stored says so with
   `Idempotent-Body-Omitted: true`. Multipart forms are compared by fields and files, form tokens are
   left out, and `key: { bodyField }` reads forms.
-- **idempotency-plugin** (PR pending) — The in-progress `409` and the reused-key `422` have problem
-  types of their own, `idempotency-key-in-use` and `idempotency-key-reused`, and the `409` carries
+- **idempotency-plugin** (#674) — The in-progress `409` and the reused-key `422` have problem types
+  of their own, `idempotency-key-in-use` and `idempotency-key-reused`, and the `409` carries
   `Retry-After`.
-- **multi-tenancy-plugin, http-security-plugin** (PR pending) — The subdomain resolver reads the
-  public host when `trustForwardedHost` is on.
-- **database-plugin** (PR pending) — A tenant repository's `find` answers a filter that is not a
-  plain equality map with `400`.
-- **cli** (PR pending) — `setu add idempotency --store redis` takes the namespace from the project
-  name.
-- **cli** (PR pending) — `setu add session` and `setu add multi-tenancy` print the first options to
+- **multi-tenancy-plugin, http-security-plugin** (#674) — The subdomain resolver reads the public
+  host when `trustForwardedHost` is on.
+- **database-plugin** (#674) — A tenant repository's `find` answers a filter that is not a plain
+  equality map with `400`.
+- **cli** (#674) — `setu add idempotency --store redis` takes the namespace from the project name.
+- **cli** (#674) — `setu add session` and `setu add multi-tenancy` print the first options to
   consider.
-- **validation-plugin** (PR pending) — A query or form field declared as a list accepts one value,
+- **validation-plugin** (#674) — A query or form field declared as a list accepts one value,
   `validateHeaders` finds a header in any case, and a body nested too deeply answers `400`.
-- **openapi-plugin** (PR pending) — A body schema that is optional or has a default is documented as
-  an optional request body.
-- **sdk** (PR pending) — An event that `createSseClient` cannot read, or one over 10,485,760
-  characters, is reported through `onError` and skipped; the next events arrive.
-- **decorator-plugin** (PR pending) — A controller method that returns nothing answers an empty body
+- **openapi-plugin** (#674) — A body schema that is optional or has a default is documented as an
+  optional request body.
+- **sdk** (#674) — An event that `createSseClient` cannot read, or one over 10,485,760 characters,
+  is reported through `onError` and skipped; the next events arrive.
+- **decorator-plugin** (#674) — A controller method that returns nothing answers an empty body
   without a JSON media type.
-- **cli** (PR pending) — A generated module documents its `404`, and the form of a generated page
-  cannot be edited while it is being sent.
-- **validation-plugin, exceptions, openapi-plugin** (PR pending) — The READMEs name the install
-  command.
+- **cli** (#674) — A generated module documents its `404`, and the form of a generated page cannot
+  be edited while it is being sent.
+- **validation-plugin, exceptions, openapi-plugin** (#674) — The READMEs name the install command.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
@@ -1128,7 +1123,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
-- **session-plugin** (PR pending) — A stored session keeps its tenant when overlapping requests for
+- **session-plugin** (#674) — A stored session keeps its tenant when overlapping requests for
   different tenants save it; the later request's changes are not saved. A request without a tenant
   saves its changes and keeps the stored tenant.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
