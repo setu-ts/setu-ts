@@ -94,9 +94,9 @@ export type ServiceOutcome = 'success' | 'failure';
  * if (instance === null) throw new Error('no billing instance');
  *
  * try {
- *   const url = await discovery.resolveUrl('billing', '/invoices');
- *   const response = await fetch(url!);
- *   discovery.report(instance, response.ok ? 'success' : 'failure');
+ *   const scheme = instance.secure === true ? 'https' : 'http';
+ *   const response = await fetch(`${scheme}://${instance.host}:${instance.port}/invoices`);
+ *   discovery.report(instance, response.status < 500 ? 'success' : 'failure');
  * } catch (error) {
  *   discovery.report(instance, 'failure');
  *   throw error;

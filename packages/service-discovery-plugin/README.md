@@ -19,7 +19,7 @@ npm install @setu-ts/service-discovery-plugin
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
+import { discoveryFetch, ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 import { CAPABILITIES, type IServiceDiscovery } from '@setu-ts/common';
 
 const app = createApplication({
@@ -40,8 +40,15 @@ const app = createApplication({
 await app.start({ port: 3000 });
 
 const discovery = app.services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCOVERY);
-const url = await discovery.resolveUrl('billing', '/invoices'); // http://10.0.0.1:8080/invoices
+const response = await discoveryFetch(discovery, 'billing', '/invoices', {
+  signal: AbortSignal.timeout(2000),
+});
 ```
+
+`discoveryFetch` picks an instance, sends the request once and reports the result, so an instance
+that keeps failing is taken out of use. Without an instance it throws `DiscoveryUnavailableError`,
+which a route answers as 503. For the address alone use `discovery.resolveUrl()`; nothing is
+reported then.
 
 ## Providers
 
@@ -84,7 +91,9 @@ a primary tier and its designated fallback are not mixed into one pool.
 
 ## Outlier ejection
 
-Report how each call went and discovery stops picking instances that keep failing:
+Discovery stops picking instances that keep failing. `discoveryFetch` reports every call: an answer
+from 500 on or a failed connection is a failure, any other answer a success, and a call its caller
+cancelled is not reported. With another client, report by hand:
 
 ```typescript
 const instance = await discovery.pick('billing');
@@ -92,7 +101,7 @@ if (instance === null) throw new Error('no billing instance');
 
 try {
   const response = await fetch(`http://${instance.host}:${instance.port}/invoices`);
-  discovery.report(instance, response.ok ? 'success' : 'failure');
+  discovery.report(instance, response.status < 500 ? 'success' : 'failure');
 } catch (error) {
   discovery.report(instance, 'failure');
   throw error;
@@ -120,30 +129,30 @@ while the call site stays open. They compose by re-picking inside the wrapped ca
 
 ```typescript
 const call = resilience.wrap(
-  async () => {
-    const instance = await discovery.pick('billing');
-    if (instance === null) throw new Error('no billing instance');
-    try {
-      const response = await fetch(`http://${instance.host}:${instance.port}/invoices`);
-      discovery.report(instance, response.ok ? 'success' : 'failure');
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.json();
-    } catch (error) {
-      discovery.report(instance, 'failure');
-      throw error;
+  async (signal) => {
+    const response = await discoveryFetch(discovery, 'billing', '/invoices/42', { signal });
+    if (response.status === 404) return null; // an answer, not a failure
+    if (!response.ok) {
+      throw Object.assign(new Error('Billing refused'), { status: response.status });
     }
+    return await response.json();
   },
-  { retry: { limit: 3, delay: 100, backoff: 'exponential' } },
+  { timeout: 2000, retry: { limit: 3, delay: 100, backoff: 'exponential' } },
 );
 ```
 
 `wrap` re-enters the function on every attempt, so each retry picks again and lands on a different
-instance once the failing one is ejected. Subscribe with `discovery.watch('billing', …)` when a
-caller must learn of membership changes promptly: without a watch, a change reaches `pick()` and
-`resolve()` no sooner than the first call after the cached list is `cacheTtlMs` old, because the
-refresh is the background read a warm call starts.
+instance once the failing one is ejected. The `status` on the error keeps a 4xx from being repeated.
+Subscribe with `discovery.watch('billing', …)` when a caller must learn of membership changes
+promptly: without a watch, a change reaches `pick()` and `resolve()` no sooner than the first call
+after the cached list is `cacheTtlMs` old, because the refresh is the background read a warm call
+starts.
 
 ## Watching for changes
+
+A refused watch, such as a Kubernetes role without the `watch` right, lists again after 250 ms,
+doubling to 5 s, or as long as `Retry-After` says (at most a minute). The Consul watch pauses the
+same way when an answer comes at once without a new index.
 
 ```typescript
 const unsubscribe = await discovery.watch('billing', (instances) => {
@@ -342,13 +351,15 @@ list, host names, empty strings, whitespace, malformed IPs and IPv6 zones are re
 `ServiceDiscoveryPlugin()` construction. A valid bare IPv6 literal such as `::1:5353` is an address
 on port 53; to specify a port use brackets. `servers` requires `runtime.createDnsResolver` (Node,
 Bun, Deno; not Workers); without it startup throws `DiscoveryUnavailableError` naming `servers`.
-Omitting `servers` uses `runtime.dns`. `resolveTimeoutMs` bounds the whole lookup across all
-servers, one attempt each; fractions are rounded up with `Math.ceil` for the runtime's integer
-bound. `0` adds no lookup timer. On Deno a lookup may run about 2 s past the bound before its
-underlying operation ends. Reads and watches share one pending raw lookup per name, even across
-aborted or timed-out cold reads; a caller stopping its wait does not cancel the shared query. DNS
-record TTLs are not read: `cacheTtlMs` is the age threshold for starting a background refresh, not a
-bound on returned data.
+Omitting `servers` uses `runtime.dns`. With `servers`, the `srv` mode also looks up the names inside
+the records with those servers, so instances carry addresses. With `secure: true` they keep the
+name, because the certificate is checked against it: the host must be able to resolve it.
+`resolveTimeoutMs` bounds the whole lookup across all servers, one attempt each; fractions are
+rounded up with `Math.ceil` for the runtime's integer bound. `0` adds no lookup timer. On Deno a
+lookup may run about 2 s past the bound before its underlying operation ends. Reads and watches
+share one pending raw lookup per name, even across aborted or timed-out cold reads; a caller
+stopping its wait does not cancel the shared query. DNS record TTLs are not read: `cacheTtlMs` is
+the age threshold for starting a background refresh, not a bound on returned data.
 
 Read failures log under `service-discovery-plugin: <kind> resolve '<serviceName>'`: first or changed
 error at `warn`, identical repeats at `debug`, recovery at `info`, with URL userinfo masked. A name
@@ -411,6 +422,7 @@ MIT
 | Export                              | Kind      |
 | ----------------------------------- | --------- |
 | `createDefaultDiscoveryHttp`        | function  |
+| `discoveryFetch`                    | function  |
 | `ServiceDiscoveryPlugin`            | function  |
 | `ConsulProvider`                    | class     |
 | `DiscoveryUnavailableError`         | class     |

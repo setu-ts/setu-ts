@@ -180,7 +180,9 @@ export class KubernetesProvider implements DiscoveryProvider {
   mapSlices(body: unknown, serviceName: string): readonly ServiceInstance[] {
     const list = body as SliceList;
     const items = list.items ?? [];
-    const instances: ServiceInstance[] = [];
+    // Keyed by address and port: while slices are rebalanced, Kubernetes may list
+    // one endpoint in two of them, and clients must count it once.
+    const instances = new Map<string, ServiceInstance>();
     const declaredNames: string[] = [];
     let foundNamedPort = false;
 
@@ -203,8 +205,9 @@ export class KubernetesProvider implements DiscoveryProvider {
           continue;
         }
         for (const address of endpoint.addresses ?? []) {
-          instances.push({
-            id: `${address}:${port}`,
+          const id = `${address}:${port}`;
+          instances.set(id, {
+            id,
             serviceName,
             host: address,
             port,
@@ -219,7 +222,7 @@ export class KubernetesProvider implements DiscoveryProvider {
           `its ports are: ${declaredNames.join(', ')}.`,
       );
     }
-    return instances;
+    return [...instances.values()];
   }
 
   async resolve(serviceName: string, signal?: AbortSignal): Promise<readonly ServiceInstance[]> {

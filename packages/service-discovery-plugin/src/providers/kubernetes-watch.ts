@@ -17,6 +17,8 @@ import { readJsonLines } from '../http/ndjson.ts';
 const INITIAL_BACKOFF_MS = 250;
 /** Ceiling the reconnect delay doubles up to. */
 const MAX_BACKOFF_MS = 5_000;
+/** Longest wait a `Retry-After` header of the API server can ask for. */
+const MAX_RETRY_AFTER_MS = 60_000;
 
 /** One line of a watch stream. */
 interface WatchEvent {
@@ -45,7 +47,25 @@ export interface KubernetesWatchDeps {
 }
 
 /**
+ * Reads the seconds form of `Retry-After`, the only one the API server sends.
+ *
+ * @param headers - The refusal's headers
+ * @returns The wait in milliseconds, at most a minute; 0 without a usable value
+ * @internal
+ */
+export function retryAfterMs(headers: Headers): number {
+  const value = headers.get('Retry-After')?.trim() ?? '';
+  if (!/^\d+$/.test(value)) return 0;
+  return Math.min(Number(value) * 1000, MAX_RETRY_AFTER_MS);
+}
+
+/**
  * Starts a watch loop and returns its unsubscribe.
+ *
+ * A refused watch (a role without the `watch` right, a rate limit) waits before
+ * it lists and asks again: from 250 ms, doubling to 5 s, or as long as
+ * `Retry-After` says when that is longer. An expired version is read again at
+ * once, but only once in a row.
  *
  * @param deps - Injected collaborators
  * @returns Unsubscribe, which aborts the stream and stops the restart loop
@@ -55,6 +75,10 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
   const controller = new AbortController();
   let stopped = false;
   let backoffMs = INITIAL_BACKOFF_MS;
+  /** What the last refusal asked for through `Retry-After`. */
+  let askedWaitMs = 0;
+  /** Whether the version expired and no watch has worked since. */
+  let expired = false;
 
   // The listener is removed when the timer wins, not just when abort fires.
   // Without that, a watch retrying against a failing API server adds one
@@ -72,6 +96,20 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
       controller.signal.addEventListener('abort', onAbort, { once: true });
     });
 
+  /** Waits the current backoff, or longer when the server asked for it. */
+  const backOff = async (): Promise<void> => {
+    const ms = Math.max(backoffMs, askedWaitMs);
+    askedWaitMs = 0;
+    backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
+    await sleep(ms);
+  };
+
+  /** Before a fresh LIST for an expired version: at once the first time, then with a wait. */
+  const resyncWait = async (): Promise<void> => {
+    if (expired) await backOff();
+    expired = true;
+  };
+
   /** LISTs, fires the listener, and returns the version to watch from. */
   const listAndFire = async (): Promise<string | null> => {
     const authorization = await deps.authHeader(controller.signal);
@@ -81,6 +119,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
       signal: controller.signal,
     });
     if (!response.ok) {
+      askedWaitMs = retryAfterMs(response.headers);
       throw new Error(`Kubernetes list for '${deps.serviceName}' returned HTTP ${response.status}`);
     }
     const body: unknown = JSON.parse(response.text);
@@ -92,7 +131,6 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
     while (!stopped) {
       try {
         let version = await listAndFire();
-        backoffMs = INITIAL_BACKOFF_MS;
 
         while (!stopped) {
           const authorization = await deps.authHeader(controller.signal);
@@ -110,7 +148,13 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
           );
           // 410 Gone means the version expired: the client must discard the
           // watch, re-LIST, and restart from the new version.
+          if (stream.status === 410) {
+            await resyncWait();
+            break;
+          }
           if (!stream.ok || stream.body === null) {
+            askedWaitMs = retryAfterMs(stream.headers);
+            await backOff();
             break;
           }
 
@@ -135,6 +179,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
             version = await listAndFire();
           }
           if (resync) {
+            await resyncWait();
             break;
           }
           if (!sawEvent) {
@@ -142,10 +187,10 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
             // or a server refusing the watch with a 200. Reconnecting straight
             // away turns that into a request flood, so the same backoff the
             // error path uses applies here too.
-            await sleep(backoffMs);
-            backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
+            await backOff();
           } else {
             backoffMs = INITIAL_BACKOFF_MS;
+            expired = false;
           }
           // Otherwise the stream ended after real events — reconnect from the
           // version we last saw rather than tearing down to a fresh LIST.
@@ -154,8 +199,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
         if (stopped) {
           return;
         }
-        await sleep(backoffMs);
-        backoffMs = Math.min(backoffMs * 2, MAX_BACKOFF_MS);
+        await backOff();
       }
     }
   };

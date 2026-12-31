@@ -158,7 +158,7 @@ export function createProvider(
         runtime,
         options.mode === 'a'
           ? { ...common, mode: 'a', port: options.port }
-          : { ...common, mode: 'srv' },
+          : { ...common, mode: 'srv', resolveTargets: options.servers !== undefined },
       );
     }
 

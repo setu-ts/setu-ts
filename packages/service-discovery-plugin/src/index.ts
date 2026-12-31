@@ -62,6 +62,7 @@ export type {
   StaticServiceDefinition,
 } from './interfaces/index.ts';
 
+export { discoveryFetch } from './url/discovery-fetch.ts';
 export { createDefaultDiscoveryHttp } from './http/default-http.ts';
 
 export { StaticProvider } from './providers/static-provider.ts';

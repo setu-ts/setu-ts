@@ -11,6 +11,7 @@ import { isNameAbsent } from '../../src/providers/dns-provider.ts';
 import { describe, expect, it } from 'vitest';
 
 import { DnsProvider, lowestPriorityTier } from '../../src/providers/dns-provider.ts';
+import type { DnsProviderOptions } from '../../src/providers/dns-provider.ts';
 import type { IDnsResolver, SrvRecord } from '@setu-ts/common';
 import { createFakeDns, createFakeRuntime, type FakeRuntime } from '../fixtures/fakes.ts';
 
@@ -608,3 +609,46 @@ for (const mode of ['a', 'srv'] as const) {
     stop();
   });
 }
+
+describe('DnsProvider — SRV targets looked up with the same resolver', () => {
+  const records = [srv('a.internal', 1, 10, 5), srv('b.internal', 2, 10, 5)];
+  const provider = (resolveHost: (name: string) => Promise<readonly string[]>): DnsProvider =>
+    new DnsProvider(
+      { resolveSrv: () => Promise.resolve(records), resolveHost },
+      createFakeRuntime(),
+      {
+        mode: 'srv',
+        domainTemplate: '{service}',
+        watchIntervalMs: 1000,
+        resolveTargets: true,
+      },
+    );
+  const failing = (code: string): Promise<never> =>
+    Promise.reject(Object.assign(new Error(code), { code }));
+
+  it('leaves out a target that cannot be looked up', async () => {
+    const found = await provider((name) =>
+      name === 'a.internal' ? failing('ETIMEOUT') : Promise.resolve(['10.0.0.2']),
+    ).resolve('billing');
+    expect(found.map((i) => i.id)).toEqual(['10.0.0.2:2']);
+  });
+
+  it('fails when no target can be looked up', async () => {
+    await expect(
+      provider((name) => failing(name === 'a.internal' ? 'ENOTFOUND' : 'ETIMEOUT')).resolve('b'),
+    ).rejects.toThrow('ETIMEOUT');
+  });
+
+  it('answers with no instances when every target is absent', async () => {
+    expect(await provider(() => failing('ENOTFOUND')).resolve('billing')).toEqual([]);
+  });
+
+  it('refuses a resolveTargets that is no boolean', () => {
+    const options = { mode: 'srv', domainTemplate: '{service}', watchIntervalMs: 1, resolveTargets: 1 };
+    const resolver = createFakeDns({});
+    expect(
+      () =>
+        new DnsProvider(resolver, createFakeRuntime(), options as unknown as DnsProviderOptions),
+    ).toThrow('resolveTargets');
+  });
+});

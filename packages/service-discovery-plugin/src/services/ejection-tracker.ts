@@ -72,7 +72,7 @@ export class EjectionTracker {
     outcome: ServiceOutcome,
     knownCount: number,
   ): void {
-    const key = this.#key(serviceName, instance.id);
+    const key = this.#key(serviceName, instance);
     const now = this.#runtime.hrtime();
 
     this.#sweepExpired(now);
@@ -113,7 +113,7 @@ export class EjectionTracker {
    */
   filter(serviceName: string, instances: readonly ServiceInstance[]): readonly ServiceInstance[] {
     const now = this.#runtime.hrtime();
-    const usable = instances.filter((instance) => !this.#isEjected(serviceName, instance.id, now));
+    const usable = instances.filter((instance) => !this.#isEjected(serviceName, instance, now));
     return usable.length === 0 ? instances : usable;
   }
 
@@ -138,12 +138,16 @@ export class EjectionTracker {
     this.#sweepAt = Math.max(64, this.#states.size * 2);
   }
 
-  #key(serviceName: string, id: string): string {
-    return `${serviceName}\u0000${id}`;
+  /**
+   * An id is unique for one Consul agent, not for the cluster, so the address
+   * belongs to an instance's identity too.
+   */
+  #key(serviceName: string, { id, host, port }: ServiceInstance): string {
+    return `${serviceName}\u0000${id}\u0000${host}\u0000${port}`;
   }
 
-  #isEjected(serviceName: string, id: string, now: number): boolean {
-    const state = this.#states.get(this.#key(serviceName, id));
+  #isEjected(serviceName: string, instance: ServiceInstance, now: number): boolean {
+    const state = this.#states.get(this.#key(serviceName, instance));
     return state !== undefined && state.ejectedUntilMs !== null && state.ejectedUntilMs > now;
   }
 

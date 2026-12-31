@@ -168,6 +168,16 @@ describe('KubernetesProvider — EndpointSlice mapping', () => {
     ]);
   });
 
+  it('counts an endpoint listed in two slices once', () => {
+    const item = {
+      ports: [{ port: 8080 }],
+      endpoints: [{ addresses: ['10.1.0.1'] }, { addresses: ['10.1.0.2'] }],
+    };
+    const again = { ports: [{ port: 8080 }], endpoints: [{ addresses: ['10.1.0.1'] }] };
+    const instances = setup().provider.mapSlices({ items: [item, again] }, 'billing');
+    expect(instances.map((i) => i.id)).toEqual(['10.1.0.1:8080', '10.1.0.2:8080']);
+  });
+
   it('treats a missing conditions.ready as READY, per the API reference', () => {
     const { provider } = setup();
     const body = {
