@@ -153,7 +153,11 @@ export class TemplateEngine {
   }
 
   static {
-    renderBodies = (engine, name, data) => engine.#render(name, data, false);
+    // A subclass with a `render` of its own keeps rendering through it.
+    renderBodies = (engine, name, data) =>
+      engine.render === TemplateEngine.prototype.render
+        ? engine.#render(name, data, false)
+        : engine.render(name, data);
   }
 
   async #render(

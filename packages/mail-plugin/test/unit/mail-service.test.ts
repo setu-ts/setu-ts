@@ -4,7 +4,7 @@ import type { Component, IViewEngine, MailSendResult } from '@setu-ts/common';
 
 import { MailService } from '../../src/services/mail-service.ts';
 import type { MailServiceOptions } from '../../src/services/mail-service.ts';
-import { TemplateEngine } from '../../src/templates/template-engine.ts';
+import { type RenderedTemplate, TemplateEngine } from '../../src/templates/template-engine.ts';
 import type { MailProvider, OutgoingMail } from '../../src/interfaces/index.ts';
 
 /** Records every message handed to the provider, in order. */
@@ -281,6 +281,22 @@ describe('MailService.sendTemplate', () => {
       await expect(engine.render(template, {})).rejects.toThrow('Unknown template variable');
     }
     expect(provider.sent.map((mail) => mail.subject)).toEqual(['Own', 'Own']);
+  });
+
+  it('renders through a render of the engine’s own, whatever subject the message has', async () => {
+    class OwnEngine extends TemplateEngine {
+      override render(name: string): Promise<RenderedTemplate> {
+        return Promise.resolve({ text: `own ${name}`, subject: 'Template' });
+      }
+    }
+    const provider = new RecordingProvider();
+    const svc = new MailService(provider, new OwnEngine(), { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate('a', { to: 'u@x.com', subject: 'Own' }, {});
+    await svc.sendTemplate('b', { to: 'u@x.com' }, {});
+    expect(provider.sent.map((mail) => [mail.text, mail.subject])).toEqual([
+      ['own a', 'Own'],
+      ['own b', 'Template'],
+    ]);
   });
 
   it('uses the template subject, filled in, when the message gives none', async () => {
