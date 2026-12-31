@@ -77,7 +77,7 @@ export function parseAcceptEncoding(
       const encoding = parts[0].trim().toLowerCase();
       let quality = 1.0;
       for (const part of parts.slice(1)) {
-        const qMatch = /^q\s*=\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.exec(part.trim());
+        const qMatch = /^q\s*=\s*([0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/i.exec(part.trim());
         if (qMatch) {
           quality = parseFloat(qMatch[1]);
         }

@@ -55,6 +55,10 @@ describe('parseAcceptEncoding', () => {
     expect(result).toEqual([{ encoding: 'gzip', quality: 1.0 }]);
   });
 
+  it('reads the weight whatever the case of its name', () => {
+    expect(parseAcceptEncoding('gzip;Q=0')).toEqual([{ encoding: 'gzip', quality: 0 }]);
+  });
+
   it('should parse multiple encodings', () => {
     const result = parseAcceptEncoding('gzip, br');
     expect(result).toHaveLength(2);
