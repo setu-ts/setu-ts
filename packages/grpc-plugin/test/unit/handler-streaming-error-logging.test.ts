@@ -680,7 +680,7 @@ describe('gRPC handler wrapper — what it wraps', () => {
     expect(errors[0].metadata?.procedure).toBe('example.Plain/Echo');
   });
 
-  it('hands over the same implementation object when there is nothing to wrap', () => {
+  it('hands over an equal implementation when there is nothing to wrap', () => {
     const { logger } = makeCapturingLogger();
     const file = fakeFile('example/empty.proto');
     const noMethods = { kind: 'service', typeName: 'example.NoMethods', file } as const;
@@ -702,7 +702,7 @@ describe('gRPC handler wrapper — what it wraps', () => {
       healthService: undefined,
       resolveLogger: () => logger,
     });
-    expect(runtime.registered[0].implementation).toBe(first);
-    expect(runtime.registered[1].implementation).toBe(second);
+    expect(runtime.registered[0].implementation).toEqual(first);
+    expect(runtime.registered[1].implementation).toEqual(second);
   });
 });

@@ -104,7 +104,8 @@ describe('buildConnectRouter — service registration', () => {
     const runtime = runtimeWith([echo]);
     build(runtime, { services: [{ definition: echo, implementation }] });
 
-    expect(runtime.registered[0].implementation).toBe(implementation);
+    const { echo: served } = runtime.registered[0].implementation as typeof implementation;
+    expect(served()).toEqual({ response: 'hi' });
   });
 
   it('substitutes an empty implementation when none is supplied', () => {
@@ -140,7 +141,11 @@ describe('buildConnectRouter — dispatch map', () => {
     });
     const { dispatchMap } = build(runtime);
 
-    expect([...dispatchMap.keys()]).toEqual(['/grpc/grpc.health.v1.Health/Check']);
+    // Health answers at the root too, where gRPC probes ask for it.
+    expect([...dispatchMap.keys()]).toEqual([
+      '/grpc/grpc.health.v1.Health/Check',
+      '/grpc.health.v1.Health/Check',
+    ]);
   });
 
   it('normalizes a trailing-slash basePath to the same keys', () => {
@@ -197,7 +202,7 @@ describe('buildConnectRouter — M139b entries and read bound', () => {
   it('forwards readMaxBytes to the router beside the interceptors', () => {
     const runtime = createFakeConnectRuntime({ requestPaths: [] });
     build(runtime, { readMaxBytes: 1024, interceptors: ['i'], health: false, reflection: false });
-    expect(runtime.routerOptions).toEqual([{ interceptors: ['i'], readMaxBytes: 1024 }]);
+    expect(runtime.routerOptions).toMatchObject([{ interceptors: ['i'], readMaxBytes: 1024 }]);
   });
 
   it('records which sides of each procedure stream', () => {

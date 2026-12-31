@@ -1522,9 +1522,9 @@ describe('review fixes (M139b)', () => {
     results.push(() => Promise.reject(nodeRefusal()));
     const { clients: e } = clients({ clock: () => now }, unbounded);
     expect(await call(e.client(BILLING, 'http://h:1'))).toBe('ok');
-    // No per-call deadline: the configured one the transport applied, less what was used.
+    // No per-call deadline: the default of a call with one answer, less what was used.
     expect(unbounded.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([
-      undefined,
+      DEFAULT_CALL_TIMEOUT_MS,
       DEFAULT_CALL_TIMEOUT_MS,
     ]);
 
@@ -1739,7 +1739,7 @@ describe('retry-hint marking on the delegate transport', () => {
         (e: unknown) => e,
       );
       expect(rejection).toBe(refusal);
-      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
     } finally {
       c.close();
     }
@@ -1760,11 +1760,10 @@ describe('retry-hint marking on the delegate transport', () => {
     }
   });
 
-  it('leaves a non-wire Aborted (a transport reset) unmarked', async () => {
+  it('marks a non-wire Aborted (a transport reset) false', async () => {
     // connect-node reports a connection the server dropped mid-call as a
-    // Connect `Aborted` — a CODE, but not a server answer. The code table is
-    // about answers, so a transport fault keeps the answer an unmarked error
-    // always got: the retry may repeat it.
+    // Connect `Aborted` — a code, but not a server answer. The server
+    // may have done the work, so the default retry must not repeat it.
     const reset = new FakeAbortedError('[aborted] read ECONNRESET');
     const { clients: c } = clients(
       {},
@@ -1773,7 +1772,7 @@ describe('retry-hint marking on the delegate transport', () => {
     try {
       const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
       expect(rejection).toBe(reset);
-      expect(retryHintOf(rejection)).toBeUndefined();
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
     } finally {
       c.close();
     }

@@ -278,9 +278,11 @@ describe('the level of a handler failure', () => {
         },
       });
       expect((await driveEcho(app)).status).not.toBe(200);
-      expect([warnings.length, errors.length]).toEqual(level === 'warn' ? [1, 0] : [0, 1]);
+      // Another line names the methods this service leaves out.
+      const failed = warnings.filter(({ message }) => message === 'gRPC handler failed');
+      expect([failed.length, errors.length]).toEqual(level === 'warn' ? [1, 0] : [0, 1]);
       if (level === 'warn') {
-        expect(warnings[0]).toEqual({
+        expect(failed[0]).toEqual({
           message: 'gRPC handler failed',
           metadata: {
             procedure: 'example.EchoService/echo',

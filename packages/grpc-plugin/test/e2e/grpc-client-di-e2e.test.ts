@@ -137,9 +137,9 @@ describeNode('grpcClientProvider — the client by injection', () => {
 
   it('refuses a bad option where the module is declared, not on first injection', async () => {
     const echo = await echoService();
-    expect(() => grpcClientProvider(ECHO_CLIENT, echo, 'echo', { timeoutMs: 0 })).toThrow(
+    expect(() => grpcClientProvider(ECHO_CLIENT, echo, 'echo', { timeoutMs: -1 })).toThrow(
       new TypeError(
-        'grpcClientProvider: timeoutMs must be an integer from 1 to 2147483647, received 0',
+        'grpcClientProvider: timeoutMs must be an integer from 0 (no limit) to 2147483647, received -1',
       ),
     );
     expect(() => grpcClientProvider(ECHO_CLIENT, echo, 'ftp://echo')).toThrow(

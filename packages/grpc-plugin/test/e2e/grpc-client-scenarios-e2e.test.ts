@@ -364,14 +364,13 @@ describeNode('the default retry policy and gRPC application codes', () => {
  * the dead session's stream as `CANCEL`, so connect-node raises
  * `Canceled "[canceled] http/2 stream closed with error code CANCEL (0x8)"`
  * (on HTTP/1.1 the same destruction arrives as `Aborted`, per the probe in
- * the review). Both stand at `retryable: false` in the code table, so the
- * client marks only WIRE errors from the code: this fault stays unmarked and
- * the default retry repeats it, and a replica that crashed mid-call is
- * reached again. Counted at the transport, so the assertion is on the wire,
+ * the review). The server may have done the work before it crashed, so the
+ * client marks the fault `retryable: false` and the default retry does not
+ * repeat it. Counted at the transport, so the assertion is on the wire,
  * not on the predicate in isolation.
  */
-describeNode('a connection the server destroys mid-call stays retried', () => {
-  it('makes the default retry reach the crashed server again', async () => {
+describeNode('a connection the server destroys mid-call', () => {
+  it('is not called again by the default retry, since the server may have done the work', async () => {
     // `resetAndDestroy` after the request arrives is the wire shape of a
     // replica killed mid-call. On HTTP/2 Node reports the dead session's
     // stream as CANCEL, so connect-node raises `Canceled "[canceled] http/2
@@ -418,12 +417,12 @@ describeNode('a connection the server destroys mid-call stays retried', () => {
     } catch (error) {
       caught = error;
     }
-    // The fault is the transport one the probe measured, and the retry made
-    // all three attempts against it.
+    // The fault is the transport one the probe measured, and the call was sent
+    // once.
     expect(caught).toBeInstanceOf(ConnectError);
     expect((caught as ConnectError).code).toBe(Code.Canceled);
     expect((caught as ConnectError).message).toContain('CANCEL (0x8)');
-    expect(counted).toBe(3);
+    expect(counted).toBe(1);
   });
 });
 
