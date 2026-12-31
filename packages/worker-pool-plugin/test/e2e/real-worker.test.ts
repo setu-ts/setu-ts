@@ -27,6 +27,7 @@ const errorTaskUrl = new URL('../fixtures/error-task.ts', import.meta.url).href;
 const noHandlerTaskUrl = new URL('../fixtures/no-handler-task.ts', import.meta.url).href;
 const importThrowsTaskUrl = new URL('../fixtures/import-throws-task.ts', import.meta.url).href;
 const lateThrowTaskUrl = new URL('../fixtures/late-throw-task.ts', import.meta.url).href;
+const failureTaskUrl = new URL('../fixtures/failure-task.ts', import.meta.url).href;
 const transferTaskUrl = new URL('../fixtures/transfer-task.ts', import.meta.url).href;
 const uncloneableTaskUrl = new URL('../fixtures/uncloneable-task.ts', import.meta.url).href;
 
@@ -216,6 +217,35 @@ describe('WorkerPoolPlugin — e2e on real worker threads', () => {
       });
     } finally {
       await app.stop();
+    }
+  });
+
+  it('keeps the code and the cause of a task error', async () => {
+    const service = new WorkerPoolService({ maxWorkers: 1 }, createRuntimeServices());
+    try {
+      const error = await service.run(failureTaskUrl, 'code').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(WorkerTaskError);
+      expect(error).toMatchObject({
+        remoteCode: 'E_REPORT',
+        cause: { name: 'TypeError', message: 'no template', code: 'ENOENT' },
+      });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it('ends only the worker that needs more than maxMemoryMb', async () => {
+    const service = new WorkerPoolService(
+      { maxWorkers: 1, maxMemoryMb: 32 },
+      createRuntimeServices(),
+    );
+    try {
+      const error = await service.run(failureTaskUrl, 'memory').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(WorkerTaskError);
+      expect(error).toMatchObject({ remoteCode: 'ERR_WORKER_OUT_OF_MEMORY' });
+      await expect(service.run(echoTaskUrl, { n: 1 })).resolves.toBeDefined();
+    } finally {
+      await service.shutdown();
     }
   });
 

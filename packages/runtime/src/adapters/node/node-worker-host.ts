@@ -9,7 +9,7 @@
  * @module
  */
 
-import type { IWorkerHandle, IWorkerHost } from '@setu-ts/common';
+import type { IWorkerHandle, IWorkerHost, WorkerSpawnOptions } from '@setu-ts/common';
 import { Worker as NodeThreadWorker } from 'node:worker_threads';
 import { availableParallelism as osAvailableParallelism } from 'node:os';
 
@@ -38,14 +38,17 @@ export interface NodeWorkerLike {
  */
 export interface NodeWorkerModules {
   /** The `worker_threads.Worker` constructor. */
-  readonly Worker: new (specifier: string | URL) => NodeWorkerLike;
+  readonly Worker: new (
+    specifier: string | URL,
+    options?: { readonly resourceLimits: { readonly maxOldGenerationSizeMb: number } },
+  ) => NodeWorkerLike;
   /** `os.availableParallelism`. */
   readonly availableParallelism: () => number;
 }
 
 /** Default modules backed by the static `node:` imports. */
 const defaultNodeWorkerModules: NodeWorkerModules = {
-  Worker: NodeThreadWorker as unknown as new (specifier: string | URL) => NodeWorkerLike,
+  Worker: NodeThreadWorker as unknown as NodeWorkerModules['Worker'],
   availableParallelism: osAvailableParallelism,
 };
 
@@ -64,9 +67,13 @@ export function createNodeWorkerHost(
   mods: NodeWorkerModules = defaultNodeWorkerModules,
 ): IWorkerHost {
   return {
-    spawn(specifier: string): IWorkerHandle {
+    spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle {
       const target = specifier.startsWith('file:') ? new URL(specifier) : specifier;
-      const worker = new mods.Worker(target);
+      const maxMemoryMb = options?.maxMemoryMb;
+      const worker =
+        maxMemoryMb === undefined
+          ? new mods.Worker(target)
+          : new mods.Worker(target, { resourceLimits: { maxOldGenerationSizeMb: maxMemoryMb } });
       return {
         postMessage: (message: unknown, transfer?: readonly ArrayBuffer[]): void => {
           // One argument when there is no transfer list: with no transfer the
@@ -102,6 +109,9 @@ export function createNodeWorkerHost(
       return mods.availableParallelism();
     },
     reportsExit(): boolean {
+      return true;
+    },
+    limitsMemory(): boolean {
       return true;
     },
   };

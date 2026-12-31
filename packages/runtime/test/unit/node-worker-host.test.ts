@@ -21,7 +21,13 @@ class FakeNodeWorker implements NodeWorkerLike {
   readonly listeners = new Map<string, (arg: unknown) => void>();
   terminated = false;
 
-  constructor(readonly specifier: string | URL) {
+  readonly options: readonly unknown[];
+
+  constructor(
+    readonly specifier: string | URL,
+    ...options: readonly unknown[]
+  ) {
+    this.options = options;
     FakeNodeWorker.instances.push(this);
   }
 
@@ -64,6 +70,19 @@ describe('createNodeWorkerHost', () => {
     const host = makeHost();
     host.spawn('./tasks/echo.js');
     expect(FakeNodeWorker.instances[0].specifier).toBe('./tasks/echo.js');
+  });
+
+  it('gives a memory limit to the worker, and no options without one', () => {
+    const host = makeHost();
+    expect(host.limitsMemory?.()).toBe(true);
+    host.spawn('./a.js');
+    host.spawn('./b.js', {});
+    host.spawn('./c.js', { maxMemoryMb: 64 });
+    expect(FakeNodeWorker.instances.map(({ options }) => options)).toEqual([
+      [],
+      [],
+      [{ resourceLimits: { maxOldGenerationSizeMb: 64 } }],
+    ]);
   });
 
   it('should forward postMessage to the worker', () => {

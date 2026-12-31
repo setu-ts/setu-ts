@@ -257,7 +257,7 @@ describe('WorkerPoolCollector — counters', () => {
   });
 
   it('should record a queue-full refusal as a rejection, NOT a failure', async () => {
-    const { pool, host, metrics } = makeInstrumentedPool({ size: 1, maxQueue: 1 });
+    const { pool, host, metrics } = makeInstrumentedPool({ size: 1, maxQueue: 0 });
 
     const accepted = pool.run('first');
     const refused = pool.run('second');

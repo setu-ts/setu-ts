@@ -10,6 +10,28 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
+### Wrap ready-made HTML in a returned list with `raw()`
+
+**Who:** Views whose component returns a list directly, such as `(p) => p.items.map(…)`.
+
+```typescript
+// Before
+const Page = () => ['<h1>News</h1>', '<p>None yet.</p>'];
+// After
+const Page = () => [raw('<h1>News</h1>'), raw('<p>None yet.</p>')];
+```
+
+Import `raw` from `@setu-ts/view-plugin`, and use it only for HTML you wrote. JSX, `html` templates
+and plain text in the list need no change.
+
+### Expect 503 and 504 from a busy worker pool
+
+**Who:** Alarms and clients that look for a 500 when a worker pool is full or a task takes too long.
+
+- Look for `503` when the pool is full (`WorkerQueueFullError`) and `504` when a task takes too long
+  (`WorkerTaskTimeoutError`).
+- To answer otherwise, catch the error in the handler and send your own response.
+
 ## Unreleased
 
 ### Check `DecoratorPlugin` classes that extend a decorated class

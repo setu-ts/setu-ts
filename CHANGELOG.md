@@ -570,6 +570,14 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
   `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
   ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
+- **BREAKING — view-plugin** (PR pending) — A component that returns a list renders like the same
+  list inside `<>…</>`: its text is escaped and no commas are added. A function, or an object
+  without its own text, is refused
+  ([upgrade step](docs/upgrading.md#wrap-ready-made-html-in-a-returned-list-with-raw)).
+- **BREAKING — worker-pool-plugin** (PR pending) — A request that does not catch
+  `WorkerQueueFullError` answers 503, and one that does not catch `WorkerTaskTimeoutError` answers
+  504; both answered 500
+  ([upgrade step](docs/upgrading.md#expect-503-and-504-from-a-busy-worker-pool)).
 
 ### Added
 
@@ -782,6 +790,11 @@ All notable changes to this project are documented here. The format follows
   not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
   breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
+- **view-plugin** (PR pending) — `scriptData(value)` writes a value as JSON for the inside of a
+  `<script>` element.
+- **worker-pool-plugin, common, runtime** (PR pending) — `maxMemoryMb` limits the memory of each
+  worker on Node, through `WorkerSpawnOptions`. `WorkerTaskError` keeps the task error's code as
+  `remoteCode`, and its `cause`.
 
 ### Changed
 
@@ -1472,6 +1485,8 @@ All notable changes to this project are documented here. The format follows
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
+- **worker-pool-plugin** (PR pending) — `maxQueue` counts only tasks that no worker is about to
+  take, so `maxQueue: 0` runs a task when a worker is free; it refused every task.
 
 ## [0.14.1] — 2026-12-24
 

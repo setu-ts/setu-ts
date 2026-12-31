@@ -5,6 +5,7 @@ export interface IWorkerBudgetPool {
   isStarved(): boolean;
   needsWorker(): boolean;
   retireIdle(): boolean;
+  idleWorkers(): number;
   resume(): void;
 }
 
@@ -35,6 +36,19 @@ export class WorkerBudget {
       if (other !== pool && other.retireIdle()) break;
     }
     return false;
+  }
+
+  /**
+   * How many more workers `pool` could be given now: unused slots, its own
+   * reservation, and idle workers of other pools, which are handed over.
+   */
+  capacityFor(pool: IWorkerBudgetPool): number {
+    const reserved = this.reservations.size - (this.reservations.has(pool) ? 1 : 0);
+    const idle = this.pools.reduce(
+      (sum, other) => sum + (other === pool ? 0 : other.idleWorkers()),
+      0,
+    );
+    return Math.max(0, this.limit - this.workers - reserved) + idle;
   }
 
   /** Called only after host.spawn returned a handle. */

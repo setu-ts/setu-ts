@@ -233,6 +233,21 @@ export interface IWorkerHandle {
 }
 
 /**
+ * Limits for one worker, given to {@linkcode IWorkerHost.spawn}.
+ *
+ * @since 0.15.0
+ */
+export interface WorkerSpawnOptions {
+  /**
+   * The largest JavaScript heap of the worker, in megabytes. A worker that
+   * needs more ends with an error; the process goes on. A host whose runtime
+   * has no such limit ignores it and does not report
+   * {@linkcode IWorkerHost.limitsMemory}.
+   */
+  readonly maxMemoryMb?: number;
+}
+
+/**
  * Thread-spawning primitive provided by runtimes that support worker threads.
  * Absent on runtimes without them (e.g. Cloudflare Workers) — consumers MUST
  * degrade gracefully when it is not provided (see the WorkerPoolPlugin, which
@@ -245,9 +260,10 @@ export interface IWorkerHost {
    * Spawns a module worker.
    *
    * @param specifier - Module specifier (URL string) of the worker module
+   * @param options - Limits for the worker (the parameter is since 0.15.0)
    * @returns A normalized handle to the worker
    */
-  spawn(specifier: string): IWorkerHandle;
+  spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle;
   /**
    * Number of threads the host can usefully run in parallel.
    *
@@ -270,6 +286,15 @@ export interface IWorkerHost {
    * @since 0.3.0
    */
   reportsExit?(): boolean;
+  /**
+   * Reports whether {@linkcode spawn} applies
+   * {@linkcode WorkerSpawnOptions.maxMemoryMb}. A host that omits it is treated
+   * as one that reports `false`.
+   *
+   * @returns `true` when a worker's memory can be limited on this runtime
+   * @since 0.15.0
+   */
+  limitsMemory?(): boolean;
 }
 
 /**

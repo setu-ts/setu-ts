@@ -11,6 +11,7 @@ import type {
   IMetricsService,
   IPlugin,
   IPluginContext,
+  IWorkerHost,
   IWorkerPool,
 } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
@@ -51,10 +52,11 @@ const PLUGIN_NAME = 'worker-pool-plugin';
  *   safe integer; when `startupTimeoutMs` or a task timeout is not `0` or a
  *   positive integer no greater than 2 147 483 647 (`startupTimeoutMs` never
  *   `0`); when a pool `label` is malformed or shared by two pools; or when
- *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1, or
- *   a `maxQueue` is not a whole number of at least 0
+ *   `defaultPoolSize`, a pool `size` or a `maxMemoryMb` is not a whole number
+ *   of at least 1, or a `maxQueue` is not a whole number of at least 0
  * @throws {TypeError} When `pools` is not a plain object with text keys, or
- *   `defaultPoolSize`, a `maxQueue` or a pool `size` is not a number
+ *   `defaultPoolSize`, a `maxQueue`, a `maxMemoryMb` or a pool `size` is not a
+ *   number
  * @since 0.1.0
  */
 export function WorkerPoolPlugin(options?: WorkerPoolPluginOptions): IPlugin {
@@ -116,6 +118,8 @@ export function WorkerPoolPlugin(options?: WorkerPoolPluginOptions): IPlugin {
 
       warnIfDeathUndetectable(ctx, sizing, exitDetection, available);
       warnIfUntimedTasksCanHoldBudget(ctx, sizing, budgetLimitOf(service), available);
+
+      warnIfMemoryUnlimited(ctx, sizing, host);
 
       // Workers deliberately has no thread host. Keep availability in data:
       // determineStatusCode withdraws every non-up replica from /ready.
@@ -237,6 +241,30 @@ function warnIfUntimedTasksCanHoldBudget(
       'keeps its worker slot, and once every slot is held other task modules wait until restart ' +
       '(a per-call run() timeoutMs of 0 does the same and is not detectable here)',
     { pools: untimed, maxWorkers },
+  );
+}
+
+/**
+ * Warns once, at registration, when a memory limit is configured on a runtime
+ * that cannot apply it. Not a refusal: one configuration serves every runtime.
+ *
+ * @param ctx - The plugin context supplying the logger
+ * @param sizing - The validated configuration
+ * @param host - The resolved worker host; without one no worker ever runs
+ */
+function warnIfMemoryUnlimited(
+  ctx: IPluginContext,
+  sizing: SizingSnapshot,
+  host: IWorkerHost | undefined,
+): void {
+  const limited =
+    sizing.maxMemoryMb !== undefined ||
+    [...sizing.pools.values()].some((pool) => pool.maxMemoryMb !== undefined);
+  if (host === undefined || !limited || host.limitsMemory?.() === true) return;
+  ctx.logger?.warn(
+    'worker-pool: maxMemoryMb has no effect, because this runtime cannot limit the memory of a ' +
+      'worker',
+    { runtime: ctx.runtime.platform() },
   );
 }
 

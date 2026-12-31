@@ -1148,6 +1148,7 @@ allowlist for baggage before forwarding it.
 | `WorkerErrorShape`                    | interface |
 | `WorkerReadySignal`                   | interface |
 | `WorkerRunOptions`                    | interface |
+| `WorkerSpawnOptions`                  | interface |
 | `WorkerTaskReply`                     | interface |
 | `WorkerTaskRequest`                   | interface |
 | `WrapOptions`                         | interface |

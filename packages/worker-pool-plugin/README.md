@@ -82,15 +82,16 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
 
 ## Options
 
-| Option             | Type                              | Default                  | Description                                                                                                                                                                                                         |
-| ------------------ | --------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxWorkers`       | `number`                          | See sizing below         | Total live worker slots across all modules; `Infinity` disables.                                                                                                                                                    |
-| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                           |
-| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                      |
-| `maxQueue`         | `number`                          | `1024`                   | Pending-task bound per pool; exceeding it throws. A whole number of at least 0, or `Infinity`.                                                                                                                      |
-| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                          |
-| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` names the pool on `/metrics` and `/health`. |
-| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                  |
+| Option             | Type                              | Default                  | Description                                                                                                                                                                                                                       |
+| ------------------ | --------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxWorkers`       | `number`                          | See sizing below         | Total live worker slots across all modules; `Infinity` disables.                                                                                                                                                                  |
+| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                         |
+| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                    |
+| `maxQueue`         | `number`                          | `1024`                   | Tasks that may wait for a worker, per pool; one more is refused. With `0` a task runs when a worker is free. A whole number of at least 0, or `Infinity`.                                                                         |
+| `maxMemoryMb`      | `number`                          | no limit                 | Memory limit of each worker in megabytes, on Node only. A whole number of at least 1.                                                                                                                                             |
+| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                        |
+| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, maxMemoryMb?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` names the pool on `/metrics` and `/health`. |
+| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                |
 
 ## Semantics
 
@@ -131,8 +132,13 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
   a task timeout on any Deno pool whose task module can terminate itself; it remains the only
   backstop there.
 
-- **Overload.** When the pending queue is at its bound, `run()` rejects with `WorkerQueueFullError`
-  instead of growing memory without limit.
+- **Overload.** `maxQueue` bounds the tasks that wait. A task that an idle, starting or startable
+  worker is about to take does not count. When no worker can take a task and the queue is full,
+  `run()` rejects with `WorkerQueueFullError`. A cancelled or expired call leaves the queue at once.
+- **Memory limit.** With `maxMemoryMb`, a worker whose JavaScript heap grows past the limit ends,
+  its task rejects with `WorkerTaskError` (`remoteCode: 'ERR_WORKER_OUT_OF_MEMORY'`) and the process
+  goes on. The limit does not cover the bytes of buffers. Deno and Bun cannot limit a worker; the
+  plugin warns at start there.
 - **Shutdown.** The plugin's `onClose` hook terminates every worker and rejects pending tasks.
 
 ## Cancelling a call
@@ -348,6 +354,15 @@ contributes zero to the derived budget.
 
 All five are exported for `instanceof` handling: `WorkerPoolUnavailableError`, `WorkerTaskError`,
 `WorkerTaskTimeoutError`, `WorkerQueueFullError`, `WorkerExitError`.
+
+With `errorHandler()` from `@setu-ts/exceptions`, a request that does not catch them answers `503`
+for `WorkerQueueFullError` and `504` for `WorkerTaskTimeoutError`, like the bulkhead and timeout of
+`@setu-ts/resilience-plugin`. The others answer `500`. To answer otherwise, catch the error in the
+handler.
+
+`WorkerTaskError` keeps the `name`, `stack` and `code` of the task's error as `remoteName`,
+`remoteStack` and `remoteCode`. When that error had an `Error` as its `cause`, `cause` is an `Error`
+with the same name, message, stack and code; at most five errors of a chain are kept.
 
 `WorkerExitError` is distinct from `WorkerTaskError` on purpose: the latter carries an error the
 worker managed to report, while a thread that simply stops raises nothing at all.

@@ -1066,12 +1066,15 @@ typed `WorkerPoolUnavailableError` rather than throwing at startup.
 
 ```typescript
 interface IWorkerHost {
-  spawn(specifier: string): IWorkerHandle;
+  // `options.maxMemoryMb` (since 0.15.0): the worker's memory limit.
+  spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle;
   availableParallelism(): number;
   // Answerable BEFORE a worker exists, which is why it sits on the host: a
   // consumer that must warn about undetectable worker death needs to know at
   // registration time. A host that omits it is treated as reporting `false`.
   reportsExit?(): boolean;
+  // Since 0.15.0: whether `spawn` applies `maxMemoryMb`. Node does.
+  limitsMemory?(): boolean;
 }
 
 // version:history
@@ -7733,15 +7736,16 @@ app.router.post('/thumbnail', async (ctx) => {
 
 <!-- version:history -->
 
-| Option             | Type                              | Default                  | Description                                                                                                                                                                                                                            |
-| ------------------ | --------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxWorkers`       | `number`                          | See budget rule below    | Total worker slots across all modules; `Infinity` disables.                                                                                                                                                                            |
-| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                              |
-| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                         |
-| `maxQueue`         | `number`                          | `1024`                   | Pending-task bound per pool; exceeding it throws. A whole number of at least 0, or `Infinity`.                                                                                                                                         |
-| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                             |
-| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` (since 0.13.0) is the pool's name on `/metrics` and `/health`. |
-| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                     |
+| Option             | Type                              | Default                  | Description                                                                                                                                                                                                                                          |
+| ------------------ | --------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxWorkers`       | `number`                          | See budget rule below    | Total worker slots across all modules; `Infinity` disables.                                                                                                                                                                                          |
+| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                                            |
+| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                                       |
+| `maxQueue`         | `number`                          | `1024`                   | Tasks that may wait for a worker, per pool; one more is refused. With `0` a task runs when a worker is free. A whole number of at least 0, or `Infinity`.                                                                                            |
+| `maxMemoryMb`      | `number`                          | no limit                 | Since 0.15.0. Memory limit of each worker in megabytes: its JavaScript heap, not the bytes of buffers. Applied on Node; Deno and Bun cannot, and the plugin warns at start. A whole number of at least 1.                                            |
+| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                                           |
+| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, maxMemoryMb?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` (since 0.13.0) is the pool's name on `/metrics` and `/health`. |
+| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                                   |
 
 ### Interface Reference
 
@@ -7782,14 +7786,15 @@ app.router.post('/thumbnail', async (ctx) => {
 - `WorkerPoolUnavailableError` — the runtime has no worker support (e.g. Cloudflare Workers) or the
   pool was shut down.
 - `WorkerTaskError` — the task handler threw, or the worker crashed; carries `taskModule`,
-  `remoteName`, and `remoteStack`.
+  `remoteName`, `remoteStack` and `remoteCode` (the error's `code`), and an `Error` as `cause` when
+  the task's error had one.
 - `WorkerTaskTimeoutError` — the task exceeded its timeout; the worker was terminated and replaced.
-  Carries `taskModule` and `timeoutMs`.
+  Uncaught in a request it answers `504`. Carries `taskModule` and `timeoutMs`.
 - `WorkerExitError` — the worker thread ended while its task was in flight, on a runtime that
   reports worker exits (Node, Bun; Deno reports none). Carries `taskModule` and the exit `code`
   (`null` when the runtime reports none).
-- `WorkerQueueFullError` — the pool's pending queue is at its bound. Carries `taskModule` and
-  `limit`.
+- `WorkerQueueFullError` — no worker can take the task and `maxQueue` tasks wait. Uncaught in a
+  request it answers `503`. Carries `taskModule` and `limit`.
 
 ### Sizing and shared memory
 
@@ -22327,14 +22332,15 @@ rather than a deliberate empty render.
 
 ### Exports
 
-| Export                    | Kind     | Purpose                                                                                                                           |
-| ------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `ViewPlugin`              | function | Plugin factory — registers the selected engine under `CAPABILITIES.VIEW` and a `view` health indicator reporting it (always `up`) |
-| `renderView`              | function | Functional entry point — `renderView(ctx, component, props)` resolves the engine per request and answers `IResponse.html(...)`    |
-| `raw`                     | function | The escaping opt-out, re-exported from `hono/html` so an application does not import hono directly                                |
-| `ViewRenderError`         | class    | A component threw while rendering (original carried as `cause`), or returned `undefined` (almost always a missing `return`)       |
-| `UnresolvedSuspenseError` | class    | The rendered tree holds a pending `<Suspense>` boundary; buffered rendering would serve only the fallback, so it is refused       |
-| `ViewPluginOptions`       | type     | The discriminated options union above                                                                                             |
+| Export                    | Kind     | Purpose                                                                                                                                |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `ViewPlugin`              | function | Plugin factory — registers the selected engine under `CAPABILITIES.VIEW` and a `view` health indicator reporting it (always `up`)      |
+| `renderView`              | function | Functional entry point — `renderView(ctx, component, props)` resolves the engine per request and answers `IResponse.html(...)`         |
+| `raw`                     | function | The escaping opt-out, re-exported from `hono/html` so an application does not import hono directly                                     |
+| `scriptData`              | function | `scriptData(value)` writes a value as JSON for the inside of a `<script>`; a value without a JSON form throws a `TypeError`            |
+| `ViewRenderError`         | class    | A component threw while rendering (original carried as `cause`), or returned `undefined`, a function or an object without its own text |
+| `UnresolvedSuspenseError` | class    | The rendered tree holds a pending `<Suspense>` boundary; buffered rendering would serve only the fallback, so it is refused            |
+| `ViewPluginOptions`       | type     | The discriminated options union above                                                                                                  |
 
 ### Behavior notes
 
@@ -22353,7 +22359,9 @@ rather than a deliberate empty render.
   plain `(props) => string` component is a valid `Component<P>` and its output is returned
   unchanged, so a hand-written template literal escapes nothing — write views with JSX or the `html`
   tag. Both default arms escape interpolations through their rendering runtime; `raw()` is the
-  documented opt-out. Rendered output is always a primitive string.
+  documented opt-out. Rendered output is always a primitive string. A component that returns a list
+  renders like the same list inside a fragment: text escaped, markup kept, nothing between the
+  items.
 - **Layouts are components.** A layout is an ordinary component taking `children`. There is no
   plugin-level `layout` option: it would wrap every render, including fragment responses where a
   full document is wrong.

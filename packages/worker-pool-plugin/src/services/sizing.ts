@@ -22,6 +22,9 @@ const POOL_SIZE_RANGE: NumberRange = { min: 1, integer: true, infinity: true };
 /** A number of pending tasks: a whole number of at least 0, or `Infinity` for no bound. */
 const QUEUE_RANGE: NumberRange = { min: 0, integer: true, infinity: true };
 
+/** A memory limit in megabytes: a whole number of at least 1. */
+const MEMORY_RANGE: NumberRange = { min: 1, integer: true };
+
 /** One pool entry's overrides, each field read exactly once. */
 export interface PoolOverridesSnapshot {
   /** A whole number of at least 1, `Infinity`, or `undefined`. */
@@ -29,6 +32,8 @@ export interface PoolOverridesSnapshot {
   /** A whole number of at least 0, `Infinity`, or `undefined`. */
   readonly maxQueue: number | undefined;
   readonly taskTimeoutMs: number | undefined;
+  /** A whole number of at least 1, or `undefined`. */
+  readonly maxMemoryMb: number | undefined;
 }
 
 /**
@@ -47,6 +52,8 @@ export interface SizingSnapshot {
   readonly maxQueue: number | undefined;
   /** Plugin-wide `taskTimeoutMs`, validated. */
   readonly taskTimeoutMs: number | undefined;
+  /** Plugin-wide `maxMemoryMb`: a whole number of at least 1, or `undefined`. */
+  readonly maxMemoryMb: number | undefined;
   /**
    * Per-module overrides from the OWN enumerable keys of `pools`, which is a
    * plain object with text keys. A `null` or `undefined` entry is kept as
@@ -65,13 +72,14 @@ export interface SizingSnapshot {
  * @param options - The plugin options, if any
  * @returns The validated snapshot
  * @throws {TypeError} When `options` or a pool entry is not an object, `pools`
- *   is not a plain object with text keys, or `defaultPoolSize`, a `maxQueue` or a pool `size` is not a number
+ *   is not a plain object with text keys, or `defaultPoolSize`, a `maxQueue`,
+ *   a `maxMemoryMb` or a pool `size` is not a number
  * @throws {RangeError} When `maxWorkers` is neither `Infinity` nor a positive
  *   safe integer, `startupTimeoutMs` is not a positive integer no greater
  *   than {@linkcode MAX_TIMER_DELAY_MS}, a task timeout is not `0` or such an
  *   integer, a pool `label` is malformed or shared by two pools, or
- *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1 or
- *   a `maxQueue` is not a whole number of at least 0
+ *   `defaultPoolSize`, a pool `size` or a `maxMemoryMb` is not a whole number
+ *   of at least 1 or a `maxQueue` is not a whole number of at least 0
  */
 export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnapshot {
   options = checks.object('options', options);
@@ -108,6 +116,7 @@ export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnap
     POOL_SIZE_RANGE,
   );
   const maxQueue = checks.number('maxQueue', options?.maxQueue, QUEUE_RANGE);
+  const maxMemoryMb = checks.number('maxMemoryMb', options?.maxMemoryMb, MEMORY_RANGE);
   const configured = checks.record<TaskPoolOptions>('pools', options?.pools);
   const pools = new Map<string, PoolOverridesSnapshot>();
   const labels = new Map<string, string>();
@@ -138,6 +147,7 @@ export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnap
       size: checks.number(`${name}.size`, fields?.size, POOL_SIZE_RANGE),
       maxQueue: checks.number(`${name}.maxQueue`, fields?.maxQueue, QUEUE_RANGE),
       taskTimeoutMs: poolTimeout as number | undefined,
+      maxMemoryMb: checks.number(`${name}.maxMemoryMb`, fields?.maxMemoryMb, MEMORY_RANGE),
     });
   }
   return {
@@ -146,6 +156,7 @@ export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnap
     defaultPoolSize,
     maxQueue,
     taskTimeoutMs: taskTimeoutMs as number | undefined,
+    maxMemoryMb,
     pools,
     labels,
   };

@@ -9,6 +9,7 @@ function waiter(starved = true): IWorkerBudgetPool & { wakes: number; needed: bo
     isStarved: () => starved,
     needsWorker: () => pool.needed,
     retireIdle: () => false,
+    idleWorkers: () => 0,
     resume: () => {
       pool.wakes++;
     },
