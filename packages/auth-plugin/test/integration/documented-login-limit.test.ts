@@ -10,7 +10,7 @@ import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { IRequestContext, IRouterApi } from '@setu-ts/common';
 import { errorHandler } from '@setu-ts/exceptions';
-import { ipSecurityMiddleware, requestSizeMiddleware } from '@setu-ts/http-security-plugin';
+import { ipSecurityMiddleware } from '@setu-ts/http-security-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -34,8 +34,8 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
   router.post('/login', {
+    maxBodyBytes: 4_096,
     middleware: [
-      requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
       rateLimitMiddleware({
         policyName: 'login-email',
@@ -193,11 +193,11 @@ describe('documented sign-in limits', () => {
     expect(counts.has(`${EMAIL}email:${'a'.repeat(254)}`)).toBe(true);
   });
 
-  it('refuses a large body before anything is counted, and one that is not JSON as 400', async () => {
+  it('refuses a large body before the email is counted, and one that is not JSON as 400', async () => {
     await start();
     const large = await login('203.0.113.1', JSON.stringify({ email: 'a'.repeat(5_000) }));
     expect(large.status).toBe(413);
-    expect(counts.size).toBe(0);
+    expect([...counts.keys()]).toEqual([`${CLIENT}ip:203.0.113.1`]);
     expect((await login('203.0.113.1', '{')).status).toBe(400);
   });
 });
