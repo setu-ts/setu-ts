@@ -850,7 +850,12 @@ function enumThroughRefs(
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
     const own: readonly unknown[] | undefined = current.enum;
-    if (own !== undefined) values = values?.filter((value) => own.includes(value)) ?? own;
+    if (values === undefined) {
+      values = own;
+    } else if (own !== undefined) {
+      const allowed = new Set(own);
+      values = values.filter((value) => allowed.has(value));
+    }
     current = current.$ref === undefined ? undefined : componentSchema(current.$ref, schemas);
   }
   return values;
