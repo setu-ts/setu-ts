@@ -13421,9 +13421,9 @@ Prometheus text on ties. OpenMetrics emits recorded exemplars on counter and his
 OTLP configuration requires the optional metrics SDK, OTLP/HTTP metrics exporter and resource peers.
 
 Built-in HTTP series carry `method`, `route` and `status` labels; `routeLabel: false` leaves `route`
-out, and a request that no route matched has `unmatched`. The method label preserves `GET`, `HEAD`,
-`POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`, compared case-sensitively; all
-other methods use `_OTHER` on both success and error paths.
+out, and a request that reached no route, or that a global middleware answered, has `unmatched`. The
+method label preserves `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and
+`PATCH`, compared case-sensitively; all other methods use `_OTHER` on both success and error paths.
 
 Provides Prometheus metrics.
 

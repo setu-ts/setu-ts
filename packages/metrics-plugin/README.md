@@ -70,10 +70,11 @@ response status. The record path is wrapped in `try/finally`, so a request that 
 decrements the active-requests gauge rather than leaking it.
 
 HTTP series have the labels `method`, `status` and `route`. `route` is the pattern, never the
-address, so ids do not make new series. A request that reached no route has `unmatched`. A streamed
-answer is measured when its body ends. The case-sensitive known methods are `GET`, `HEAD`, `POST`,
-`PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`; every other method uses `_OTHER`,
-including on thrown-error paths. This bounds method-label cardinality.
+address, so ids do not make new series. A request that reached no route, or that a global middleware
+answered, has `unmatched`. A streamed answer is measured when its body ends. The case-sensitive
+known methods are `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and
+`PATCH`; every other method uses `_OTHER`, including on thrown-error paths. This bounds method-label
+cardinality.
 
 ## OTLP export and OpenMetrics scrapes
 
