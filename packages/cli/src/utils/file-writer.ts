@@ -833,9 +833,20 @@ async function withDiskLineEnds(fs: IFileSystem, file: GeneratedFile): Promise<s
     // The write itself reports a target it may not read or replace.
     return file.contents;
   }
+  return withLineEndsOf(disk, file.contents);
+}
+
+/**
+ * Generated text as the writer puts it over a file that exists.
+ *
+ * @param disk - The file's current text
+ * @param contents - The generated text
+ * @returns The contents, with `\r\n` when every line on disk ends that way
+ */
+export function withLineEndsOf(disk: string, contents: string): string {
   return disk.includes('\r\n') && !/(?<!\r)\n/.test(disk)
-    ? file.contents.replace(/\r?\n/g, '\r\n')
-    : file.contents;
+    ? contents.replace(/\r?\n/g, '\r\n')
+    : contents;
 }
 
 /** The outcome of a file the developer edited, or `undefined` when the CLI may write it. */

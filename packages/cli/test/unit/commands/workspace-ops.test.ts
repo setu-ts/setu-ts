@@ -887,6 +887,12 @@ describe('setu workspace deploy', () => {
     expect(old.calls.some((c) => c.command === 'kubectl')).toBe(false);
   });
 
+  it('takes a members.yaml with Windows line ends, which setu sync keeps', async () => {
+    const yaml = harness().fs.read('/ws/k8s/members.yaml');
+    const h = harness({ files: { '/ws/k8s/members.yaml': yaml.replaceAll('\n', '\r\n') } });
+    expect(await h.run(['deploy']), h.err.join('\n')).toBe(0);
+  });
+
   it('refuses a members.yaml edited by hand, pointing at setu sync', async () => {
     const h = harness();
     const yaml = h.fs.read('/ws/k8s/members.yaml');

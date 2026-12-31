@@ -13,6 +13,7 @@ import {
 } from '../constants.ts';
 import {
   assertInsideProject,
+  withLineEndsOf,
   type GeneratedFile,
   type ICliFileSystem,
   readExistingText,
@@ -211,10 +212,11 @@ export async function runGeneratedFileCommand(
           deps.error(`${escapeName(output)} does not exist; run \`${invocation}\`.`);
           return EXIT_ERROR;
         }
-        if (existing !== file.contents) {
+        const contents = withLineEndsOf(existing, file.contents);
+        if (existing !== contents) {
           // Retain terminators so an EOL-only change still differs on its own line.
           const before = existing.split(/(?<=\n)|(?<=\r)(?!\n)/);
-          const after = file.contents.split(/(?<=\n)|(?<=\r)(?!\n)/);
+          const after = contents.split(/(?<=\n)|(?<=\r)(?!\n)/);
           let line = 0;
           while (before[line] === after[line]) line++;
           deps.error(
