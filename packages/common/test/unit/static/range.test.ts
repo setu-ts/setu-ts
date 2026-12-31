@@ -192,6 +192,11 @@ describe('isRangeUnsatisfiable', () => {
     expect(result).toBe(false);
   });
 
+  it('ignores an end before its start, also past the file', () => {
+    expect(isRangeUnsatisfiable('bytes=5-2', 1000)).toBe(false);
+    expect(isRangeUnsatisfiable('bytes=2000-1500', 1000)).toBe(false);
+  });
+
   it('should return true for empty range (bytes=-)', () => {
     const result = isRangeUnsatisfiable('bytes=-', 1000);
     expect(result).toBe(true);

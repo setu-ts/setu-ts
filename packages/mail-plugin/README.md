@@ -135,7 +135,8 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
 
 - `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
   addresses AWS. `options.accessKeyId` and `options.secretAccessKey` are given together. Its
-  readiness probe is SES v2 `GetAccount` and reads reachable when SES answers below `500`.
+  readiness probe is SES v2 `GetAccount` and reads reachable when SES answers below `500`. Names and
+  domains outside ASCII are encoded for SES (since 0.15.0); the part before the `@` is not.
 - A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
   log. For a status the table above answers `503` or `504`, that error is the thrown error's
   `cause`; any other refusal is thrown as it is and answers a masked `500`.

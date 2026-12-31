@@ -64,6 +64,20 @@ describe('ServiceRegistry', () => {
     expect(called).toBe(1);
   });
 
+  it('runs an asynchronous factory again after it failed, and keeps its success', async () => {
+    const registry = new ServiceRegistry();
+    let calls = 0;
+    registry.registerFactory('pool', () => {
+      calls++;
+      return calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve({ calls });
+    });
+    const first = registry.get<Promise<object>>('pool');
+    expect(registry.get('pool')).toBe(first);
+    await expect(first).rejects.toThrow('down');
+    await expect(registry.get<Promise<object>>('pool')).resolves.toEqual({ calls: 2 });
+    await expect(registry.get<Promise<object>>('pool')).resolves.toEqual({ calls: 2 });
+  });
+
   it('should throw on duplicate registration without override', () => {
     const registry = new ServiceRegistry();
     registry.register('dup', { a: 1 });

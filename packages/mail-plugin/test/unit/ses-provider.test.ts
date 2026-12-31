@@ -56,6 +56,18 @@ describe('validateSesClient', () => {
 });
 
 describe('toSesInput', () => {
+  it('sends every address in ASCII', () => {
+    const name = 'Jörg <j@bücher.example>';
+    const ascii = '=?UTF-8?B?SsO2cmc=?= <j@xn--bcher-kva.example>';
+    expect(
+      toSesInput({ from: name, to: name, cc: [name], bcc: [name], subject: 'Grüße', text: 'x' }),
+    ).toMatchObject({
+      FromEmailAddress: ascii,
+      Destination: { ToAddresses: [ascii], CcAddresses: [ascii], BccAddresses: [ascii] },
+      Content: { Simple: { Subject: { Data: 'Grüße' } } },
+    });
+  });
+
   it('M139c maps SES attachments field by field and omits the field when absent', () => {
     const envelope = { from: 'from@x.com', to: 'to@x.com', subject: 'file' };
     const plain = toSesInput(envelope) as { Content: { Simple: Record<string, unknown> } };

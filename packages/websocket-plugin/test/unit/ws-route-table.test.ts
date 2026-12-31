@@ -55,6 +55,15 @@ describe('WsRouteTable', () => {
     expect(table.size).toBe(1);
   });
 
+  it('matches a path outside ASCII, and refuses it twice in either spelling', () => {
+    const table = new WsRouteTable();
+    table.add('/ws/日本/ü', {});
+
+    const match = table.match(upgradeRequest('http://localhost/ws/日本/ü?a=1'));
+    expect(match?.matched === true && match.route.path).toBe('/ws/日本/ü');
+    expect(() => table.add(encodeURI('/ws/日本/ü'), {})).toThrow(/already registered/);
+  });
+
   it('ignores the query string when matching', () => {
     const table = new WsRouteTable();
     table.add('/ws/chat', {});

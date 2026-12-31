@@ -128,6 +128,10 @@ export function isRangeUnsatisfiable(rangeHeader: string, size: number): boolean
   if (!match) {
     return false;
   }
+  // An end before its start is an invalid header, which is ignored (RFC 9110 §14.1.1).
+  if (match[1] !== '' && match[2] !== '' && Number(match[2]) < Number(match[1])) {
+    return false;
+  }
   return parsed === null;
 }
 

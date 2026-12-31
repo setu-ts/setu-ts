@@ -777,7 +777,8 @@ const ZOD_EMAIL_PATTERN =
  *
  * The format already says what the value is, and tools that build examples from
  * a document make a readable address from it, not from the pattern. A pattern
- * the application wrote is kept, beside the format or in an `allOf` member. The walk
+ * the application wrote is kept, beside the format or in an `allOf` member, and so
+ * is a `format` of its own beside Zod's pattern. The walk
  * descends ONLY into schema positions, exactly like {@linkcode expandTypeUnions}:
  * `default`, `const`, `enum`, `examples` and vendor extensions hold instance
  * VALUES, and an object there that happens to carry a `format` key is
@@ -804,7 +805,7 @@ function dropEmailPatterns(node: unknown): void {
       for (const item of Object.values(value)) dropEmailPatterns(item);
     }
   }
-  if (record.pattern === ZOD_EMAIL_PATTERN) {
+  if (record.pattern === ZOD_EMAIL_PATTERN && (record.format ?? 'email') === 'email') {
     delete record.pattern;
     record.format = 'email';
   }

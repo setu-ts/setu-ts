@@ -184,6 +184,14 @@ export function selectProtocol(
 }
 
 /**
+ * Writes a route path as a request's URL carries it: text outside ASCII is
+ * percent-encoded, everything else stays as declared.
+ */
+function asRequested(path: string): string {
+  return path.replace(/[\u0080-\uffff]+/g, (text) => encodeURIComponent(text.toWellFormed()));
+}
+
+/**
  * The registered WebSocket routes.
  *
  * @since 0.1.0
@@ -208,11 +216,12 @@ export class WsRouteTable {
    */
   add(path: string, handlers: WebSocketHandlers, options?: WebSocketRouteOptions): void {
     const route = resolveRoute(path, handlers, options);
-    if (this.#routes.has(route.path)) {
+    const key = asRequested(route.path);
+    if (this.#routes.has(key)) {
       throw new Error(`A WebSocket route is already registered for path "${route.path}"`);
     }
     const events = handlers.events ?? {};
-    this.#routes.set(route.path, {
+    this.#routes.set(key, {
       path: route.path,
       handlers,
       protocols: route.protocols,

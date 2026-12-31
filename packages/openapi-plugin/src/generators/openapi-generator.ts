@@ -1602,7 +1602,13 @@ export class OpenApiGenerator {
       // `.nullable()`/`.readonly()`/`.lazy()`/`.pipe()` wrappers — is
       // documented optional; every other schema stays required. The multipart
       // upload arm above and the file-field arm below stay required.
-      const bodyRequired = !zodAcceptsUndefined(schema.body);
+      // Every body validator checks the request, so one that needs a body is
+      // enough; a declared schema decides alone.
+      const checked =
+        route.definition.schema?.body !== undefined
+          ? [schema.body]
+          : brands.flatMap((brand) => (brand?.schema === undefined ? [] : [brand.schema]));
+      const bodyRequired = !checked.every(zodAcceptsUndefined);
       if (!forms) {
         requestBody = { required: bodyRequired, content: { 'application/json': media } };
       } else if (files.size === 0) {

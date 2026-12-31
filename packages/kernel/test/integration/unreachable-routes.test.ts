@@ -123,6 +123,23 @@ describe('unreachable routes at start', () => {
     }
   });
 
+  it('warns for two wildcard routes that both end with a slash', async () => {
+    const calls: LogCall[] = [];
+    const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });
+    app.router.get('/r/:id/*/', (c) => c.response.json({ handler: 'first' }));
+    app.router.get('/r/:slug/*/', (c) => c.response.json({ handler: 'second' }));
+    await app.start();
+    try {
+      expect(unreachableWarnings(calls).flatMap(unreachableMetadata)).toEqual([
+        { route: 'GET /r/:slug/*/', answeredBy: 'GET /r/:id/*/' },
+      ]);
+      const answer = await app.inject({ method: 'GET', url: '/r/1/x/' });
+      expect(answer.json()).toEqual({ handler: 'first' });
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('reports every later route against the first claimant', async () => {
     const calls: LogCall[] = [];
     const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });

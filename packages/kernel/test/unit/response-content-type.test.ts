@@ -126,6 +126,28 @@ describe('ResponseBuilder application-set content type', () => {
     });
   });
 
+  it('drops the target of a redirect, and keeps a location the application wrote', () => {
+    const fast = new ResponseBuilder();
+    fast.redirect('/next');
+    fast.dropBodyHeaders();
+    expect(fast.snapshot().headers.get('location')).toBeNull();
+
+    const materialized = new ResponseBuilder();
+    materialized.header('x-request-id', '1').redirect('/next');
+    materialized.dropBodyHeaders();
+    expect([...materialized.snapshot().headers.keys()]).toEqual(['x-request-id']);
+
+    const own = new ResponseBuilder();
+    own.redirect('/orders/7');
+    own.header('location', '/orders/7');
+    own.dropBodyHeaders();
+    expect(own.snapshot().headers.get('location')).toBe('/orders/7');
+    own.redirect('/next');
+    own.setHeaders({ location: '/orders/8' });
+    own.dropBodyHeaders();
+    expect(own.snapshot().headers.get('location')).toBe('/orders/8');
+  });
+
   it('writes a terminal content type after dropBodyHeaders() removed the fast-path one', () => {
     const response = new ResponseBuilder();
     response.json({});

@@ -43,7 +43,14 @@ export type RegistryDiagnosticsSink = (event: RegistryDiagnosticEvent) => void;
 function resolveRegistration(registration: Registration): object {
   if (registration.instance === undefined) {
     // Lazy factory: instantiate on first lookup, cache for subsequent ones.
-    registration.instance = registration.factory!();
+    const instance = registration.factory!();
+    registration.instance = instance;
+    // A promise that rejects is not kept: the next lookup runs the factory again.
+    if (instance instanceof Promise) {
+      instance.catch(() => {
+        if (registration.instance === instance) delete registration.instance;
+      });
+    }
   }
   return registration.instance;
 }

@@ -240,7 +240,8 @@ export interface IWorkerHandle {
 export interface WorkerSpawnOptions {
   /**
    * The largest JavaScript heap of the worker, in megabytes. A worker that
-   * needs more ends with an error; the process goes on. A host whose runtime
+   * needs more ends with an error and the process goes on, unless one very large
+   * allocation passes the limit at once: that can end the process. A host whose runtime
    * has no such limit ignores it and does not report
    * {@linkcode IWorkerHost.limitsMemory}.
    */
@@ -794,6 +795,14 @@ export interface IRuntimeServices {
  * @since 0.1.0
  */
 export interface IHttpAdapter {
+  /**
+   * The largest request body, in bytes, that this adapter's requests let a
+   * handler read. The kernel's `inject()` applies the same limit. Absent when
+   * the adapter has none.
+   *
+   * @since 0.15.0
+   */
+  readonly maxBodyBytes?: number;
   /**
    * Installs the framework request handler. Called once at `start()` time,
    * after the middleware pipeline compiles and before any `fetch` or `listen`.

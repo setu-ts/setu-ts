@@ -52,6 +52,7 @@ describe('isEncodingAcceptable', () => {
 
   it('should reject q=0 encoding', () => {
     expect(isEncodingAcceptable('gzip;q=0', 'gz')).toBe(false);
+    expect(isEncodingAcceptable('gzip;Q=0', 'gz')).toBe(false);
     expect(isEncodingAcceptable('gzip;q=0, br', 'gz')).toBe(false);
   });
 
