@@ -70,7 +70,8 @@ export interface FindOptions<Entity = Record<string, unknown>> {
    *
    * `where` takes plain values: `null`, text, finite numbers, bigints, booleans
    * and class instances such as `Date`. On D1, which has no date type, pass a
-   * time as the text or number it is stored as. Write a comparison as a `filter`.
+   * time as the text or number it is stored as, unless the table's `types`
+   * declares the column `'date'`. Write a comparison as a `filter`.
    *
    * `undefined`, arrays, plain objects, Maps, Sets, promises, `NaN`, infinite
    * numbers, an invalid `Date` and an instance with a field that begins with `$`

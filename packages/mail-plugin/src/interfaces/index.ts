@@ -9,6 +9,7 @@ import type {
   MailAttachment,
   MailInterceptor,
   MailMessage,
+  MailSendResult,
 } from '@setu-ts/common';
 
 /**
@@ -66,6 +67,10 @@ export interface ISmtpTransport {
     html?: string;
     cc?: string;
     bcc?: string;
+    /** Where replies go, joined like `to`. @since 0.15.0 */
+    replyTo?: string;
+    /** Extra header lines, as a nodemailer `headers` object. @since 0.15.0 */
+    headers?: Readonly<Record<string, string>>;
     /** Portable nodemailer attachments using base64 content. @since 0.13.0 */
     attachments?: {
       /** Attachment filename. @since 0.13.0 */
@@ -74,7 +79,7 @@ export interface ISmtpTransport {
       content: string;
       /** Tells nodemailer to decode the content. @since 0.13.0 */
       encoding: 'base64';
-      /** MIME type without parameters. @since 0.13.0 */
+      /** MIME type, with `charset` or `method` when the attachment gives one. @since 0.13.0 */
       contentType?: string;
       /** Inline content id. @since 0.13.0 */
       cid?: string;
@@ -113,9 +118,12 @@ export interface ISesClient {
    * Sends one message via SES.
    *
    * @param message - The already-resolved outgoing mail
-   * @returns Resolves when SES accepts the message
+   * @returns The message id SES gave, when it gives one. A `void` answer —
+   *   what clients written before `MailSendResult` existed return — is read
+   *   as "no id", so every client that type-checked before still fits.
+   * @since 0.1.0
    */
-  sendEmail(message: OutgoingMail): Promise<void>;
+  sendEmail(message: OutgoingMail): Promise<{ readonly messageId?: string } | void>;
   /**
    * M70c: reports whether the SES account is reachable — the real adapter
    * issues `GetAccount`. Optional so a minimal injected fake still
@@ -148,6 +156,14 @@ export interface MailStringTemplate {
   html?: string;
   /** Plain-text body template with `{{ variable }}` placeholders (raw). */
   text?: string;
+  /**
+   * Subject template with `{{ variable }}` placeholders (values not escaped:
+   * a subject is plain text), used by `sendTemplate` when the message gives
+   * no subject of its own.
+   *
+   * @since 0.15.0
+   */
+  subject?: string;
   /** Never present on the string arm. */
   view?: never;
 }
@@ -184,6 +200,15 @@ export interface MailComponentTemplate {
    * mail: `Hi ${name}` with `name = 'A & B'` arrives as `Hi A &amp; B`.
    */
   text?: Component<never>;
+  /**
+   * Subject template with `{{ variable }}` placeholders (values not escaped:
+   * a subject is plain text), used by `sendTemplate` when the message gives
+   * no subject of its own. Unlike the bodies, it is interpolated like a
+   * string template, so a missing key refuses the send.
+   *
+   * @since 0.15.0
+   */
+  subject?: string;
   /** Never present on the component arm. */
   html?: never;
 }
@@ -198,25 +223,73 @@ export interface MailComponentTemplate {
 export type MailTemplate = MailStringTemplate | MailComponentTemplate;
 
 /**
- * Provider-specific options. Fields are consumed only by the matching provider;
- * unrelated fields are ignored (mirrors `SecretsProviderOptions`).
+ * TLS options for an SMTP transport the provider builds itself, copied by
+ * name into nodemailer's `tls`. An injected `transport` decides encryption
+ * itself and refuses these together with `requireTls`.
  *
- * @since 0.1.0
+ * @since 0.15.0
  */
-export interface MailProviderOptions {
+export interface SmtpTlsOptions {
+  /** Certificate authority data trusted for the server certificate. */
+  ca?: string | Uint8Array | readonly (string | Uint8Array)[] | undefined;
+  /** Client certificate data, when the server asks for one. */
+  cert?: string | Uint8Array | undefined;
+  /** Client private key data, matching `cert`. */
+  key?: string | Uint8Array | undefined;
+  /** Server name presented and verified, overriding the configured host. */
+  servername?: string | undefined;
+  /** Whether to reject an untrusted server certificate. */
+  rejectUnauthorized?: boolean | undefined;
+  /** Lowest TLS version accepted. */
+  minVersion?: 'TLSv1.2' | 'TLSv1.3' | undefined;
+}
+
+/**
+ * Options for the `log` provider's `options`.
+ *
+ * @since 0.15.0
+ */
+export interface LogMailProviderOptions {
+  /** (`log`) Called with each sent message — a read-back seam for tests/hooks. */
+  sink?: (message: OutgoingMail) => void;
+}
+
+/**
+ * SMTP `options` naming a server to connect to.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpHostOptions {
   /** (`smtp`) SMTP server host. */
-  host?: string;
+  host: string;
   /** (`smtp`) SMTP server port. Default `587`. */
   port?: number;
-  /** (`smtp`) Use an implicit TLS connection. Default `false`. */
+  /**
+   * (`smtp`) Use an implicit TLS connection. Default `false`, except `true`
+   * for port 465 when absent.
+   */
   secure?: boolean;
   /** (`smtp`) SMTP auth credentials. */
   auth?: { user: string; pass: string };
-  /** (`smtp`) Injected transport facade; bypasses the lazy `nodemailer` import. */
-  transport?: ISmtpTransport;
+  /** Never present on the host arm. */
+  transport?: never;
+  /**
+   * (`smtp`) Require an encrypted connection (nodemailer `requireTLS`). When
+   * absent, encryption is required only when `auth` is set and the configured
+   * `host` is not local; never set when `secure` is `true`.
+   *
+   * @since 0.15.0
+   */
+  requireTls?: boolean;
+  /**
+   * (`smtp`) TLS options copied by name into nodemailer's `tls`.
+   *
+   * @since 0.15.0
+   */
+  tls?: SmtpTlsOptions;
   /**
    * (`smtp`) How long to wait for the TCP connection, in milliseconds
-   * (nodemailer `connectionTimeout`; default 120000 ms). Also bounds each
+   * (nodemailer `connectionTimeout`; default 15000 ms). Also bounds each
    * DNS refresh when `dnsTtlMs` is set.
    *
    * @since 0.14.0
@@ -224,14 +297,14 @@ export interface MailProviderOptions {
   connectionTimeoutMs?: number;
   /**
    * (`smtp`) How long to wait for the server's greeting, in milliseconds
-   * (nodemailer `greetingTimeout`).
+   * (nodemailer `greetingTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */
   greetingTimeoutMs?: number;
   /**
    * (`smtp`) How long an idle connection may stay silent, in milliseconds
-   * (nodemailer `socketTimeout`).
+   * (nodemailer `socketTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */
@@ -240,16 +313,58 @@ export interface MailProviderOptions {
    * (`smtp`) Re-resolve the SMTP host through the runtime's DNS at most this
    * often, in milliseconds, and connect to the address found. Absent:
    * nodemailer resolves the host itself and caches the answer for 5 minutes,
-   * so a server that moves to a new address stays unreachable until then.
+   * so a server that moves to a new address stays unreachable until then. An
+   * IP address and `localhost` are not looked up this way.
    *
    * @since 0.14.0
    */
   dnsTtlMs?: number;
-  /**
-   * (`ses` | `sendgrid`) Bound on one send, in milliseconds. Default `15000`.
-   *
-   * @since 0.14.0
-   */
+}
+
+/**
+ * SMTP `options` injecting a transport instead of a server.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpTransportOptions {
+  /** (`smtp`) Injected transport facade; bypasses the lazy `nodemailer` import. */
+  transport: ISmtpTransport;
+  /** Never present on the transport arm. */
+  host?: never;
+  /** Never present on the transport arm. */
+  port?: never;
+  /** Never present on the transport arm. */
+  secure?: never;
+  /** Never present on the transport arm. */
+  auth?: never;
+  /** Never present on the transport arm. */
+  requireTls?: never;
+  /** Never present on the transport arm. */
+  tls?: never;
+  /** Never present on the transport arm. */
+  connectionTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  greetingTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  socketTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  dnsTtlMs?: never;
+}
+
+/**
+ * SMTP `options`: a server to connect to, or an injected transport alone.
+ *
+ * @since 0.15.0
+ */
+export type SmtpMailProviderOptions = SmtpHostOptions | SmtpTransportOptions;
+
+/**
+ * Options for the `ses` provider's `options`.
+ *
+ * @since 0.15.0
+ */
+export interface SesMailProviderOptions {
+  /** (`ses`) Bound on one send, in milliseconds. Default `15000`. @since 0.14.0 */
   requestTimeoutMs?: number;
   /** (`ses`) AWS region for the lazily-loaded client. */
   region?: string;
@@ -259,39 +374,60 @@ export interface MailProviderOptions {
   secretAccessKey?: string;
   /** (`ses`) Injected client facade; bypasses the lazy SDK import. */
   client?: ISesClient;
-  /** (`sendgrid`) SendGrid API key sent as a Bearer token. */
-  apiKey?: string;
   /**
-   * (`sendgrid` | `ses`) Endpoint. For `sendgrid` the full send URL, default
-   * `https://api.sendgrid.com/v3/mail/send`; for `ses` (since 0.14.0) the SES v2
-   * endpoint, default AWS.
+   * (`ses`) Endpoint. The SES v2 endpoint, default AWS.
+   * @since 0.14.0
+   */
+  endpoint?: string;
+}
+
+/**
+ * Options for the `sendgrid` provider's `options`.
+ *
+ * @since 0.15.0
+ */
+export interface SendGridMailProviderOptions {
+  /** (`sendgrid`) SendGrid API key sent as a Bearer token. */
+  apiKey: string;
+  /**
+   * (`sendgrid`) Endpoint. The full send URL, default
+   * `https://api.sendgrid.com/v3/mail/send`.
    */
   endpoint?: string;
   /** (`sendgrid`) Injected `fetch`-shaped function; defaults to global `fetch`. */
   http?: IMailHttp;
-  /** (`log`) Called with each sent message — a read-back seam for tests/hooks. */
-  sink?: (message: OutgoingMail) => void;
+  /** (`sendgrid`) Bound on one send, in milliseconds. Default `15000`. @since 0.14.0 */
+  requestTimeoutMs?: number;
 }
 
 /**
- * Options for the {@linkcode MailPlugin} factory.
+ * Provider-specific options: the union of the four providers' option
+ * objects, selected by the `provider` of the {@linkcode MailPluginOptions}
+ * arm that carries them.
  *
- * @example
- * ```typescript
- * app.register(MailPlugin({
- *   provider: 'smtp',
- *   options: { host: 'smtp.example.com', port: 587, auth: { user, pass } },
- *   defaults: { from: 'noreply@myapp.com' },
- * }));
- * ```
+ * Retained as a named type because it is the parameter type of the internal
+ * provider factory and appears in the package's documented surface; the arm
+ * a configuration takes is selected by `MailPluginOptions`, never by
+ * matching against this union.
+ *
  * @since 0.1.0
  */
-export interface MailPluginOptions {
-  /** Provider backend. Defaults to `'log'`. */
-  provider?: MailProviderType;
-  /** Provider-specific options. */
-  options?: MailProviderOptions;
-  /** Message defaults applied when a message omits the field. */
+export type MailProviderOptions =
+  | LogMailProviderOptions
+  | SmtpMailProviderOptions
+  | SesMailProviderOptions
+  | SendGridMailProviderOptions;
+
+/**
+ * Members every {@linkcode MailPluginOptions} arm shares.
+ *
+ * @since 0.15.0
+ */
+export interface MailPluginSharedOptions {
+  /**
+   * Message defaults applied when a message omits the field. `from` must be
+   * one address, alone or as `"Name" <address>`; refused at creation otherwise.
+   */
   defaults?: { from?: string };
   /**
    * Named body templates available to `sendTemplate` — `{{ variable }}`
@@ -320,6 +456,81 @@ export interface MailPluginOptions {
    */
   events?: MailEventOptions;
 }
+
+/**
+ * The `log` arm: the default backend, which takes no configuration beyond an
+ * optional sink.
+ *
+ * The arm declares a real `options` object rather than `options?: never`
+ * (or a `Record<string, never>`): a never-typed member would bind every
+ * object literal to this arm and report every property of it as
+ * `not assignable to type 'never'`, never naming the offending key. With a
+ * real shape, one unknown key inside another arm's `options` reports once,
+ * on that key.
+ *
+ * @since 0.15.0
+ */
+export interface LogMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. Optional — an omitted provider means `'log'`. */
+  provider?: 'log';
+  /** Provider-specific options. */
+  options?: LogMailProviderOptions;
+}
+
+/**
+ * The `smtp` arm: `options` is required — a host, or an injected transport.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'smtp';
+  /** Provider-specific options. */
+  options: SmtpMailProviderOptions;
+}
+
+/**
+ * The `ses` arm.
+ *
+ * @since 0.15.0
+ */
+export interface SesMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'ses';
+  /** Provider-specific options. */
+  options?: SesMailProviderOptions;
+}
+
+/**
+ * The `sendgrid` arm: `options` is required, with a non-empty `apiKey`.
+ *
+ * @since 0.15.0
+ */
+export interface SendGridMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'sendgrid';
+  /** Provider-specific options. */
+  options: SendGridMailProviderOptions;
+}
+
+/**
+ * Options for the {@linkcode MailPlugin} factory: a union discriminated on
+ * `provider`, so each backend's `options` are checked against that backend's
+ * own shape. The `log` arm keeps `provider` optional, so an omitted provider
+ * still means `'log'` and `MailPlugin()` is unchanged.
+ *
+ * @example
+ * ```typescript
+ * app.register(MailPlugin({
+ *   provider: 'smtp',
+ *   options: { host: 'smtp.example.com', port: 587, auth: { user, pass } },
+ *   defaults: { from: 'noreply@myapp.com' },
+ * }));
+ * ```
+ * @since 0.1.0
+ */
+export type MailPluginOptions =
+  LogMailOptions | SmtpMailOptions | SesMailOptions | SendGridMailOptions;
 
 /**
  * Limits of the mail event delivery. Each listener has its own queue and gets
@@ -363,9 +574,12 @@ export interface MailProvider {
    * Sends one message.
    *
    * @param message - The outgoing mail with a resolved `from`
-   * @throws {Error} If the provider rejects the message
+   * @returns What the backend reported about the message — the refused
+   *   recipients, and the message id when the backend gives one
+   * @throws {Error} If the provider rejects the message — including when it
+   *   refused every recipient
    */
-  send(message: OutgoingMail): Promise<void>;
+  send(message: OutgoingMail): Promise<MailSendResult>;
   /**
    * M70c: reports whether the provider's backend is reachable right now, for
    * the plugin's health indicator.

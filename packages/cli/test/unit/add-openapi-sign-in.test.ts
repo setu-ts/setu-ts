@@ -6,7 +6,7 @@ import { siteUrl } from '../../src/utils/repository-links.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 
 const DIRECTORY = '/work/bookmarks';
-const OPENAPI = "OpenApiPlugin({ errorSchema: 'rfc9457' })";
+const OPENAPI = "OpenApiPlugin({ title: 'bookmarks', errorSchema: 'rfc9457' })";
 const DERIVE = "deriveSecurity: { scheme: 'bearerAuth' }";
 const SCHEME =
   "securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } }";

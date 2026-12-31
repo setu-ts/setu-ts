@@ -11,9 +11,14 @@
  * @since 0.2.0
  */
 
-import type { WebSocketEventSink, WebSocketReadyState } from '@setu-ts/common';
+import type { IWebSocketTransport, WebSocketEventSink, WebSocketReadyState } from '@setu-ts/common';
 import type { WebSocketLike } from '../shared/web-socket-transport.ts';
-import { normalizeFrame, toTransportError } from '../shared/web-socket-transport.ts';
+import {
+  closeWebSocket,
+  exposeBufferedAmount,
+  normalizeFrame,
+  toTransportError,
+} from '../shared/web-socket-transport.ts';
 
 /**
  * The server half of a Workers `WebSocketPair`. Workers sockets are driven with
@@ -159,20 +164,6 @@ export function createDefaultCloudflareWebSocketHost(): CloudflareWebSocketHost 
 export const WORKERS_WS_MAX_MESSAGE_BYTES: number = 32 * 1024 * 1024;
 
 /**
- * Close codes a peer may send, so the adapter may echo them in its reply.
- * Every other code (the reserved 1004, 1005, 1006 and 1015, the unassigned
- * 1016–2999, anything out of range) is answered with 1000: workerd throws for
- * them, and a swallowed throw would leave the peer waiting for a reply.
- */
-function replyCode(code: number): number {
-  const sendable =
-    (code >= 1000 && code <= 1003) ||
-    (code >= 1007 && code <= 1014) ||
-    (code >= 3000 && code <= 4999);
-  return sendable ? code : 1000;
-}
-
-/**
  * Binds a Workers server socket's events to a sink.
  *
  * `accept()` is called first — a Workers socket cannot send or receive until it
@@ -207,21 +198,10 @@ export function bindCloudflareSocketToSink(
     const { code, reason } = event as unknown as { code?: number; reason?: string };
     const received = code ?? 1006;
     if (state === 'open') {
-      const reply = replyCode(received);
       try {
-        socket.close(reply, reason ?? '');
+        closeWebSocket(socket, received, reason ?? '');
       } catch {
-        // close() threw. Under `pedantic_wpt` only 1000 and 3000-4999 are
-        // sendable, so retry once with 1000. Where the runtime replied already
-        // (web_socket_auto_reply_to_close), close() may do nothing or throw;
-        // a throw here and on the retry is ignored.
-        if (reply !== 1000) {
-          try {
-            socket.close(1000, reason ?? '');
-          } catch {
-            // Already replied.
-          }
-        }
+        // The runtime may already have answered the peer's close.
       }
     }
     state = 'closed';
@@ -232,7 +212,7 @@ export function bindCloudflareSocketToSink(
     sink.onError(toTransportError(event));
   });
 
-  sink.onOpen({
+  const transport: IWebSocketTransport = {
     // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return state;
@@ -244,8 +224,10 @@ export function bindCloudflareSocketToSink(
       // State moves only once the call returned: a close that throws (an
       // unsendable code, another request's socket) must leave the peer's
       // close still answered.
-      socket.close(code, reason);
+      closeWebSocket(socket, code, reason);
       if (state === 'open') state = 'closing';
     },
-  });
+  };
+  exposeBufferedAmount(transport, socket);
+  sink.onOpen(transport);
 }

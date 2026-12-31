@@ -34,6 +34,8 @@ export interface FakeRequestOptions {
   ip?: string;
   /** Body to return from `json()`. Defaults to `{}`. */
   body?: unknown;
+  /** The matched route's body limit, as the kernel would have set it. */
+  routeMaxBodyBytes?: number;
 }
 
 /** Create a fake IRequest. */
@@ -49,6 +51,7 @@ function createFakeRequest(opts: FakeRequestOptions = {}): IRequest {
     path,
     headers,
     ...(opts.ip !== undefined && { ip: opts.ip }),
+    ...(opts.routeMaxBodyBytes !== undefined && { routeMaxBodyBytes: opts.routeMaxBodyBytes }),
     json<T = unknown>(): Promise<T> {
       return Promise.resolve((opts.body ?? {}) as T);
     },

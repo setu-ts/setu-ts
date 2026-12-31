@@ -49,6 +49,11 @@ describe('barrel exports', () => {
     expect(typeof barrel.getUploadedFile).toBe('function');
   });
 
+  it('exports getUploadedFiles', () => {
+    expect(barrel.getUploadedFiles).toBeDefined();
+    expect(typeof barrel.getUploadedFiles).toBe('function');
+  });
+
   it('re-exports IStorage type', () => {
     // Type re-export: check that the module has the named import available.
     // This test verifies the export exists at module resolution time.

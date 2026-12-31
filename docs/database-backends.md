@@ -425,32 +425,32 @@ adapter — Memory, Prisma, Drizzle, and cloudflare-plugin's D1 — translates t
 `contains`, `gt`, `gte`, `lt`, `lte`, and `in`, composed with `and` / `or`.
 
 `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances such
-as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored as.
-`where`, `orderBy`, `select` and a write condition name at most 1,000 fields each. Write a
-comparison as a `filter`, which nests up to 50 levels, holds up to 1,000 comparisons and groups, and
-up to 10,000 names in its paths together, below their fields. `undefined`, an array, a plain object,
-a `Map`, a `Set`, a promise, `NaN`, an infinite number and an invalid `Date` are refused with
-`InvalidQueryError` (400) before any query runs. There is no portable equality on a whole array or
-JSON object: filter on a field inside it, or use a native query. A record-key member that is one of
-these, but `undefined`, is refused the same way. The key itself is text, a finite number or a record
-of key columns; a boolean, a bigint, `null`, `undefined`, an array, a `Date`, bytes, a `Map`, a
-`Set` and a promise are refused. To find a `NaN` or an infinite number a PostgreSQL column stores,
-write the value in a native query, as in `score = 'NaN'`; Prisma finds no row when it is a number
-parameter. `null` matches the rows whose field is null on every adapter; a Prisma field that is
-required, or of type `Json?`, refuses it with `InvalidFieldValueError` (400). An instance with a
-field that begins with `$` is refused too, and Prisma takes only a `Date`, bytes, a decimal and an
-instance whose `toJSON()` returns text, a finite number or a boolean, and refuses text that is not
-well-formed Unicode. In a `filter`, Prisma also takes a `prisma.<model>.fields` reference with `gt`,
-`gte`, `lt` and `lte`, and `Prisma.DbNull`, `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and
-`in` on a path inside a JSON field. DynamoDB takes as instances only a `Date` with a declared
-encoding and a `Uint8Array`. DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int`
-field refuses a number that is not whole with `InvalidFieldValueError` (400), but drops the fraction
-in the data of a write. A Prisma `Decimal` field takes at most 1,000 digits on either side of the
-point, and no `_` after it; a `Date` for Prisma has a year from 0000 to 9999, and the lists in the
-data of one Prisma write hold at most 10,000 members together, not counting what is inside a JSON
-value; one field nests at most 1,000 objects and lists; the data names the columns of the model, and
-a relation is refused with `UnknownPayloadFieldError` (400); a time that would not be read back is
-refused, see
+as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored as,
+unless the table's `types` declares the column `'date'`. `where`, `orderBy`, `select` and a write
+condition name at most 1,000 fields each. Write a comparison as a `filter`, which nests up to 50
+levels, holds up to 1,000 comparisons and groups, and up to 10,000 names in its paths together,
+below their fields. `undefined`, an array, a plain object, a `Map`, a `Set`, a promise, `NaN`, an
+infinite number and an invalid `Date` are refused with `InvalidQueryError` (400) before any query
+runs. There is no portable equality on a whole array or JSON object: filter on a field inside it, or
+use a native query. A record-key member that is one of these, but `undefined`, is refused the same
+way. The key itself is text, a finite number or a record of key columns; a boolean, a bigint,
+`null`, `undefined`, an array, a `Date`, bytes, a `Map`, a `Set` and a promise are refused. To find
+a `NaN` or an infinite number a PostgreSQL column stores, write the value in a native query, as in
+`score = 'NaN'`; Prisma finds no row when it is a number parameter. `null` matches the rows whose
+field is null on every adapter; a Prisma field that is required, or of type `Json?`, refuses it with
+`InvalidFieldValueError` (400). An instance with a field that begins with `$` is refused too, and
+Prisma takes only a `Date`, bytes, a decimal and an instance whose `toJSON()` returns text, a finite
+number or a boolean, and refuses text that is not well-formed Unicode. In a `filter`, Prisma also
+takes a `prisma.<model>.fields` reference with `gt`, `gte`, `lt` and `lte`, and `Prisma.DbNull`,
+`Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path inside a JSON field. DynamoDB
+takes as instances only a `Date` with a declared encoding and a `Uint8Array`. DynamoDB, D1, Cosmos
+DB and Bigtable take no bigint. A Prisma `Int` field refuses a number that is not whole with
+`InvalidFieldValueError` (400), but drops the fraction in the data of a write. A Prisma `Decimal`
+field takes at most 1,000 digits on either side of the point, and no `_` after it; a `Date` for
+Prisma has a year from 0000 to 9999, and the lists in the data of one Prisma write hold at most
+10,000 members together, not counting what is inside a JSON value; one field nests at most 1,000
+objects and lists; the data names the columns of the model, and a relation is refused with
+`UnknownPayloadFieldError` (400); a time that would not be read back is refused, see
 [What a refused query returns to the client](./database-errors-health.md#what-a-refused-query-returns-to-the-client).
 A field name in `where`, `orderBy`, `select`, a `filter` or a record key may not be empty, begin
 with `$` or be a reserved name such as `__proto__`; in a `filter` path, the names after the first

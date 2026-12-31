@@ -105,6 +105,38 @@ describe('LogProvider', () => {
     expect(provider.messages[0]?.to).toBe('solo@x.com');
   });
 
+  it('resolves with an empty refusal list and logs replyTo and header NAMES only when present', async () => {
+    const logged: Array<Record<string, unknown>> = [];
+    const provider = new LogProvider({
+      logger: {
+        info: (_message: string, meta: unknown) => {
+          logged.push(meta as Record<string, unknown>);
+        },
+      } as ILogger,
+    });
+    await provider.connect();
+    try {
+      expect(await provider.send(MESSAGE)).toEqual({ rejected: [] });
+      expect(logged[0]).not.toHaveProperty('replyTo');
+      expect(logged[0]).not.toHaveProperty('headers');
+
+      await provider.send({
+        ...MESSAGE,
+        replyTo: 'help@x.com',
+        headers: { 'X-Trace': 't', 'X-Secret': 'do-not-log' },
+      });
+      expect(logged[1]?.replyTo).toBe('help@x.com');
+      // Only the names are logged, never a header value.
+      expect(logged[1]?.headers).toEqual(['X-Trace', 'X-Secret']);
+      expect(JSON.stringify(logged[1])).not.toContain('do-not-log');
+
+      await provider.send({ ...MESSAGE, replyTo: ['r1@x.com', 'r2@x.com'] });
+      expect(logged[2]?.replyTo).toBe('r1@x.com, r2@x.com');
+    } finally {
+      await provider.disconnect();
+    }
+  });
+
   it('rejects a send before connect and after disconnect, recording nothing', async () => {
     // The SMTP and SES providers refuse a send outside connect..disconnect;
     // the log provider recorded it, so a send after app.stop() reported

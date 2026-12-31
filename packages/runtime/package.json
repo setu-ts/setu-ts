@@ -62,6 +62,7 @@
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/testing": "workspace:^",
+    "@setu-ts/websocket-plugin": "workspace:^",
     "@types/deno": "2.7.0",
     "@types/node": "^24",
     "@types/ws": "^8.18.2",

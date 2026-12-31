@@ -237,6 +237,27 @@ describe('loadApp — discovery-time platform bindings', () => {
     }
   });
 
+  it('lists the bindings and variables the project declares', async () => {
+    let seen: Readonly<Record<string, unknown>> = {};
+    await loadApp(
+      '/app',
+      undefined,
+      () =>
+        Promise.resolve({
+          createApp: (env: Readonly<Record<string, unknown>>) => {
+            seen = env;
+            return app;
+          },
+        }),
+      'plugin commands',
+      { bindings: ['DB'], variables: { LEVEL: 'info' } },
+    );
+    expect(Object.keys(seen)).toEqual(['DB', 'LEVEL']);
+    expect(seen['LEVEL']).toBe('info');
+    expect(typeof (seen['DB'] as Record<string, unknown>)['prepare']).toBe('function');
+    expect(Reflect.get(seen, Symbol.toStringTag)).toBeUndefined();
+  });
+
   it('throws if a binding is CALLED, rather than faking I/O', async () => {
     // Discovery must not silently perform I/O against a stub. No discovery path
     // invokes a binding; one that did would be a bug worth hearing about.

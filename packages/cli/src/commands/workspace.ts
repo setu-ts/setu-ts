@@ -1,5 +1,6 @@
 /** Workspace maintenance commands. */
 
+import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -25,7 +26,7 @@ import {
   resolveDir,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { dryRunLine, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import { dryRunLine, logContainerOutcomes, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
   DISCOVERY_MODULE,
   DISCOVERY_SPECIFIER,
@@ -47,6 +48,7 @@ import {
 import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { cliInvocation } from '../templates/project-files.ts';
+import { brokerAddressRefusal } from '../workspace/broker-address.ts';
 import { BROKERS, brokerSpec, getBroker } from '../workspace/transport.ts';
 import { getRpc, RPC_STYLES } from '../workspace/rpc.ts';
 import { planTransportChange, type TransportChange } from '../workspace/rewire.ts';
@@ -236,6 +238,8 @@ function readTransportChange(
         message: `--broker ${spec.name} is not configured by URL: its connection value is read from ${spec.connection.variable} at run time.`,
       };
     }
+    const refusal = brokerAddressRefusal(url, spec.connection.variable);
+    if (refusal !== undefined) return { ok: false, message: refusal };
   }
   return {
     ok: true,
@@ -243,7 +247,7 @@ function readTransportChange(
       kind: 'broker',
       broker: spec.name,
       ...(typeof url === 'string' ? { brokerUrl: url } : {}),
-      ...(client === 'node-redis' ? { redisClient: 'node-redis' as const } : {}),
+      ...(client === undefined ? {} : { redisClient: client }),
     },
   };
 }
@@ -329,11 +333,20 @@ export async function applyTransportChange(
         manifest.manifest.members.map((m) => escapeName(m.name)).join(', ') || 'none'
       }.`,
     );
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
   const reconciliation = await reconcileMembers(deps.fs, dir, manifest.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
+    return EXIT_ERROR;
+  }
+  const newer = await newerCliRefusal(
+    deps.fs,
+    manifest.manifest.members.map((member) => joinPath(dir, MEMBERS_DIR, member.name)),
+    `workspace ${change.kind}`,
+  );
+  if (newer !== undefined) {
+    for (const line of newer) deps.error(line);
     return EXIT_ERROR;
   }
   const already =
@@ -383,7 +396,7 @@ export async function applyTransportChange(
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    logPreloadCreated(deps.log, outcomes, dir);
+    logContainerOutcomes(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {
@@ -400,7 +413,7 @@ export async function applyTransportChange(
       : `${plan.manifest.runtime === 'bun' ? 'bun' : 'npm'} install`;
   deps.log(
     change.kind === 'broker'
-      ? `Switched every member to the ${change.broker} broker. Run \`${install}\` at the workspace root.`
+      ? `${manifest.manifest.broker === change.broker ? `Updated the ${change.broker} settings of every member` : `Switched every member to the ${change.broker} broker`}. Run \`${install}\` at the workspace root.`
       : already
         ? `${escapeName(change.member)} already serves ${change.rpc}; its transport module and packages are up to date. Run \`${install}\` at the workspace root.`
         : `Switched ${escapeName(change.member)} to ${change.rpc}. Run \`${install}\` at the workspace root.`,
@@ -588,7 +601,7 @@ export async function runWorkspaceCommand(
           deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
         );
         for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-        logPreloadCreated(deps.log, outcomes, dir);
+        logContainerOutcomes(deps.log, outcomes, dir);
       } catch (cause) {
         const interrupted = interruptionMessage(cause);
         if (interrupted !== undefined) {

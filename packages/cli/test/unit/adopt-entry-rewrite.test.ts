@@ -136,9 +136,9 @@ describe('adopt entry rewrite', () => {
       fs: {
         ...fs,
         readFile(path) {
-          // Refuse only in the entry-rewrite phase, after the workspace exists;
+          // Refuse only in the entry-rewrite phase, after the workspace's files exist;
           // the journal and copy verification also read the destination earlier.
-          if (path === ENTRY_PATH && fs.has('/work/svc/setu.workspace.json')) {
+          if (path === ENTRY_PATH && fs.has('/work/svc/docker/Dockerfile')) {
             return Promise.reject('read denied');
           }
           return fs.readFile(path);

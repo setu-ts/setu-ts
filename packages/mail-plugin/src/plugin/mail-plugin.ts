@@ -20,10 +20,14 @@ import {
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
+  LogMailProviderOptions,
   MailProvider,
   MailProviderOptions,
   MailProviderType,
   MailTemplate,
+  SendGridMailProviderOptions,
+  SesMailProviderOptions,
+  SmtpMailProviderOptions,
 } from '../interfaces/index.ts';
 import { MailEventSource, resolveMailEventOptions } from '../events/mail-event-source.ts';
 import { MailService } from '../services/mail-service.ts';
@@ -35,11 +39,14 @@ import { SendGridProvider } from '../providers/sendgrid-provider.ts';
 import type { MailPluginOptions } from '../interfaces/index.ts';
 import {
   checks,
+  readDefaultFrom,
   readLogOptions,
   readSendGridOptions,
   readSesOptions,
   readSmtpOptions,
   readTemplates,
+  requireSendGridApiKey,
+  requireSmtpTarget,
 } from '../option-checks.ts';
 import { VERSION } from '../version.ts';
 
@@ -63,21 +70,26 @@ export function createProvider(
   options: MailProviderOptions,
   ctx: IPluginContext,
 ): MailProvider {
+  // `type` selects the arm, so each case reads its own option object: the
+  // union `MailProviderOptions` has no member common to every arm.
   switch (type) {
     case 'log':
-      return new LogProvider(buildLogOptions(options, ctx));
-    case 'smtp':
+      return new LogProvider(buildLogOptions(options as LogMailProviderOptions, ctx));
+    case 'smtp': {
+      const smtp = options as SmtpMailProviderOptions;
       return new SmtpProvider(
         {
-          host: options.host,
-          port: options.port,
-          secure: options.secure,
-          auth: options.auth,
-          transport: options.transport,
-          connectionTimeoutMs: options.connectionTimeoutMs,
-          greetingTimeoutMs: options.greetingTimeoutMs,
-          socketTimeoutMs: options.socketTimeoutMs,
-          dnsTtlMs: options.dnsTtlMs,
+          host: smtp.host,
+          port: smtp.port,
+          secure: smtp.secure,
+          auth: smtp.auth,
+          transport: smtp.transport,
+          requireTls: smtp.requireTls,
+          tls: smtp.tls,
+          connectionTimeoutMs: smtp.connectionTimeoutMs,
+          greetingTimeoutMs: smtp.greetingTimeoutMs,
+          socketTimeoutMs: smtp.socketTimeoutMs,
+          dnsTtlMs: smtp.dnsTtlMs,
         },
         {
           dns: ctx.runtime.dns,
@@ -85,24 +97,29 @@ export function createProvider(
           timing: resolveProbeTiming(ctx.runtime),
         },
       );
-    case 'ses':
+    }
+    case 'ses': {
+      const ses = options as SesMailProviderOptions;
       return new SesProvider({
-        region: options.region,
-        accessKeyId: options.accessKeyId,
-        secretAccessKey: options.secretAccessKey,
-        endpoint: options.endpoint,
-        requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client,
+        region: ses.region,
+        accessKeyId: ses.accessKeyId,
+        secretAccessKey: ses.secretAccessKey,
+        endpoint: ses.endpoint,
+        requestTimeoutMs: ses.requestTimeoutMs,
+        client: ses.client,
         timing: resolveProbeTiming(ctx.runtime),
       });
-    case 'sendgrid':
+    }
+    case 'sendgrid': {
+      const sendgrid = options as SendGridMailProviderOptions;
       return new SendGridProvider({
-        apiKey: options.apiKey,
-        endpoint: options.endpoint,
-        http: options.http,
-        requestTimeoutMs: options.requestTimeoutMs,
+        apiKey: sendgrid.apiKey,
+        endpoint: sendgrid.endpoint,
+        http: sendgrid.http,
+        requestTimeoutMs: sendgrid.requestTimeoutMs,
         timing: resolveProbeTiming(ctx.runtime),
       });
+    }
     default:
       throw new Error(`Unsupported mail provider: ${type as string}`);
   }
@@ -163,7 +180,10 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {TypeError} When `options.interceptors` is not an array of functions
+ * @throws {TypeError} When `options.interceptors` is not an array of functions,
+ *   when an `smtp` configuration names neither `options.host` nor
+ *   `options.transport`, or when a `sendgrid` configuration names no non-empty
+ *   `options.apiKey`
  * @throws {RangeError} When a limit in `options.events` is out of range
  * @since 0.1.0
  */
@@ -174,25 +194,38 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
     DEFAULT_PROVIDER;
   const providerOptions = checks.object('options.options', checked?.options);
   if (providerOptions !== undefined) {
+    // The checks read by name and accept `unknown` values, so the union's
+    // arm for this provider is read through its own input shape.
     switch (providerType) {
       case 'smtp':
-        readSmtpOptions(providerOptions);
+        readSmtpOptions(providerOptions as Record<string, unknown>);
         break;
       case 'ses':
-        readSesOptions(providerOptions);
+        readSesOptions(providerOptions as Record<string, unknown>);
         break;
       case 'sendgrid':
-        readSendGridOptions(providerOptions);
+        readSendGridOptions(providerOptions as Record<string, unknown>);
         break;
       case 'log':
-        readLogOptions(providerOptions);
+        readLogOptions(providerOptions as Record<string, unknown>);
         break;
     }
   }
-  const defaults = checks.object('defaults', checked?.defaults);
-  if (defaults !== undefined) {
-    checks.text('defaults.from', defaults.from);
+  // The shape checks above refuse an empty or non-string host/apiKey when
+  // `options` is present; these refuse the two backends whose target is
+  // missing altogether, including when `options` is missing. A directly
+  // built provider still refuses in `connect()`/its constructor.
+  if (providerType === 'smtp') {
+    requireSmtpTarget(providerOptions);
   }
+  if (providerType === 'sendgrid') {
+    requireSendGridApiKey(providerOptions);
+  }
+  const defaults = checks.object('defaults', checked?.defaults);
+  // Refused at creation with the same text a directly built MailService
+  // refuses its `defaultFrom` with: one helper, so neither entry point can
+  // drift from the other.
+  const defaultFrom = defaults === undefined ? undefined : readDefaultFrom(defaults.from);
   const templates = readTemplates(
     checked?.templates as Readonly<Record<string, unknown>> | undefined,
   );
@@ -240,7 +273,7 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
       // email channel in `notification-plugin` ask the same question, and the
       // cache has to sit where they meet or each caller hits the transport.
       const service = new MailService(provider, engine, {
-        ...buildServiceOptions(defaults),
+        ...buildServiceOptions(defaultFrom),
         ...(interceptors === undefined ? {} : { interceptors }),
         onEvent: (event) => eventSource.dispatch(event),
         probeTiming: resolveProbeTiming(ctx.runtime),
@@ -316,7 +349,7 @@ function resolveViewEngine(
 }
 
 /** Builds {@linkcode LogProvider} options, threading `ctx.logger` and `sink`. */
-function buildLogOptions(options: MailProviderOptions, ctx: IPluginContext): LogProviderOptions {
+function buildLogOptions(options: LogMailProviderOptions, ctx: IPluginContext): LogProviderOptions {
   const result: LogProviderOptions = {};
   if (ctx.logger !== undefined) {
     result.logger = ctx.logger;
@@ -328,11 +361,10 @@ function buildLogOptions(options: MailProviderOptions, ctx: IPluginContext): Log
 }
 
 /** Builds {@linkcode MailService} options without assigning `undefined`. */
-function buildServiceOptions(defaults?: { from?: string }): { defaultFrom?: string } {
+function buildServiceOptions(defaultFrom?: string): { defaultFrom?: string } {
   const result: { defaultFrom?: string } = {};
-  const from = defaults?.from;
-  if (from !== undefined) {
-    result.defaultFrom = from;
+  if (defaultFrom !== undefined) {
+    result.defaultFrom = defaultFrom;
   }
   return result;
 }

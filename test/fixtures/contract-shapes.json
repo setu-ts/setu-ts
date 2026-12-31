@@ -80,6 +80,13 @@
       },
       {
         "kind": "property",
+        "name": "routeMaxBodyBytes",
+        "readonly": true,
+        "optional": true,
+        "signature": "readonly routeMaxBodyBytes?:number|undefined"
+      },
+      {
+        "kind": "property",
         "name": "signal",
         "readonly": false,
         "optional": true,

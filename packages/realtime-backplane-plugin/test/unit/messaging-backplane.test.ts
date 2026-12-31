@@ -91,6 +91,8 @@ describe('isRealtimeFrame', () => {
   it('accepts a well-formed frame of each kind', () => {
     expect(isRealtimeFrame(FRAME)).toBe(true);
     expect(isRealtimeFrame({ ...FRAME, kind: 'sse-channel' })).toBe(true);
+    expect(isRealtimeFrame({ ...FRAME, kind: 'ws-room-close', data: '' })).toBe(true);
+    expect(isRealtimeFrame({ ...FRAME, kind: 'sse-channel-close', data: '' })).toBe(true);
     expect(isRealtimeFrame({ ...FRAME, binary: true })).toBe(true);
     expect(isRealtimeFrame({ ...FRAME, exceptId: 'conn-1' })).toBe(true);
     expect(isRealtimeFrame({ ...FRAME, exceptId: 'conn-1', exceptIds: ['conn-2'] })).toBe(true);
@@ -103,8 +105,9 @@ describe('isRealtimeFrame', () => {
     expect(isRealtimeFrame(undefined)).toBe(false);
   });
 
-  it('rejects an unknown kind', () => {
+  it('rejects an unknown kind, including a misspelled close kind', () => {
     expect(isRealtimeFrame({ ...FRAME, kind: 'other' })).toBe(false);
+    expect(isRealtimeFrame({ ...FRAME, kind: 'ws-room-closed' })).toBe(false);
   });
 
   it('rejects a frame with a missing or mistyped field', () => {

@@ -9,7 +9,7 @@
 import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 
 export const backplane = RealtimeBackplanePlugin({
-  transport: 'redis', url: 'redis://localhost:6379', topic: 'setu-ts.realtime',
+  transport: 'redis', url: 'redis://localhost:6379', topic: 'shop.realtime',
 });
 ```
 

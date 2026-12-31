@@ -398,6 +398,16 @@ optionCases<RouteDefinition>('RouteDefinition', {
     errorClass: RouteRegistrationError,
     build: (value) => route({ handler, version: value as string }),
   },
+  maxBodyBytes: {
+    // A present member is read as required, so `undefined` is refused too. The
+    // bound is a safe integer from 1, so zero, negative and fraction are refused
+    // even though a plain number check accepts them.
+    kind: 'number',
+    control: 1024,
+    refuseAlso: ['zero', 'negative', 'fraction'],
+    errorClass: RouteRegistrationError,
+    build: (value) => route({ handler, maxBodyBytes: value as number }),
+  },
 });
 
 optionCases<RouteMiddlewareGroups>('RouteMiddlewareGroups', {

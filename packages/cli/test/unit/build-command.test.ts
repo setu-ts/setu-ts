@@ -204,7 +204,7 @@ it('runs help without a project; dispatcher rejects extras and unknown flags', a
 
 it('refuses workspace roots, nonprojects and malformed manifests before bundling', async () => {
   const h = harness({ '/ws/package.json': '{"workspaces":[]}', '/bad/package.json': '{' });
-  expect(await h.run({ dir: '/ws' })).toBe(2);
+  expect(await h.run({ dir: '/ws' })).toBe(1);
   expect(h.error.text()).toContain('--dir apps/<member>');
   expect(await h.run({ dir: '/missing' })).toBe(1);
   expect(h.error.text()).toContain('holds no deno.json');
@@ -219,7 +219,7 @@ it.each([
   [{ '/app/wrangler.toml': '' }, 'wrangler deploy'],
 ])('refuses other runtime targets with their own command', async (seed, command) => {
   const h = harness(seed);
-  expect(await h.run()).toBe(2);
+  expect(await h.run()).toBe(1);
   expect(h.error.text()).toContain(command);
   expect(h.bundle).not.toHaveBeenCalled();
 });
@@ -236,7 +236,7 @@ it.each([false, true])(
       error.text(),
     ).toBe(0);
     const writes = fs.projectWrites.length;
-    expect(await runCli(['build', '--dir', '/work/shop'], deps)).toBe(2);
+    expect(await runCli(['build', '--dir', '/work/shop'], deps)).toBe(1);
     expect(error.text()).toContain(
       'setu build supports Node projects; for bun, run bun run start.',
     );
@@ -339,7 +339,7 @@ it('refuses an unknown SETU_SOURCE_MAPS value before building', async () => {
     const h = harness({ '/app/dist/old.js': '' });
     vi.stubEnv('SETU_SOURCE_MAPS', value);
     const remove = vi.spyOn(h.fs, 'rm');
-    expect(await h.run()).toBe(2);
+    expect(await h.run()).toBe(1);
     // The echoed value in the assertion, not any substring: 'on' occurs inside
     // "only", so dropping the echo would pass for that row.
     expect(h.error.text()).toContain(`SETU_SOURCE_MAPS accepts only 'off' (or no value)`);

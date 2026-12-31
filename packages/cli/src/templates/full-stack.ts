@@ -15,6 +15,7 @@
 import type { TargetRuntime } from '../constants.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { AppFactoryRenderContext, LocalImport, TemplateDefinition } from './registry.ts';
+import { WORKERS_CLIENT_ADDRESS } from './workers-client-address.ts';
 import {
   seamFiles,
   seamLocalImports,
@@ -41,6 +42,21 @@ import {
 import { SWAGGER_UI_DIST_VERSION } from './swagger-version.ts';
 import { defaultLogger } from './logger.ts';
 import { siteUrl } from '../utils/repository-links.ts';
+
+/** Reads the proxies a project on its own server trusts. */
+const TRUSTED_PROXIES_SETUP = `      const trustedProxies = config.get<string>('TRUSTED_PROXIES', { default: '' })
+        .split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+      const forwardedHost = config.get<string>('TRUST_FORWARDED_HOST', { default: '' });
+      if (forwardedHost !== '' && forwardedHost !== 'false' && forwardedHost !== 'true') {
+        throw new Error("TRUST_FORWARDED_HOST must be 'true', 'false' or empty");
+      }
+      const trustForwardedHost = forwardedHost === 'true';
+      if (trustForwardedHost && trustedProxies.length === 0) {
+        throw new Error(
+          'TRUST_FORWARDED_HOST=true needs TRUSTED_PROXIES: list the proxies that overwrite X-Forwarded-Host',
+        );
+      }
+`;
 
 /**
  * Framework packages the emitted `app/` tree imports.
@@ -92,6 +108,11 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
       ? "{ signInPage: '/login' }"
       : `{ signInPage: '/login', exclude: [...${csrfExclude}] }`;
 
+  const openapi = [
+    ...(context.apiTitle === undefined ? [] : [`title: '${context.apiTitle}'`]),
+    ...(context.swaggerAssets === 'cdn' ? ["swagger: { assets: 'cdn' }"] : []),
+  ].join(', ');
+
   // The RETURN TYPE annotation is X5-2's whole fix, and it is load-bearing
   // rather than decorative. TypeScript does NOT apply excess-property checking
   // to an object literal returned from a contextually-typed callback, so
@@ -133,19 +154,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
   // call, and a generated project must pass its OWN \`prettier --check\` (M63).
   return `
     (config): FullStackStarterOptions => {
-      const trustedProxies = config.get<string>('TRUSTED_PROXIES', { default: '' })
-        .split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
-      const forwardedHost = config.get<string>('TRUST_FORWARDED_HOST', { default: '' });
-      if (forwardedHost !== '' && forwardedHost !== 'false' && forwardedHost !== 'true') {
-        throw new Error("TRUST_FORWARDED_HOST must be 'true', 'false' or empty");
-      }
-      const trustForwardedHost = forwardedHost === 'true';
-      if (trustForwardedHost && trustedProxies.length === 0) {
-        throw new Error(
-          'TRUST_FORWARDED_HOST=true needs TRUSTED_PROXIES: list the proxies that overwrite X-Forwarded-Host',
-        );
-      }
-      return {${context.runtimeOptions === undefined ? '' : `\n        runtime: ${context.runtimeOptions},`}
+${runtime === 'cloudflare-workers' ? '' : TRUSTED_PROXIES_SETUP}      return {${context.runtimeOptions === undefined ? '' : `\n        runtime: ${context.runtimeOptions},`}
         reactRouter: {
           // Production entries pass the compiled server build as a MODULE so
           // bundling cannot relocate a path relative to import.meta.url.
@@ -201,10 +210,14 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
               reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development',
             },
           },
-          ...(trustedProxies.length > 0
+          ${
+            runtime === 'cloudflare-workers'
+              ? `${WORKERS_CLIENT_ADDRESS},`
+              : `...(trustedProxies.length > 0
             ? { ipSecurity: { trustProxy: true, trustedProxies, trustForwardedHost } }
-            : {}),
-        },${context.swaggerAssets === 'cdn' ? "\n        openapi: { swagger: { assets: 'cdn' } }," : ''}
+            : {}),`
+          }
+        },${openapi === '' ? '' : `\n        openapi: { ${openapi} },`}
       };
     },
     { env${config} },

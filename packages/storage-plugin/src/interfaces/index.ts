@@ -14,7 +14,15 @@
  * @module
  */
 
-import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import type {
+  ByteRange,
+  ListObjectsOptions,
+  ListObjectsResult,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  StorageObjectDetails,
+} from '@setu-ts/common';
 
 // ── Provider type discriminant ────────────────────────────────────────────
 
@@ -182,7 +190,9 @@ export interface S3ProviderOptions {
    * producer waits on backpressure the bound must cover sending about
    * 20 MiB. A demanded chunk the producer holds for the bound fails as a
    * source stall (`408`), not a backend fault. An injected backend's
-   * `putStream` is bounded from its last read of the body.
+   * `putStream` is bounded from its last read of the body. For `getStream`,
+   * it bounds each wait for the next chunk; the time the consumer takes
+   * between reads does not count. An injected S3 backend bounds its own streams.
    *
    * @default 30000
    * @since 0.14.0
@@ -231,7 +241,9 @@ export interface GcsProviderOptions {
    * it restarts on each chunk read from the producer, each chunk the SDK
    * write stream accepts and each `progress` event it emits. A demanded
    * chunk the producer holds for the bound fails as a source stall
-   * (`408`), not a backend fault.
+   * (`408`), not a backend fault. For `getStream`, it bounds each wait for the
+   * next chunk; the time the consumer takes between reads does not count. A
+   * stream of an injected client that only emits events is not bounded.
    *
    * @default 30000
    * @since 0.14.0
@@ -261,7 +273,9 @@ export interface AzureBlobProviderOptions {
    * Bound on each backend call, in milliseconds: a read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `getStream`, it bounds each wait for the next chunk; the time the
+   * consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -310,9 +324,41 @@ export interface IS3Backend {
   delete(path: string, signal?: AbortSignal): Promise<boolean>;
   /** `signal` aborts the presence check when the provider's bound expires (since 0.14.0). */
   head(path: string, signal?: AbortSignal): Promise<boolean>;
-  getSignedUrl(path: string, expiresIn: number): Promise<string>;
+  /**
+   * `downloadName` (since 0.15.0) is the name a browser saves the object
+   * under; an own backend must honour it or reject rather than sign a URL
+   * that ignores it.
+   */
+  getSignedUrl(path: string, expiresIn: number, downloadName?: string): Promise<string>;
   /** `signal` (since 0.14.0) aborts obtaining the stream when the bound expires. */
   getStream(path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Reports an object's details, or `null` when absent; metadata names in
+   * lower case. `signal` (since 0.15.0) aborts the call when the bound
+   * expires.
+   */
+  stat?(path: string, signal?: AbortSignal): Promise<StorageObjectDetails | null>;
+  /**
+   * Lists one page in key order. `signal` (since 0.15.0) aborts the call
+   * when the bound expires.
+   */
+  list?(options?: ListObjectsOptions, signal?: AbortSignal): Promise<ListObjectsResult>;
+  /**
+   * Streams the given byte range, or `null` when absent. `signal` (since
+   * 0.15.0) aborts obtaining the stream when the bound expires.
+   */
+  getRange?(
+    path: string,
+    range: ByteRange,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Copies an object, keeping content type and metadata and replacing the
+   * target; `false` when the source is absent. Copying onto itself returns
+   * whether the object exists and changes nothing. `signal` (since 0.15.0)
+   * aborts the call when the bound expires.
+   */
+  copy?(from: string, to: string, signal?: AbortSignal): Promise<boolean>;
   /** Signs an upload and enforces the requested options. @since 0.14.0 */
   getSignedUploadUrl?(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload>;
   /** Uploads the body incrementally and cleans up on stream failure. @since 0.14.0 */
@@ -372,15 +418,17 @@ export interface UploadedFile {
   /** The form field name the file was uploaded under (Content-Disposition `name="…"`). */
   readonly name: string;
   /**
-   * The client-provided original file name (Content-Disposition `filename="…"`).
-   * Always present: since M94b a part carrying NO `filename` under the field
-   * name is a plain form value, not an upload (an empty `filename=""` — an
-   * empty file input — still is one).
+   * The client-provided original file name (Content-Disposition `filename="…"`,
+   * with a `"` the browser sent as `%22` put back). An EMPTY name is not an
+   * upload: a browser sends `filename=""` for a file field left empty, and
+   * the middleware leaves that part out whatever bytes travelled with it, so
+   * no stored upload carries one. `filename` and `mimeType` are what the
+   * client sent and are never checked — treat both as untrusted input.
    */
   readonly filename: string;
   /** File bytes. */
   readonly data: Uint8Array;
-  /** MIME type reported by the client. */
+  /** The MIME type the client reported. Never checked; see {@linkcode filename}. */
   readonly mimeType: string;
   /** File size in bytes. */
   readonly size: number;
@@ -483,7 +531,10 @@ export interface StorageProvider {
    * @param options - URL validity
    * @returns The signed URL
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string>;
+  getSignedUrl(
+    path: string,
+    options: { expiresIn: number; downloadName?: string },
+  ): Promise<string>;
   /**
    * Omit this member for the service's buffered fallback over {@linkcode get}.
    * An implemented member returns `null` only for a missing object;
@@ -502,6 +553,57 @@ export interface StorageProvider {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void>;
+  /**
+   * Reports an object's details, or `null` when absent. Metadata names
+   * are in lower case; `metadata` is `{}` when the object has none.
+   *
+   * @param path - Object path/key
+   * @returns The object's details, or `null`
+   * @since 0.15.0
+   */
+  stat?(path: string): Promise<StorageObjectDetails | null>;
+  /**
+   * Lists one page of objects in UTF-8 byte order of key. The `cursor`
+   * in both directions is the provider's own opaque cursor; `StorageService`
+   * wraps it with the asked prefix.
+   *
+   * @param options - Prefix, page size and the provider's own cursor
+   * @returns One page, with the provider's own cursor when more follow
+   * @since 0.15.0
+   */
+  list?(options?: ListObjectsOptions): Promise<ListObjectsResult>;
+  /**
+   * Streams the given byte range, or `null` when absent. A `start` at
+   * or past the object's size rejects with a `416`-hinted error.
+   *
+   * @param path - Object path/key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @since 0.15.0
+   */
+  getRange?(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Copies an object, keeping content type and metadata and replacing
+   * the target. Returns `false` when the source is absent; copying an
+   * object onto itself returns whether it exists and changes nothing.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  copy?(from: string, to: string): Promise<boolean>;
+  /**
+   * Moves an object, removing the source. Returns `false` when the
+   * source is absent; moving an object onto itself returns whether it
+   * exists and never deletes it.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  move?(from: string, to: string): Promise<boolean>;
   /**
    * M70c: reports whether the provider's backend is reachable right now, for
    * the plugin's health indicator.

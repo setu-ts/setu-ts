@@ -48,19 +48,19 @@ ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
   @setu-ts/decorator-plugin use `@OnMessage(event)` or bare `@OnMessage` for fallback.
 - A valid frame id requests an ack. From @setu-ts/common, `sendEvent(conn, event, data)` pushes an
   event. Return `NO_ACKNOWLEDGEMENT` after answering manually.
-- Exact paths; pass variables in the query. Factories resolve at `onInit`.
+- Exact paths, no `:id`; use the query. Factories resolve at `onInit`.
 - Without adapter upgrades, `available` is false and `route` throws `WebSocketUnavailableError`.
-- `room` creates; `peek` only looks up. Close leaves rooms.
-- `heartbeatMs` and `idleTimeoutMs` default to 0. Idle needs heartbeat. Nonempty heartbeat echoes
-  skip handlers. Opt out per route with `heartbeat: false`. Excess `maxConnections` upgrades
-  get 503.
-- Rooms are local without a backplane. With one, sizes and `except` stay per replica.
+- `room` creates; `peek` only looks up. Rooms can be closed.
+- `heartbeatMs` and `idleTimeoutMs` default to 0; idle needs heartbeat. `heartbeat: false` opts a
+  route out. Excess `maxConnections` upgrades get 503.
+- Messages wait for an async `onOpen`. If it fails, the connection closes 1011.
+- Rooms are local without a backplane; with one, sizes and `except` stay per replica.
 - Workers rooms need a link-capable backplane, such as a Durable Object. Without one, `room`/`peek`
   throw `WebSocketRoomsUnavailableError`.
 
 ## Other options
 
 - `maxMessageBytes` defaults to 1 MiB (0 off). Oversize closes 1009; on Node and Bun `onClose`
-  gets 1006.
+  gets 1006. `maxBufferedBytes` (16 MiB) closes a slow reader, 1013.
 - `options.guards` vet upgrades; `protocols` selects a subprotocol.
 - `behaviors` wrap messages.

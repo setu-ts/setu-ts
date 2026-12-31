@@ -152,7 +152,12 @@ describe('MailService interceptors — order, chaining, and validation', () => {
     await svc.send({ to: 'to@x.com', subject: 'Hi' });
 
     expect(provider.sent[0]?.attachments).toEqual([
-      { filename: 'note.txt', content: new TextEncoder().encode('hello') },
+      {
+        filename: 'note.txt',
+        content: new TextEncoder().encode('hello'),
+        // String content is UTF-8; the filename's text/* mapping announces it.
+        contentType: 'text/plain; charset=utf-8',
+      },
     ]);
   });
 

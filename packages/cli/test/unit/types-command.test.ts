@@ -95,7 +95,7 @@ describe('setu types', () => {
     ['--output without a value', ['--output'], '--output requires a value'],
     ['an absolute output', ['--output', '/tmp/x.ts'], 'must be a relative .ts path'],
     ['another extension', ['--output', 'x.js'], 'must be a relative .ts path'],
-    ['a path outside the project', ['--output', '../x.ts'], '/x.ts'],
+    ['a path outside the project', ['--output', '../x.ts'], 'must be a relative .ts path'],
   ])('refuses %s as a usage error', async (_case, argv, message) => {
     const h = harness();
     expect(await h.run(argv)).toBe(2);

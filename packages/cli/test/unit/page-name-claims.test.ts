@@ -100,12 +100,25 @@ describe('findNameConflict for a module page', () => {
         true,
       )?.claimedBy,
     ).toBe('the installed plugin @setu-ts/react-router-plugin');
+    // Under a page router a module's routes are below /api, so the plugin's path stays free.
     expect(
-      findNameConflict('module', 'health', new Set(['health-plugin']), {}, []),
+      findNameConflict(
+        'module',
+        'health',
+        new Set(['health-plugin', 'react-router-plugin']),
+        {},
+        [],
+      ),
     ).toBeUndefined();
-    expect(
-      findNameConflict('controller', 'health', new Set(['health-plugin']), {}, [], undefined, true),
-    ).toBeUndefined();
+  });
+
+  it.each(['module', 'controller'])('refuses a %s on a path a plugin serves', (schematic) => {
+    expect(findNameConflict(schematic, 'health', new Set(['health-plugin']), {}, [])).toMatchObject(
+      {
+        claimedBy: 'the installed plugin @setu-ts/health-plugin',
+        resource: 'the HTTP path /health',
+      },
+    );
   });
 });
 

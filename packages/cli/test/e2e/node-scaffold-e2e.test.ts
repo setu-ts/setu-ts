@@ -303,7 +303,7 @@ describe('a scaffolded npm project runs its own scripts', () => {
           ...result,
           status: 200,
           json: true,
-          body: '{"items":[]}',
+          body: '{"items":[],"total":0}',
         });
       },
     );

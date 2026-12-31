@@ -564,6 +564,7 @@ allowlist for baggage before forwarding it.
 | `parseEventFrame`                     | function  |
 | `parseFormBody`                       | function  |
 | `parseJsonBody`                       | function  |
+| `parseMailAddress`                    | function  |
 | `parsePagePath`                       | function  |
 | `parsePublishOptions`                 | function  |
 | `parseTraceparentToContext`           | function  |
@@ -765,6 +766,7 @@ allowlist for baggage before forwarding it.
 | `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
 | `BulkheadPolicy`                      | interface |
+| `ByteRange`                           | interface |
 | `CacheControlDirective`               | interface |
 | `CacheDiagnosticsRecord`              | interface |
 | `CacheDiagnosticsResponse`            | interface |
@@ -991,10 +993,13 @@ allowlist for baggage before forwarding it.
 | `IWorkerPool`                         | interface |
 | `JobStateRecord`                      | interface |
 | `JwtSignOptions`                      | interface |
+| `ListObjectsOptions`                  | interface |
+| `ListObjectsResult`                   | interface |
 | `LocalDiagnosticsListenerOptions`     | interface |
 | `MailAttachment`                      | interface |
 | `MailEnvelope`                        | interface |
 | `MailMessage`                         | interface |
+| `MailSendResult`                      | interface |
 | `MaskOptions`                         | interface |
 | `MessageMetadata`                     | interface |
 | `MetricConfig`                        | interface |
@@ -1018,6 +1023,7 @@ allowlist for baggage before forwarding it.
 | `PageDataRequest`                     | interface |
 | `PageResult`                          | interface |
 | `ParsedBatchBounds`                   | interface |
+| `ParsedMailAddress`                   | interface |
 | `ParsedPublishOptions`                | interface |
 | `ParsedTraceparent`                   | interface |
 | `PendingSignIn`                       | interface |
@@ -1049,6 +1055,7 @@ allowlist for baggage before forwarding it.
 | `RealtimeFrame`                       | interface |
 | `RealtimeGaugeReading`                | interface |
 | `RealtimeHandlerErrorReporterOptions` | interface |
+| `RealtimeLinkChange`                  | interface |
 | `RealtimeObservationCollectorInit`    | interface |
 | `ReconnectSupervisorOptions`          | interface |
 | `RecurringOptions`                    | interface |
@@ -1112,6 +1119,8 @@ allowlist for baggage before forwarding it.
 | `StorageDiagnosticsRecord`            | interface |
 | `StorageDiagnosticsResponse`          | interface |
 | `StorageDiagnosticsSnapshot`          | interface |
+| `StorageObjectDetails`                | interface |
+| `StorageObjectSummary`                | interface |
 | `StoredNotification`                  | interface |
 | `StreamOptions`                       | interface |
 | `SubscribeOptions`                    | interface |

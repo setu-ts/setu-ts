@@ -12,6 +12,7 @@
  * @module
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   IRealtimeConnectionLink,
   IRealtimeLinkBackplane,
@@ -25,7 +26,11 @@ export const FOREIGN_IO = 'Cannot perform I/O on behalf of a different request';
 
 /** Which request is running, and every foreign-I/O attempt made. */
 export class RequestWorld {
-  current: string | undefined;
+  readonly #owners = new AsyncLocalStorage<string>();
+
+  get current(): string | undefined {
+    return this.#owners.getStore();
+  }
   readonly violations: string[] = [];
 
   /**
@@ -35,13 +40,7 @@ export class RequestWorld {
    * @returns What `fn` returns
    */
   run<T>(owner: string, fn: () => T): T {
-    const previous = this.current;
-    this.current = owner;
-    try {
-      return fn();
-    } finally {
-      this.current = previous;
-    }
+    return this.#owners.run(owner, fn);
   }
 
   /**

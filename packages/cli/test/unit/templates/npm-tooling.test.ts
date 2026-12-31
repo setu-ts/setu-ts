@@ -19,8 +19,8 @@ describe('npm tooling files', () => {
     expect(eslint).toContain(`'.react-router/'`);
 
     const prettierignore = contentsOf(files, '.prettierignore').split('\n');
-    expect(prettierignore).toContain('build/');
-    expect(prettierignore).toContain('.react-router/');
+    expect(prettierignore).toContain('/build/');
+    expect(prettierignore).toContain('/.react-router/');
   });
 
   it('emits no generated-directory ignore when a template has none', () => {

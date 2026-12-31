@@ -107,7 +107,7 @@ for (const style of ['functional', 'class-based'] as const) {
         expect(config).toContain('registerModules(app.router, app.services);');
         expect(config).not.toContain('registerGeneratedRoutes');
         const flat = await cli('g', 'controller', 'loose');
-        expect(flat.code, flat.output).toBe(2);
+        expect(flat.code, flat.output).toBe(1);
         const scoped = await cli('g', 'controller', 'parcels', '--module', 'shipment');
         expect(scoped.code, scoped.output).toBe(0);
         await nodeFs.mkdir(`${project}/src/modules/shipment/controllers`);

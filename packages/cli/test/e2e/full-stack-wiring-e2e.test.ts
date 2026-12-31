@@ -143,7 +143,7 @@ it(
       }
       expect(await cli(['check', '--dir', project]), output.join('\n')).toBe(0);
       // Modular from the start (M130): a top-level route asks for its module.
-      expect(await cli(['g', 'route', 'products', '--dir', project]), output.join('\n')).toBe(2);
+      expect(await cli(['g', 'route', 'products', '--dir', project]), output.join('\n')).toBe(1);
       expect(output.join('\n')).toContain('pass --module <name> (existing: products)');
       // A real page collision, read through the real `react-router routes`: a
       // page at /api/orders would be shadowed by the orders module's /api routes.

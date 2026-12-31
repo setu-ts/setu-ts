@@ -114,6 +114,66 @@ All notable changes to this project are documented here. The format follows
   and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
   optional schema, or one with a default, accepts a request without a body
   ([upgrade step](docs/upgrading.md#handle-lists-and-empty-requests-in-validatequery-and-validatebody)).
+- **BREAKING — mail-plugin** (#675) — `MailPluginOptions` checks `options` against the chosen
+  provider. SMTP without `host` or `transport`, and SendGrid without `apiKey`, are refused when the
+  plugin is created ([upgrade step](docs/upgrading.md#give-mailplugin-the-options-of-its-provider)).
+- **BREAKING — mail-plugin, common** (#675) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
+  address each, with an optional name; several people go in a list. Anything else is refused with a
+  `TypeError` ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
+- **BREAKING — mail-plugin** (#675) — With `auth`, SMTP needs an encrypted connection unless the
+  host is `localhost`, `127.0.0.1` or `::1`. `requireTls` decides otherwise, and port 465 is
+  encrypted from the start
+  ([upgrade step](docs/upgrading.md#encrypt-smtp-logins-or-turn-requiretls-off)).
+- **BREAKING — mail-plugin** (#675) — SMTP waits 15 seconds for a connection, a greeting and each
+  answer (`socketTimeoutMs`); the connection wait was two minutes and the answer wait ten
+  ([upgrade step](docs/upgrading.md#raise-sockettimeoutms-for-a-slow-smtp-server)).
+- **BREAKING — storage-plugin** (#675) — The local provider refuses a key with an empty part, such
+  as `a//b` or `a/`, with a 400
+  ([upgrade step](docs/upgrading.md#write-local-storage-keys-such-as-ab-without-the-empty-part)).
+- **BREAKING — storage-plugin** (#675) — Every provider refuses `metadata` that cannot travel in a
+  header, with a 400 that names the rule
+  ([upgrade step](docs/upgrading.md#use-plain-ascii-in-storage-metadata)).
+- **BREAKING — notification-plugin** (#675) — `send()` with a channel name that is not configured
+  rejects before any channel is called
+  ([upgrade step](docs/upgrading.md#name-only-configured-channels-in-send)).
+- **BREAKING — storage-plugin** (#675) — A file field left empty is no upload: `getUploadedFile`
+  returns `undefined` ([upgrade step](docs/upgrading.md#handle-undefined-from-getuploadedfile)).
+- **BREAKING — storage-plugin** (#675) — A storage outage no longer turns `/ready` to 503; `/health`
+  still shows it ([upgrade step](docs/upgrading.md#keep-ready-watching-storage-if-you-rely-on-it)).
+- **BREAKING — static-plugin** (#675) — Every file is sent with
+  `public, max-age=0, must-revalidate`. File names no longer decide; `cacheControl` opts into a long
+  cache ([upgrade step](docs/upgrading.md#set-cachecontrol-for-hashed-files)).
+- **BREAKING — static-plugin** (#675) — A folder asked for without its closing slash, such as
+  `/docs`, redirects to `/docs/`
+  ([upgrade step](docs/upgrading.md#ask-for-docs-not-docs-or-follow-the-redirect)).
+- **BREAKING — auth-plugin** (#675) — `PasswordHasher` writes scrypt hashes; stored PBKDF2 hashes
+  keep working. `iterations` now needs `algorithm: 'pbkdf2'`
+  ([upgrade step](docs/upgrading.md#prepare-for-the-scrypt-hashes-of-passwordhasher)).
+- **BREAKING — graphql-plugin** (#675) — `graphiql` and `introspection` are off by default when
+  `NODE_ENV` is `production`
+  ([upgrade step](docs/upgrading.md#set-graphiql-and-introspection-where-production-needs-them)).
+- **BREAKING — graphql-plugin** (#675) — With `application/graphql-response+json`, a variable or
+  argument the schema refuses answers `400`, not `200`
+  ([upgrade step](docs/upgrading.md#expect-bad_user_input-with-status-400-for-refused-graphql-values)).
+- **BREAKING — websocket-plugin** (#675) — An `onOpen` that throws or rejects closes the connection
+  with `1011`
+  ([upgrade step](docs/upgrading.md#catch-errors-inside-onopen-to-keep-a-connection-open)).
+- **BREAKING — websocket-plugin** (#675) — `heartbeatPayload` has no default outside Workers: Node,
+  Bun and Deno use protocol pings
+  ([upgrade step](docs/upgrading.md#set-heartbeatpayload-for-clients-that-expect-the-text-ping)).
+- **BREAKING — websocket-plugin** (#675) — A connection with more than 16 MiB of unsent data is
+  closed with `1013`
+  ([upgrade step](docs/upgrading.md#set-maxbufferedbytes-for-clients-that-fall-far-behind)).
+- **BREAKING — common** (#675) — `SseChannel` requires `close()` and `members()`
+  ([upgrade step](docs/upgrading.md#add-close-and-members-to-your-own-ssechannel)).
+- **BREAKING — common** (#675) — `WebSocketRoom` requires `close()` and `members()`
+  ([upgrade step](docs/upgrading.md#add-close-and-members-to-your-own-websocketroom)).
+- **BREAKING — websocket-plugin** (#675) — A route path with a parameter, such as `/ws/:id`, is
+  refused; it never matched
+  ([upgrade step](docs/upgrading.md#move-path-parameters-such-as-wsid-to-the-query)).
+- **BREAKING — websocket-plugin** (#675) — When an event handler throws a 4xx `HttpError`, the reply
+  also carries its message and `details`
+  ([upgrade step](docs/upgrading.md#check-the-text-of-a-4xx-httperror-in-event-handlers)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -570,6 +630,24 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
   `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
   ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
+- **BREAKING — cli** (#675) — `setu add`, `generate app`, `workspace broker` and `workspace rpc`
+  stop when the CLI is newer than the project's packages, and name the command that runs the
+  matching version ([upgrade step](docs/upgrading.md#run-setu-in-the-version-your-project-uses)).
+- **BREAKING — cli** (#675) — A command exits `1` when this project refuses it and `2` only for a
+  command that is wrong in every project; several refusals moved from `2` to `1`
+  ([upgrade step](docs/upgrading.md#expect-exit-1-when-the-project-refuses-a-command)).
+- **BREAKING — cli** (#675) — `--broker-url` and `setu.workspace.json` take a broker address with
+  only a scheme, host, port and path
+  ([upgrade step](docs/upgrading.md#move-a-broker-address-out-of-setuworkspacejson)).
+- **BREAKING — cli** (#675) — A module's `index.ts` registers its controllers through a typed list,
+  so `setu check` reports the older file until `setu sync` rewrites it
+  ([upgrade step](docs/upgrading.md#rewrite-the-module-indexes-with-setu-sync)).
+- **BREAKING — cli** (#675) — `src/modules/index.ts` exports `MODULE_CONTROLLERS` and
+  `MODULE_SERVICES` only while a module has no `@Module` declaration
+  ([upgrade step](docs/upgrading.md#remove-module_controllers-and-module_services)).
+- **BREAKING — cli** (#675) — `setu check` warns about a plugin that cannot work on Cloudflare
+  Workers (`setu.W011`) and a `@Gateway` class nothing serves (`setu.W012`), so `--strict` runs can
+  fail ([upgrade step](docs/upgrading.md#repair-what-setuw011-and-setuw012-name)).
 
 ### Added
 
@@ -588,6 +666,47 @@ All notable changes to this project are documented here. The format follows
   query name; `ctx.query` still holds the last.
 - **validation-plugin** (#674) — `maxErrors`, and a third argument for a custom formatter,
   `ValidationErrorInfo`, with the part of the request and the number of errors left out.
+- **mail-plugin, common** (#675) — A mail template may have its own `subject`, used when
+  `sendTemplate` gets none, and placeholders read nested data such as `{{ user.name }}`.
+- **mail-plugin** (#675) — Option types: `LogMailOptions`, `SmtpMailOptions`, `SesMailOptions`,
+  `SendGridMailOptions` and `MailPluginSharedOptions`; for `options` alone,
+  `LogMailProviderOptions`, `SmtpMailProviderOptions` (`SmtpHostOptions` or `SmtpTransportOptions`),
+  `SesMailProviderOptions` and `SendGridMailProviderOptions`.
+- **kernel, decorator-plugin, runtime, http-security-plugin, common** (#675) — `maxBodyBytes` on a
+  route, or `@MaxBodyBytes` on a controller method, sets the body limit of that route in place of
+  the application's limits. Middleware reads it as `ctx.request.routeMaxBodyBytes`.
+- **mail-plugin, common, testing** (#675) — `send()` reports the refused recipients and the message
+  id as a `MailSendResult`. When only some recipients are refused it resolves and logs a warning;
+  when all are, it rejects.
+- **mail-plugin, common** (#675) — Messages take `replyTo` and `headers`, and `parseMailAddress`
+  returns a `ParsedMailAddress`. Attachment types accept a charset, and `text/calendar` a `method`.
+- **mail-plugin** (#675) — `tls` (`SmtpTlsOptions`) sets the certificates, server name and lowest
+  TLS version of an SMTP connection.
+- **storage-plugin, common, cloudflare-plugin** (#675) — Storage gains `stat`, `list`, `getRange`,
+  `copy` and `move`, and signed links take a `downloadName`. New types: `StorageObjectSummary`,
+  `StorageObjectDetails`, `ListObjectsOptions`, `ListObjectsResult`, `ByteRange`.
+- **storage-plugin** (#675) — `getUploadedFiles` returns every upload of a field.
+- **static-plugin** (#675) — `contentTypes` adds or replaces types by file extension, and about 30
+  more extensions have one.
+- **websocket-plugin, common, runtime** (#675) — `conn.bufferedAmount` is the number of bytes not
+  yet written, and `maxBufferedBytes` limits it.
+- **sse-plugin, common** (#675) — `SseChannel.close()` ends a channel's streams on every server, and
+  `members()` lists the open connections of this one.
+- **websocket-plugin, common** (#675) — `WebSocketRoom.close()` closes a room's connections here
+  and, through the backplane, on the other servers, and `members()` lists the open ones of this
+  server.
+- **realtime-backplane-plugin, common** (#675) — `onLinkChange` (`RealtimeLinkChange`) reports when
+  the Redis link is lost and back, and the plugin logs both. Leaving out `topic` on a shared server
+  logs one warning.
+- **cloudflare-plugin** (#675) — `DurableObjectSessionStore` (`SessionObjectCore`) keeps sessions
+  where a sign-out counts everywhere at once: `DurableObjectSessionStoreOptions`,
+  `SessionObjectCoreOptions`.
+- **cloudflare-plugin** (#675) — `DurableObjectRateLimitStore` (`RateLimitObjectCore`) counts rate
+  limits for all isolates: `DurableObjectRateLimitStoreOptions`, `RateLimitObjectCoreOptions`.
+- **cloudflare-plugin** (#675) — `D1Adapter` takes `types` per table, so that boolean, date and JSON
+  columns are written and read as such.
+- **common, cloudflare-plugin** (#675) — `putStream` takes `contentLength`, so that R2 stores a
+  stream that does not state its length.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -782,6 +901,16 @@ All notable changes to this project are documented here. The format follows
   not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
   breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
+- **cli** (#675) — `setu add storage --provider local|s3|b2|gcs|azure` installs the provider's
+  client, plans its variables, and writes or prints the registration.
+- **cli** (#675) — `setu sync --check` writes nothing and exits `1` when `setu sync` would change a
+  file.
+- **cli** (#675) — A workspace member with a PostgreSQL database gets its own server in the root
+  Compose file, and `setu.workspace.json` records the CLI version that wrote it.
+- **cli** (#675) — The test server of a Workers project applies `migrations/*.sql` to its local D1
+  database.
+- **cli** (#675) — Generated modules have a delete, name one record in the singular, count the whole
+  list as `total`, and describe every status they answer. Existing modules stay as they are.
 
 ### Changed
 
@@ -792,6 +921,21 @@ All notable changes to this project are documented here. The format follows
   half, and a server's `retry:` below 100 ms counts as 100 ms.
 - **openapi-plugin** (#674) — `ProblemDetails` documents `errors` and `omittedErrors`, and a schema
   from `z.email()` carries no `pattern` unless you give one.
+- **mail-plugin** (#675) — SMTP connections are reused: up to five at a time, and up to 100 mails on
+  each. A `transport` you pass in is used as it is.
+- **common, runtime** (#675) — On Workers, `runtime.env` also holds number and boolean variables as
+  text, and objects and lists as JSON.
+- **graphql-plugin** (#675) — Syntax, validation and refused-value errors carry
+  `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED` and `BAD_USER_INPUT`, and a refused value says
+  why. With `maskInternalErrors` on, the default, what a custom scalar threw is logged at `error`
+  and hidden from the client.
+- **graphql-plugin** (#675) — With `heartbeatMs` set, a WebSocket client that stays silent for a
+  whole interval after a `ping` is closed with `1001`.
+- **cloudflare-plugin** (#675) — A KV key above 512 bytes or a queue message above 128 KB is refused
+  with `CloudflareUnsupportedError`.
+- **kernel** (#675) — `app.fetch()` before `app.start()` names the missing start.
+- **websocket-plugin** (#675) — `sendJson` and `broadcastJson` throw a `TypeError` for a value JSON
+  cannot write, such as `undefined`.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -903,6 +1047,25 @@ All notable changes to this project are documented here. The format follows
   their own files. A section edited by hand is left alone and named.
 - **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
   given; when one is left, it is applied and named.
+- **cli** (#675) — `setu add validation` writes `errorFormat: 'rfc9457'`, the format `errorHandler`
+  answers with, and `add openapi` writes the project's name as the title; a bare call you already
+  have is kept.
+- **cli** (#675) — `setu add messaging` also registers the handlers `g subscription` and
+  `g responder` write; an existing Compose file gains the service it lacks; an empty `JWT_SECRET=`
+  line is filled in.
+- **cli** (#675) — `--backplane redis` and `messaging` write a topic with the project's name,
+  `app.<project>.realtime`; a working call without a topic is kept. New and running instances must
+  use one topic: older releases wrote none, which means `setu-ts.realtime`.
+- **cli** (#675) — New Workers projects read the visitor's address from `CF-Connecting-IP`, and
+  `g job` there describes Cloudflare Queues and the `queue` export, and writes `run<Name>Job`
+  without a processor factory. Existing job files stay as they are.
+- **cli** (#675) — `setu check` accepts a plugin registered in another file under `src/`, and warns
+  when two workspace members share a port.
+- **cli** (#675) — `setu types`, `setu client` and plugin commands start a Workers project with the
+  bindings and variables `wrangler.toml` and `.dev.vars` declare, and name the line of a
+  `wrangler.toml` that is not valid.
+- **kernel** (#675) — The error for a route registered twice also names the plugin that registered
+  it second.
 
 ### Fixed
 
@@ -946,6 +1109,43 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#674) — A generated module documents its `404`, and the form of a generated page cannot
   be edited while it is being sent.
 - **validation-plugin, exceptions, openapi-plugin** (#674) — The READMEs name the install command.
+- **static-plugin, react-router-plugin, common** (#675) — `Accept-Encoding` weights decide between
+  Brotli, gzip and the plain file, and a failed `If-Match` or `If-Unmodified-Since` answers 412.
+- **storage-plugin** (#675) — A folder in local storage answers as a missing file, and local
+  downloads are streamed.
+- **storage-plugin** (#675) — A download that stops arriving ends with an error after
+  `requestTimeoutMs`, on S3, B2 and Azure as on GCS.
+- **storage-plugin** (#675) — The memory provider stores and returns copies, and `%22` in an
+  upload's file name is a double quote again.
+- **mail-plugin** (#675) — `html` and `text` that are not strings are refused, and so is a template
+  variable whose value is a function.
+- **common, static-plugin, react-router-plugin** (#675) — A 412 or 416 for a file is sent with
+  `Cache-Control: no-store`.
+- **mail-plugin** (#675) — A mail server that refuses the connection on every address answers 503.
+- **cloudflare-plugin** (#675) — `R2Storage.putStream` stores a request body that states its
+  `Content-Length`.
+- **cloudflare-plugin** (#675) — `KvSessionStore` tries a write once more when KV refuses a second
+  write to a key within a second.
+- **cloudflare-plugin** (#675) — `D1Adapter` leaves a field that is `undefined` out of a write.
+- **cloudflare-plugin** (#675) — `WorkersBroker.subscribe()` works in module scope.
+- **cloudflare-plugin** (#675) — Every `WorkersBroker.request()` opens and closes its own reply
+  inbox, so calls after the first one get their answer too.
+- **database-plugin** (#675) — A Drizzle transaction over a D1 binding is refused with an error that
+  names `D1Adapter`.
+- **graphql-plugin** (#675) — A subscription takes the next event only when the client has room,
+  over SSE and WebSocket. A stop ends the streams and releases every source before databases close.
+- **graphql-plugin** (#675) — `ctx.user` is the user of the upgrade request over WebSocket, and
+  invalid `variables`, `extensions` or `operationName` are refused on every transport.
+- **websocket-plugin** (#675) — Messages wait until an asynchronous `onOpen` has finished, and none
+  is handled after `conn.close()`.
+- **websocket-plugin** (#675) — A closed connection no longer joins a room, and an outage of a Redis
+  or messaging backplane logs one line when it starts and one when it ends.
+- **websocket-plugin, runtime** (#675) — A handshake that fails after it was accepted gives its
+  `maxConnections` place back.
+- **websocket-plugin, runtime** (#675) — `close()` closes the connection for every code and reason:
+  an unsendable code becomes `1000`, and the reason is cut to 123 bytes.
+- **sse-plugin** (#675) — `lastEventId` is decoded from UTF-8, and a backplane outage logs one line
+  when it starts and one when it ends.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
@@ -963,8 +1163,8 @@ All notable changes to this project are documented here. The format follows
   `acquireTimeoutMs`, then the request gets a 503.
 - **service-discovery-plugin** (#673) — On Cloudflare Workers, a request no longer waits for another
   request's lookup, and an older answer does not replace a newer one.
-- **cloudflare-plugin** (#673) — On Workers, each request opens its own reply inbox until one is
-  stored; extra ones are closed.
+- **cloudflare-plugin** (#673) — On Workers, a request no longer waits for a reply inbox that
+  another request opens.
 - **database-plugin** (#673) — The per-tenant database pool frees a slot once its work ends, also
   when the request ended first.
 - **database-plugin** (#673) — On Cloudflare Workers, a Cosmos request no longer waits for another
@@ -1432,8 +1632,8 @@ All notable changes to this project are documented here. The format follows
   and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
   worker threads. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#refresh-instrumentationmjs)).
-- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
-  `app.realtime`, which NATS accepts. Not breaking: an existing project keeps its files
+- **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes a topic under `app.`,
+  which NATS accepts. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#name-the-topic-of-a-messaging-backplane-on-nats)).
 - **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
   before any write when `setu.config.ts` cannot be read.
@@ -1472,6 +1672,27 @@ All notable changes to this project are documented here. The format follows
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
+- **cli** (#675) — Generated ignore rules name only the build folders of the project root, so a
+  source folder called `build` or `dist` is committed and copied into the image. Not breaking
+  ([upgrade step](docs/upgrading.md#write-build-and-dist-with-a-leading-slash-in-the-ignore-files)).
+- **cli** (#675) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
+  `.dockerignore` you edited as it is and print the lines it lacks. A command that writes a
+  workspace member's custom dotenv file stops until the edited `.dockerignore` lists it.
+- **cli** (#675) — `setu add` lists a custom dotenv file in `.gitignore` and `.dockerignore`
+  whichever package writes to it, not only for `auth` and `session`.
+- **common** (#675) — Static files ignore `bytes=-` and a range whose end is before its start, and
+  read `Q=0` in `Accept-Encoding` like `q=0`.
+- **cli** (#675) — Changing the broker or its Redis client keeps the other settings, and a member
+  cannot take the name of a Compose service.
+- **cli** (#675) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields to the
+  root `package.json`. The workspace guide says how to recover after a killed run, and an unfinished
+  conversion no longer counts as a workspace.
+- **cli** (#675) — `setu generate` refuses a module or controller name whose path an installed
+  plugin serves, such as `docs` or `metrics`.
+- **cli** (#675) — The commands in `src/migrations/run.ts` load `.env`, and a file `setu` rewrites
+  keeps its Windows line ends.
+- **cli** (#675) — A mistyped command in a project whose application does not start says that the
+  command is unknown, not only why the start failed.
 
 ## [0.14.1] — 2026-12-24
 

@@ -31,7 +31,7 @@ import type { ICloudflareBindings } from '@setu-ts/cloudflare-plugin';
 
 const app = createApplication({
   plugins: [
-    // Populates runtime.env with the Worker's string variables and secrets.
+    // Populates runtime.env with the Worker's variables and secrets, as text.
     RuntimePlugin({ env, waitUntil }),
     CloudflarePlugin({
       env,
@@ -56,8 +56,15 @@ app.router.get('/settings', async (ctx) => {
   return ctx.response.json(settings);
 });
 
+// Plugins register their services here; `app.fetch` refuses requests before it.
+await app.start();
+
 export default { fetch: app.fetch };
 ```
+
+`runtime.env` holds text, as `process.env` does on Workers: numbers and booleans of `[vars]` as
+their text, and an object or a list as JSON. `ICloudflareBindings` still gives the object or list
+itself.
 
 `setu new --runtime cloudflare-workers` scaffolds the `env` wiring and a `wrangler.toml` with
 commented binding stanzas.
@@ -258,6 +265,8 @@ app.register(
   }),
 );
 
+await app.start();
+
 const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
 await broker.subscribe<{ id: string }>('user.created', async (user) => {
   /* … */
@@ -356,9 +365,74 @@ SessionPlugin({
 Cloudflare says a change "may take up to 60 seconds or more to be visible in other global network
 locations". The session plugin's revocation markers and links (`revoked:<id>`, `superseded:<id>`,
 `successor:<id>`) are KV writes too, so a logout or `regenerate()` may not yet be visible to a
-request served elsewhere, and a revoked session can be used there for that long. Use a Durable
-Object-backed store where a logout must hold everywhere at once. `KvCacheStore` under
-`cacheMiddleware` has the same delay for replayed entries.
+request served elsewhere, and a revoked session can be used there for that long. `KvCacheStore`
+under `cacheMiddleware` has the same delay for replayed entries.
+
+KV also refuses a second write to one key within a second. `KvSessionStore` then waits 1.1 seconds
+and tries once more; a second refusal answers `503`. Pass the runtime services as its clock, as
+above: a clock without `setTimeout` gets no retry.
+
+**Use `DurableObjectSessionStore` where a logout must hold everywhere at once**, or where one
+session is written often. It keeps one Durable Object per session:
+
+```toml
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "SessionObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SessionObject"]
+```
+
+```typescript
+import { DurableObject } from 'cloudflare:workers';
+import { DurableObjectSessionStore, SessionObjectCore } from '@setu-ts/cloudflare-plugin';
+import { createRuntimeServices } from '@setu-ts/runtime';
+import { SessionPlugin } from '@setu-ts/session-plugin';
+
+export class SessionObject extends DurableObject {
+  #core = new SessionObjectCore(this.ctx);
+  override fetch(request: Request): Promise<Response> {
+    return this.#core.fetch(request);
+  }
+  override alarm(): Promise<void> {
+    return this.#core.alarm();
+  }
+}
+
+SessionPlugin({
+  secret: String(env.SESSION_SECRET),
+  mode: 'sign',
+  store: new DurableObjectSessionStore(env.SESSIONS, createRuntimeServices({ env }), {
+    namespace: 'shop',
+  }),
+});
+```
+
+It takes `namespace` (required), `keyPrefix` (default `'session:'`), `binding` (for error messages)
+and `timeoutMs` (default 5,000; `0` disables). An object that cannot be reached answers `503`.
+
+## Rate limits
+
+A counter in memory counts in one isolate only, and KV cannot count. `DurableObjectRateLimitStore`
+counts in one Durable Object per key, for every isolate and location. Export a class that delegates
+to `RateLimitObjectCore`, exactly as `SessionObject` above does, with its own binding and migration,
+and pass the store to `rateLimitMiddleware` of `@setu-ts/auth-plugin`:
+
+```typescript
+import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
+import { createRuntimeServices } from '@setu-ts/runtime';
+import { DurableObjectRateLimitStore } from '@setu-ts/cloudflare-plugin';
+
+const store = new DurableObjectRateLimitStore(env.RATE_LIMITS, createRuntimeServices({ env }), {
+  namespace: 'shop',
+});
+const limiter = rateLimitMiddleware({ store, max: 20, windowMs: 60_000 });
+```
+
+It takes the options of the session store, with `keyPrefix` `'rate-limit:'`. Every counted request
+makes one call to an object, which Cloudflare bills.
 
 ## D1
 
@@ -381,6 +455,27 @@ DatabasePlugin({
 ```
 
 A `tables` mapping's `table` is text.
+
+**Declare the types SQLite does not have.** D1 stores text, numbers and bytes, so a boolean comes
+back as `1`, and a `Date` or an object is refused with a `400`. Name such columns in `types`:
+
+```typescript
+import { D1Adapter, type ID1Database } from '@setu-ts/cloudflare-plugin';
+
+new D1Adapter(env.DB as ID1Database, {
+  tables: { User: { table: 'users', types: { active: 'boolean', joinedAt: 'date', tags: 'json' } } },
+});
+```
+
+- `boolean` stores `1` and `0`, and reads them as `true` and `false`.
+- `date` takes a `Date`, ISO date text or milliseconds, stores ISO text in UTC, and reads a `Date`.
+  A year outside 0000 to 9999 is refused with a `400`. Existing text in SQLite's
+  `YYYY-MM-DD HH:MM:SS` form is read as UTC. Text of the two forms does not sort together, so
+  rewrite existing rows before you order or filter by such a column.
+- `json` stores the value as JSON and reads it back.
+
+Conditions convert too, inside and outside a transaction; `contains` searches the stored text. A key
+column takes no declared type. A field that is `undefined` is left out of a write.
 
 **D1 has no interactive transaction.** It rejects `BEGIN TRANSACTION`, and `batch()` is its only
 unit of atomicity. `db.transaction(...)` therefore buffers every write and flushes it as one
@@ -427,8 +522,8 @@ with another operator than `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, 
 than `comparison`, `and` and `or`. Through a repository, `@setu-ts/database-plugin` checks every
 query option first, `where` and filter values included, and answers `InvalidQueryError`. A caller
 that holds the data source itself passes `where` and filter values unchecked, apart from a `Date` in
-an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as. A
-`limit` of `0` returns no rows.
+an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as, unless
+the table's `types` declares the column `'date'`. A `limit` of `0` returns no rows.
 
 A name in `select`, `orderBy`, `where`, `filter` or a write condition that is no column of the table
 is refused with `UnknownPayloadFieldError` (`400`), and nothing is written. A configured key column
@@ -729,10 +824,22 @@ app.router.get('/invoices/:id', {
 - **`clear()` needs a prefix and costs one delete per key.** The binding has no bulk delete, so the
   sweep pages `list` (1000 keys at a time) and deletes each one. Without a prefix it would delete
   keys the store does not own, so it throws instead.
+- **R2 storage lists, reads parts, copies and moves.** `stat`, `list`, `getRange`, `copy` and `move`
+  work as on every other backend (see the
+  [storage README](https://github.com/setu-ts/setu-ts/blob/main/packages/storage-plugin/README.md#lists-details-parts-copies-and-moves)),
+  inside `storage.prefix`. The binding has no copy operation, so a copy streams the object through
+  the Worker and handles at most 5 GiB.
 - **R2 cannot presign.** `getSignedUrl` and `getSignedUploadUrl` reject. Serve the object through a
   route (`getStream` gives you a zero-copy download) or put a custom domain in front of the bucket.
-  `putStream` works — through the binding's stream `put` — but the binding rejects a stream of
-  unknown length before any I/O, which the adapter reports as the named refusal.
+  `putStream` needs the length, because the binding takes no stream of unknown length: a request
+  body with `Content-Length` has it already, and for a stream of your own pass `contentLength`.
+  Without it the upload is refused before any I/O.
+- **The platform's size limits have names.** A KV key above 512 bytes, prefix included, and a queue
+  message above 128 KB are refused with `CloudflareUnsupportedError`.
+- **Metrics count in one isolate.** `/metrics` shows the isolate that answers the scrape, not the
+  whole Worker. Use Cloudflare's own analytics for totals.
+- **Drizzle over a D1 binding has no `db.transaction()`** in `@setu-ts/database-plugin`; use
+  `D1Adapter`, or Drizzle's own `batch()`.
 - **Binding methods only work inside a request.** Cloudflare prohibits I/O in global scope. The
   plugin holds bindings at `register()` and never reads through them there, and the plugin's own
   health indicator performs no binding I/O. `VectorizeVectorStore.isHealthy()` does: it calls the
@@ -888,12 +995,16 @@ MIT
 | `DurableObjectBackplane`                  | class     |
 | `DurableObjectIdempotencyStore`           | class     |
 | `DurableObjectLock`                       | class     |
+| `DurableObjectRateLimitStore`             | class     |
+| `DurableObjectSessionStore`               | class     |
 | `IdempotencyObjectCore`                   | class     |
 | `KvCacheStore`                            | class     |
 | `KvSessionStore`                          | class     |
 | `R2Storage`                               | class     |
+| `RateLimitObjectCore`                     | class     |
 | `RealtimeBackplaneObjectCore`             | class     |
 | `ReplyInboxObjectCore`                    | class     |
+| `SessionObjectCore`                       | class     |
 | `VectorizeVectorStore`                    | class     |
 | `WorkersBroker`                           | class     |
 | `WorkersCron`                             | class     |
@@ -913,6 +1024,8 @@ MIT
 | `DurableObjectIdempotencyStoreOptions`    | interface |
 | `DurableObjectLockOptions`                | interface |
 | `DurableObjectMessageEvent`               | interface |
+| `DurableObjectRateLimitStoreOptions`      | interface |
+| `DurableObjectSessionStoreOptions`        | interface |
 | `DurableObjectUpgradeResponse`            | interface |
 | `DurableObjectWebSocketHost`              | interface |
 | `DurableObjectWebSocketPair`              | interface |
@@ -950,9 +1063,11 @@ MIT
 | `R2PutOptions`                            | interface |
 | `R2StorageArm`                            | interface |
 | `R2StorageOptions`                        | interface |
+| `RateLimitObjectCoreOptions`              | interface |
 | `RealtimeBackplaneObjectCoreOptions`      | interface |
 | `ReplyInboxBinding`                       | interface |
 | `ReplyInboxObjectCoreOptions`             | interface |
+| `SessionObjectCoreOptions`                | interface |
 | `VectorizeIndexLike`                      | interface |
 | `VectorizeVectorLike`                     | interface |
 | `VectorizeVectorStoreOptions`             | interface |

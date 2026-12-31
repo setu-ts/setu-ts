@@ -36,7 +36,7 @@ describe('Swagger scaffold wiring', () => {
           if (runtime === 'cloudflare-workers') {
             expect(config).toContain("swagger: { assets: 'cdn' }");
             if (template.name === 'full-stack')
-              expect(config).toContain("openapi: { swagger: { assets: 'cdn' } }");
+              expect(config).toMatch(/openapi: \{[^}]*swagger: \{ assets: 'cdn' \} \}/);
           } else expect(config).not.toContain("assets: 'cdn'");
         });
       }

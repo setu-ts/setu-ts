@@ -191,8 +191,8 @@
   {
     "id": "setu.W006",
     "severity": "warning",
-    "trigger": "An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (the database's Drizzle and Prisma arms, vector store, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm. Silence it when another module registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.",
-    "repair": "Register the plugin in `setu.config.ts`, or set the starter's named arm — and silence this finding only when another module registers it.",
+    "trigger": "An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (the database's Drizzle and Prisma arms, vector store, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A call in another file under `src/` that imports the package counts. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for a plugin `setu add` refuses there, nor for `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm. Silence it when a package outside `src/` registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.",
+    "repair": "Register the plugin in `setu.config.ts`, or set the starter's named arm — and silence this finding only when a package outside `src/` registers it.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw006"
   },
   {
@@ -222,5 +222,19 @@
     "trigger": "A route file (`.tsx`, `.ts`, `.jsx`, `.js`) directly in `app/routes/`, or in a folder below it, that no `flatRoutes` call of `app/routes.ts` covers and that the file does not name; `app/routes.ts` reads only the folders its `flatRoutes` calls name, so the file never becomes a route. Nothing is reported when the answer is not certain: a `flatRoutes` call without a literal `rootDirectory`, a route helper or route object with a computed file, a call or an import this check does not know, a syntax error, a missing file, or a symbolic link. Type declarations, `.test`, `.spec`, `.server` and `.client` files, and files in `.server/` and `.client/` folders, are left out, and so is a module that exports no default, loader, action or middleware, server or client, by name (`export *` is not followed). Move it into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`",
     "repair": "Move the file into `app/routes/_app/` or `app/routes/_auth/`, or name it in `app/routes.ts`.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw010"
+  },
+  {
+    "id": "setu.W011",
+    "severity": "warning",
+    "trigger": "A Cloudflare Workers project registers a plugin that cannot do its work there: `SchedulerPlugin`, `StaticPlugin`, `QueuePlugin` and `RealtimeBackplanePlugin` on their own or a Redis backend, `StoragePlugin` in memory or on disk, or `CachePlugin` on Redis. The finding names what to use instead. A backend the check cannot read is not reported",
+    "repair": "Replace the plugin with the `CloudflarePlugin` option or the Worker export the finding names.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw011"
+  },
+  {
+    "id": "setu.W012",
+    "severity": "warning",
+    "trigger": "In a class-based project, a class under `src/` has `@Gateway`, and nothing else names the class, so it is never served. The generated list takes one gateway per `.ingress.ts` file. Nothing is reported when a file under `src/` could not be read, or for a class that is a default export or imported with its whole file (`import * as`)",
+    "repair": "Move the gateway to an `.ingress.ts` file of its own, or list the class in `DecoratorPlugin({ ingress: [...] })`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw012"
   }
 ]

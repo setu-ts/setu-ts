@@ -74,6 +74,83 @@ describe('TemplateEngine', () => {
       'Unknown template variable "value" in template "t"',
     );
   });
+
+  it('walks a dotted path when data has no literal key for it', async () => {
+    const engine = new TemplateEngine({ t: { text: 'Hi {{ user.name }} ({{ user.id }})' } });
+    expect((await engine.render('t', { user: { name: 'Ada', id: 7 } })).text).toBe('Hi Ada (7)');
+  });
+
+  it('reads the literal dotted key when data has it, ahead of the path', async () => {
+    const engine = new TemplateEngine({ t: { text: '{{ user.name }}' } });
+    expect(
+      (await engine.render('t', { 'user.name': 'literal', user: { name: 'nested' } })).text,
+    ).toBe('literal');
+  });
+
+  it('names the whole key when a path step is missing or null', async () => {
+    const engine = new TemplateEngine({ t: { text: '{{ user.name }}' } });
+    for (const data of [{}, { user: {} }, { user: null }, { user: { name: null } }]) {
+      await expect(engine.render('t', data)).rejects.toThrow(
+        'Unknown template variable "user.name" in template "t"',
+      );
+    }
+  });
+
+  it('reads the getters of a class instance, on a plain key and a path step', async () => {
+    class Order {
+      constructor(private readonly cents: number) {}
+      get total(): string {
+        return (this.cents / 100).toFixed(2);
+      }
+    }
+    const order = new Order(1250);
+    const engine = new TemplateEngine({ t: { text: '{{ total }} {{ order.total }}' } });
+    const data = Object.assign(Object.create(Order.prototype), { cents: 300, order });
+    expect((await engine.render('t', data)).text).toBe('3.00 12.50');
+  });
+
+  it('never reads prototype members, on a plain key or a path step', async () => {
+    const engine = new TemplateEngine({
+      t: { text: '{{ constructor }} {{ __proto__ }} {{ toString }} {{ user.constructor }}' },
+    });
+    await expect(engine.render('t', {})).rejects.toThrow(
+      'Unknown template variable "constructor" in template "t"',
+    );
+    const stepEngine = new TemplateEngine({ t: { text: '{{ user.constructor }}' } });
+    await expect(stepEngine.render('t', { user: {} })).rejects.toThrow(
+      'Unknown template variable "user.constructor" in template "t"',
+    );
+    const engine2 = new TemplateEngine({ t: { text: '{{ user.__proto__ }}' } });
+    await expect(engine2.render('t', { user: {} })).rejects.toThrow(
+      'Unknown template variable "user.__proto__" in template "t"',
+    );
+  });
+
+  it('refuses a method, an own one or one the class of the value has', async () => {
+    const engine = new TemplateEngine({
+      own: { text: '{{ run }}' },
+      list: { text: '{{ items.map }}' },
+    });
+    await expect(engine.render('own', { run: () => 'x' })).rejects.toThrow('variable "run"');
+    await expect(engine.render('list', { items: [1] })).rejects.toThrow('variable "items.map"');
+  });
+
+  it('renders a subject, unescaped, with the same placeholder rules', async () => {
+    const engine = new TemplateEngine({
+      t: { text: 'Hi {{ user.name }}', subject: 'Hello {{ user.name }} & <friends>' },
+    });
+    const out = await engine.render('t', { user: { name: 'A & B' } });
+    expect(out.text).toBe('Hi A & B');
+    expect(out.subject).toBe('Hello A & B & <friends>');
+    await expect(engine.render('t', {})).rejects.toThrow(
+      'Unknown template variable "user.name" in template "t"',
+    );
+  });
+
+  it('omits subject when the template defines none', async () => {
+    const engine = new TemplateEngine({ t: { text: 'x' } });
+    expect('subject' in (await engine.render('t', {}))).toBe(false);
+  });
 });
 
 /** Records every render and answers a fixed string, sync or async by option. */
@@ -153,6 +230,19 @@ describe('TemplateEngine — component arm (M102)', () => {
 
   it('constructs with no view engine when every template is a string template', () => {
     expect(() => new TemplateEngine({ plain: { text: 'x', html: '<b>x</b>' } })).not.toThrow();
+  });
+
+  it('interpolates a component template subject like a string template, unescaped', async () => {
+    const engine = new TemplateEngine(
+      { welcome: { view: Greeting, subject: 'Hi {{ user.name }} & bye' } },
+      fakeViewEngine(),
+    );
+    const out = await engine.render('welcome', { user: { name: 'A & B' } });
+    expect(out.html).toBe('<p>undefined</p>');
+    expect(out.subject).toBe('Hi A & B & bye');
+    await expect(engine.render('welcome', {})).rejects.toThrow(
+      'Unknown template variable "user.name" in template "welcome"',
+    );
   });
 
   it('propagates a component that throws, unwrapped, as a rejection', async () => {

@@ -187,14 +187,19 @@ describe('isRangeUnsatisfiable', () => {
     expect(result).toBe(false);
   });
 
+  it('should return false for an end before the start, which is not a range', () => {
+    expect(isRangeUnsatisfiable('bytes=5-2', 1000)).toBe(false);
+    expect(isRangeUnsatisfiable('bytes=2000-5', 1000)).toBe(false);
+  });
+
   it('should return false for malformed header', () => {
     const result = isRangeUnsatisfiable('invalid', 1000);
     expect(result).toBe(false);
   });
 
-  it('should return true for empty range (bytes=-)', () => {
+  it('should return false for a range without offsets (bytes=-)', () => {
     const result = isRangeUnsatisfiable('bytes=-', 1000);
-    expect(result).toBe(true);
+    expect(result).toBe(false);
   });
 
   it('should return true for suffix range of zero', () => {

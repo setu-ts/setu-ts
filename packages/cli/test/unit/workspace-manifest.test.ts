@@ -230,7 +230,7 @@ describe('devtoolPort in the workspace manifest', () => {
         createFakeFs({ '/ws/setu.workspace.json': source }),
         '/ws',
       );
-      expect(read, `devtoolPort: ${JSON.stringify(bad)}`).toEqual({
+      expect(read, `devtoolPort: ${JSON.stringify(bad)}`).toMatchObject({
         ok: false,
         problem: { kind: 'malformed' },
       });

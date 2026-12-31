@@ -84,7 +84,13 @@ describe('setu add writes complete calls', () => {
     const h = await project('--runtime', 'cloudflare-workers');
     for (const [pkg, call] of CALLS) {
       expect(await h.run(['add', pkg]), h.err.join('\n')).toBe(0);
-      expect(h.config()).toContain(`      ${pkg === 'config' ? 'ConfigPlugin()' : call},\n`);
+      expect(h.config().replace(/\s+/g, ' ').replaceAll(', }', ' }')).toContain(
+        pkg === 'http-security'
+          ? "HttpSecurityPlugin({ ipSecurity: { trustProxy: true, ipHeader: 'CF-Connecting-IP' }, requestSize: { maxBodySize: 1_048_576 } })"
+          : pkg === 'config'
+            ? 'ConfigPlugin()'
+            : call,
+      );
     }
   });
 

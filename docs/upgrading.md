@@ -305,6 +305,186 @@ optional body.
 - `z.object(…).optional()` answered `415` to a request without a body. Remove `.optional()` to keep
   that.
 
+### Give `MailPlugin` the options of its provider
+
+**Who:** apps that register `MailPlugin`.
+
+- Remove the options that belong to another provider, such as `region` for SMTP. They were ignored.
+- Make sure `options.host` and `options.apiKey` have a value: an empty variable now stops the start.
+- With `transport`, leave out `host`, `port`, `auth` and the time limits: the transport has its own.
+- Write `provider` as a literal, or choose between whole option objects. A `provider` that is any of
+  several names no longer compiles.
+
+### Give `to`, `cc` and `bcc` one address per list entry
+
+**Who:** apps that send mail, and mail sent through `notification-plugin`.
+
+```typescript
+// Before
+{ to: 'ada@example.com, lin@example.com' }
+// After
+{ to: ['ada@example.com', 'Lin Lee <lin@example.com>'] }
+```
+
+- Pass a name as `Name <address>`; put it in double quotes when it contains a comma or a similar
+  sign.
+- Check text a user typed with `parseMailAddress` from `@setu-ts/common`: it returns `undefined` for
+  anything but one address.
+
+### Encrypt SMTP logins, or turn `requireTls` off
+
+**Who:** apps that use `provider: 'smtp'` with `auth`.
+
+- Nothing changes when the server offers STARTTLS or listens on port 465.
+- For a server with its own certificate authority, pass the certificate as `tls: { ca }`.
+- For a server without encryption, set `requireTls: false`. The login then travels unencrypted.
+- A `transport` you pass in decides this itself.
+
+### Raise `socketTimeoutMs` for a slow SMTP server
+
+**Who:** apps whose SMTP server answers slowly.
+
+Set `connectionTimeoutMs`, `greetingTimeoutMs` or `socketTimeoutMs` to the time it needs.
+
+### Write local storage keys such as `a//b` without the empty part
+
+**Who:** apps with `provider: 'local'`.
+
+Remove the empty parts from the keys you pass. The files stay where they are: `a//b` was always
+stored as `a/b`, so use `a/b` to read it.
+
+### Name only configured channels in `send()`
+
+**Who:** apps that call `send()` with channel names (`@setu-ts/notification-plugin`).
+
+Remove every name that has no configured channel, or call `sendSettled()`, which still sends on the
+others. `send()` now rejects before any channel is called.
+
+### Use plain ASCII in storage `metadata`
+
+**Who:** apps that pass `metadata` to `put` or `putStream`.
+
+Use letters, digits, `-` and `_` in names, and printable ASCII in values. Encode other text
+yourself, for example with `encodeURIComponent`. On Azure, a name is letters, digits and `_`, and
+does not start with a digit.
+
+### Handle `undefined` from `getUploadedFile`
+
+**Who:** apps that use `createUploadMiddleware`.
+
+Answer the request yourself when `getUploadedFile(ctx)` returns `undefined`. It returned an empty
+file without a name when the form's file field was left empty.
+
+### Keep `/ready` watching storage if you rely on it
+
+**Who:** apps that take a replica out of service when storage is down.
+
+Add `HealthPlugin({ readiness: { include: ['storage'] } })`.
+
+### Set `cacheControl` for hashed files
+
+**Who:** apps that serve build output with `StaticPlugin`.
+
+A name with a hash in it was cached for a year. Say which files may be:
+
+```typescript
+StaticPlugin({
+  root: './dist/assets',
+  urlPrefix: '/assets',
+  cacheControl: 'public, max-age=31536000, immutable',
+});
+```
+
+Use it only for a folder whose file names change with their content. The React Router build folder
+keeps its long cache without a change.
+
+### Ask for `/docs/`, not `/docs`, or follow the redirect
+
+**Who:** clients and tests that ask for a folder without its closing slash.
+
+Follow the redirect, or ask for `/docs/` in place of `/docs`.
+
+### Prepare for the scrypt hashes of `PasswordHasher`
+
+**Who:** applications that use `PasswordHasher` (`auth-plugin`).
+
+- Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
+- On Cloudflare Workers, set the `nodejs_compat` flag.
+- To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`, on Workers with `iterations: 100_000`.
+  `iterations` is refused without `algorithm`.
+- To replace older hashes at sign-in, check `hasher.needsRehash(stored)` after `verify`.
+
+### Set `graphiql` and `introspection` where production needs them
+
+**Who:** applications whose clients or tools read the schema with `NODE_ENV=production`
+(`graphql-plugin`).
+
+Pass `introspection: true`, and `graphiql: true` for the page, to `GraphqlPlugin`.
+
+### Expect `BAD_USER_INPUT` with status 400 for refused GraphQL values
+
+**Who:** clients that send `Accept: application/graphql-response+json` (`graphql-plugin`).
+
+A variable or argument of the wrong type now answers `400` with the code `BAD_USER_INPUT`, as a
+validation error does. Read `errors` on that status too. With `application/json` it stays `200`.
+
+### Catch errors inside `onOpen` to keep a connection open
+
+**Who:** `WebSocketPlugin` applications whose `onOpen` can throw or reject (`websocket-plugin`).
+
+A failed `onOpen` now closes the connection with `1011`, after `onError` or the log line. Where the
+connection should stay open, catch the error inside `onOpen`.
+
+### Set `heartbeatPayload` for clients that expect the text `ping`
+
+**Who:** applications with `heartbeatMs` on Node, Bun or Deno (`websocket-plugin`).
+
+The heartbeat is a protocol ping now, which browsers answer by themselves. Set
+`heartbeatPayload: 'ping'` where a client:
+
+- waits for that text to know that the server is alive, or
+- sends the text `ping` by itself, which otherwise reaches `onMessage`.
+
+On Deno, the first upgrade now prints Deno's `request.signal` notice. To silence it, start Deno with
+`--unstable-no-legacy-abort`. A project made by a recent CLI has the setting in its root
+`deno.json`: `"unstable": ["no-legacy-abort"]`.
+
+### Set `maxBufferedBytes` for clients that fall far behind
+
+**Who:** applications that send more than 16 MiB in one message or at once, or that send to slow
+clients (`websocket-plugin`).
+
+A connection with more than 16 MiB of unsent data closes with `1013`. Raise `maxBufferedBytes`, turn
+it off with `0`, or check `conn.bufferedAmount` before you send.
+
+### Add `close` and `members` to your own `SseChannel`
+
+**Who:** own `ISseService` classes and test doubles (`common`).
+
+- `close()` ends the streams of the channel's members.
+- `members()` returns the open members as a new array.
+
+### Add `close` and `members` to your own `WebSocketRoom`
+
+**Who:** own `IWebSocketService` classes and test doubles (`common`).
+
+- `close(code, reason)` closes the room's connections.
+- `members()` returns the open members as a new array.
+
+### Move path parameters such as `/ws/:id` to the query
+
+**Who:** applications that register a path such as `/ws/:id` (`websocket-plugin`).
+
+Such a route never matched `/ws/42`, and registering it now throws a `TypeError`. Register `/ws`,
+connect to `/ws?id=42`, and read `query.id` in `onOpen`.
+
+### Check the text of a 4xx `HttpError` in event handlers
+
+**Who:** applications with named WebSocket events (`websocket-plugin`).
+
+The reply to an event now carries the message and `details` of a 4xx `HttpError`, as an HTTP
+response does. Keep internal text out of both.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
@@ -1724,7 +1904,8 @@ and Wrangler warns about when both are there. A project that keeps its Wrangler 
 **Who:** projects where `setu add realtime-backplane --backplane messaging` wrote the call, on a
 NATS broker (`@setu-ts/cli`).
 
-Add `topic: 'app.realtime'` to `RealtimeBackplanePlugin`. NATS has no stream for the default topic.
+Add `topic: 'app.<project>.realtime'` to `RealtimeBackplanePlugin`, the same on every instance. NATS
+has no stream for the default topic.
 
 ### Serve `public/` from the full-stack development server
 
@@ -1886,6 +2067,70 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 - Raise `ws` in your `package.json` to `^8.23.4` and install, so that an older lockfile moves too.
 - A Workers project still gets `ws` 8.23.1 through `wrangler`, in its local development server only,
   until `wrangler` updates it.
+
+### Run `setu` in the version your project uses
+
+**Who:** projects on an older Setu-TS release where someone runs a newer `setu`.
+
+`setu add`, `setu generate app` and `setu workspace broker` or `rpc` write packages of the CLI's own
+release, so a newer CLI now stops and prints the command to use. Run that command, or upgrade the
+project's `@setu-ts` packages first.
+
+### Expect exit `1` when the project refuses a command
+
+**Who:** scripts that read the exit code of `setu`.
+
+Treat `1` as "this project refuses the command" and `2` as "the command is typed wrongly". A missing
+member, an unsupported runtime or template, and a file you own in the way now exit `1`.
+
+### Write `build` and `dist` with a leading slash in the ignore files
+
+**Who:** projects made with an earlier `setu new` that have, or may get, a source folder called
+`build` or `dist`.
+
+In `.gitignore`, `.dockerignore` and `.prettierignore`, write the generated entries with a leading
+slash, such as `/dist/` and `/build/`. Without it the entry also matches folders under `src/`, which
+are then missing from Git and from the image. `setu` does not edit these files for you.
+
+### Move a broker address out of `setu.workspace.json`
+
+**Who:** workspaces whose broker address has more than a scheme, host, port and path.
+
+Remove the address from `setu.workspace.json`, set the broker's variable, such as `REDIS_URL`, in
+each member's `.env` and in your secret store, then run `setu sync`.
+
+### Rewrite the module indexes with `setu sync`
+
+**Who:** functional and full-stack projects with modules.
+
+Run `setu sync`. It rewrites `src/modules/<name>/index.ts`; controllers and services do not change.
+In CI, `setu sync --check` fails when a file is out of date.
+
+A workspace root `Dockerfile` or `.dockerignore` without the CLI's marker line counts as yours.
+`setu sync` leaves it alone and prints what it lacks: add those lines, or delete the file and run
+`setu sync` to get a new one.
+
+### Remove `MODULE_CONTROLLERS` and `MODULE_SERVICES`
+
+**Who:** class-based projects that still list `MODULE_CONTROLLERS` or `MODULE_SERVICES`.
+
+Once every folder in `src/modules/` has a `<name>.module.ts`, change `setu.config.ts` before you run
+`setu sync`:
+
+```typescript
+import { MODULES } from './src/modules/index.ts';
+
+DecoratorPlugin({ modules: [...MODULES] });
+```
+
+### Repair what `setu.W011` and `setu.W012` name
+
+**Who:** Cloudflare Workers projects, and class-based projects with `@Gateway` classes.
+
+- `setu.W011`: replace the plugin with the `CloudflarePlugin` option or Worker export the finding
+  names. The plugin starts on Workers but loses its work.
+- `setu.W012`: move the gateway to an `.ingress.ts` file of its own, or add the class to
+  `DecoratorPlugin({ ingress: [...] })`.
 
 ## 0.14.1
 
@@ -5294,7 +5539,8 @@ if ((await hasher.verify(user.passwordHash, password)) && hasher.needsRehash(use
 ```
 
 On Cloudflare Workers, which are reported to refuse PBKDF2 counts above 100,000, construct the
-hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`.
+hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`. Since 0.15.0, add
+`algorithm: 'pbkdf2'`.
 
 ### `OutboxRowStateError` gains `'invalid-id'`
 

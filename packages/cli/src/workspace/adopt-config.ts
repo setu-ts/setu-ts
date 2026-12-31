@@ -26,6 +26,7 @@ import {
 import { NODE_REDIS_FACTORY } from '../templates/node-redis.ts';
 import { escapeName } from '../utils/names.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
+import { isPlainAddress } from './broker-address.ts';
 import { TRANSPORT_EXPORTS } from './transport-module.ts';
 import { BROKERS, brokerSpec, type BrokerName, type BrokerSpec } from './transport.ts';
 
@@ -315,16 +316,6 @@ function endpointOf(value: unknown): EndpointFact {
   }
   const variable = readVariable(node);
   return variable === undefined ? { computed: true } : { variable };
-}
-
-/**
- * Whether an address is only a scheme, host, port and path, or a list of those, so it can be
- * copied into committed files. A user, password, query or anything unexpected may be a credential.
- */
-function isPlainAddress(address: string): boolean {
-  const plain =
-    /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?(?:\/[\w.%-]*)*$/i;
-  return address.split(',').every((part) => plain.test(part.trim()));
 }
 
 /** One spelling for this machine: the plugins default to one, the CLI's templates to the other. */

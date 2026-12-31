@@ -3,8 +3,8 @@
 Authentication and authorization plugin for Setu-TS: JWT and API-key authentication, local
 credential verification, RBAC authorization with role hierarchy, and short-circuiting route guards.
 
-All cryptography (HS256/RS256 JWT signing/verification and PBKDF2-SHA256 password hashing) runs
-through Web Crypto via `IRuntimeServices` (`runtime.subtle` / `runtime.randomBytes`), so **no npm
+JWT signing and verification (HS256/RS256) run through Web Crypto via `IRuntimeServices`, and
+password hashing uses the runtime's own scrypt (`node:crypto`) or PBKDF2 (Web Crypto). **No npm
 package is involved in issuing or verifying a token, or in hashing a password**, and every one of
 those paths is cross-runtime (Deno / Node 20+ / Bun).
 
@@ -626,23 +626,27 @@ guard documents.
 ## Password Hashing
 
 `PasswordHasher` is an exported utility for provisioning passwords and verifying them inside a
-`local.verify` callback. It draws a random 16-byte salt and derives a 32-byte key with PBKDF2-SHA256
-via `runtime.subtle` / `runtime.randomBytes`, comparing with a fixed-time check. New hashes use
-**600,000 iterations** (OWASP's 2023 guidance) unless `iterations` says otherwise — an integer from
-100,000 to 10,000,000, refused at construction otherwise. `verify` reads the count stored in each
-hash, so a hash made at another count keeps verifying, and `needsRehash(stored)` reports a hash made
-with fewer iterations than configured, so it can be replaced the next time its password is known.
+`local.verify` callback. It draws a random 16-byte salt, derives a 32-byte key and compares with a
+fixed-time check.
 
-Allow 82 characters for a stored hash. PBKDF2-SHA256 is the only algorithm. Its output takes 80
-characters at the default 600,000 iterations, 81 at seven digits, and 82 at 10,000,000.
+- **New hashes use scrypt** with `N` 16,384, `r` 8 and `p` 5, one of the settings OWASP recommends.
+  It needs `node:crypto`, which a Cloudflare Worker has with the `nodejs_compat` flag.
+- **`algorithm: 'pbkdf2'`** writes PBKDF2-SHA256 hashes instead, at `iterations` (100,000 to
+  10,000,000, default 600,000). `iterations` is refused without it. A deployed Worker is reported to
+  refuse counts above 100,000: pass `iterations: 100_000` there.
+- **`verify` reads the algorithm and its numbers from each stored hash**, so older hashes keep
+  working. `needsRehash(stored)` reports a hash of the other algorithm or of a lower cost, so it can
+  be replaced the next time its password is known.
+
+Allow 100 characters for a stored hash: a scrypt hash takes 83, and a PBKDF2 hash 80 to 82.
 
 Passwords are normalized to Unicode NFC, so the same password typed on two devices matches. `hash`
 throws `TypeError` for an empty password, and `verify` answers `false` for one.
 `verify(null, password)` does the full work and answers `false`, so pass `user?.passwordHash`
 without checking for the user first: a login for an unknown user then takes as long as one with a
-wrong password. That needs every stored hash at the configured count, so replace older ones on
-login. A stored value that is not a whole hash, one cut short by a narrow column included, throws
-`MalformedPasswordHashError`.
+wrong password. That needs every stored hash to be of the configured algorithm and cost, so replace
+older ones on login. A stored value that is not a whole hash, one cut short by a narrow column
+included, throws `MalformedPasswordHashError`.
 
 ```typescript
 import { PasswordHasher } from '@setu-ts/auth-plugin';
@@ -651,17 +655,16 @@ const hasher = new PasswordHasher(runtime); // IRuntimeServices resolved from th
 const stored = await hasher.hash('correct horse battery staple');
 const ok = await hasher.verify(stored, 'correct horse battery staple'); // true
 
-// On a successful sign-in, upgrade a hash made at a lower count:
+// On a successful sign-in, replace a hash of another algorithm or a lower cost:
 if (ok && hasher.needsRehash(stored)) {
   const upgraded = await hasher.hash('correct horse battery staple');
   // …persist `upgraded` in place of `stored`
 }
 ```
 
-A hash costs about 80 ms on Node at 600,000 iterations (15 ms at 100,000), so keep a sign-in route
-behind `rateLimitMiddleware`. A deployed Cloudflare Worker is reported to refuse PBKDF2 counts above
-100,000 (local workerd accepts 600,000; this is not verified against a deployed Worker), so a
-Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })`.
+A hash costs about 100 ms and 16 MB of memory on Node, so keep a sign-in route behind
+`rateLimitMiddleware`. On Workers that is CPU time, above the 10 ms of the free plan. scrypt runs in
+local workerd; it is not verified against a deployed Worker.
 
 ## Options
 

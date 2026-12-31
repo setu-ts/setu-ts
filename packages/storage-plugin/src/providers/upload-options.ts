@@ -1,5 +1,5 @@
-/** Validation shared by the cloud upload signers. @module */
-import { describeValueKind, optionChecks } from '@setu-ts/common';
+/** Validation shared by the cloud uploads and their signers. @module */
+import { describeValueKind, optionChecks, withHttpStatusHint } from '@setu-ts/common';
 import type { PutObjectOptions, SignedUploadUrlOptions, SignedUrlOptions } from '@setu-ts/common';
 
 /** The longest validity a SigV4 or GCS V4 signature may have: seven days. */
@@ -72,5 +72,74 @@ export function assertUploadSigningOptions(
 export function assertStreamOptions(options: PutObjectOptions | undefined): void {
   if (options === null || options?.contentType === null || options?.metadata === null) {
     throw new TypeError('putStream options and attributes cannot be null');
+  }
+}
+
+/** The metadata names every header-carried backend accepts. */
+const METADATA_NAME = /^[A-Za-z0-9_-]+$/;
+
+/** The metadata names Azure accepts: a C# identifier in ASCII. */
+const AZURE_METADATA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** The bytes a metadata value may carry: printable ASCII. */
+const METADATA_VALUE = /^[\u0020-\u007E]*$/;
+
+/** The caller-facing sentence for a refused value. */
+const VALUE_DETAIL =
+  'A metadata value may contain printable ASCII characters only; ' +
+  'encode other text, for example with encodeURIComponent.';
+
+/**
+ * Refuses metadata that the backends which carry it as HTTP headers (S3, B2,
+ * GCS, Azure) cannot store: a name outside `[A-Za-z0-9_-]+`, or a value that
+ * is not a string of printable ASCII (0x20–0x7E) or that starts or ends with a
+ * space. With `azure`, the name must additionally be a C# identifier in ASCII
+ * (`[A-Za-z_][A-Za-z0-9_]*`), which is Azure's own rule.
+ *
+ * An empty value is allowed: the installed S3 SDK types carry `Metadata` as
+ * a plain `Record<string, string>` and Azure's carry a plain string map, and
+ * neither documents a refusal of an empty value, so none is invented here.
+ * An empty NAME is refused by the name rule itself.
+ *
+ * A refusal names a metadata key only when that key itself passed the name
+ * rule (the name is checked first, so a value refusal always follows a passed
+ * name), and never quotes the value: both reach logs.
+ *
+ * @param metadata - The caller's metadata, when any was given
+ * @param azure - Apply Azure's stricter name rule
+ * @throws {Error} With a `400` status hint, when a name or value is not
+ *   storable
+ * @since 0.15.0
+ */
+export function assertStorableMetadata(
+  metadata: Readonly<Record<string, string>> | undefined,
+  azure = false,
+): void {
+  if (metadata === undefined) return;
+  for (const [name, value] of Object.entries(metadata)) {
+    if (!(azure ? AZURE_METADATA_NAME : METADATA_NAME).test(name)) {
+      throw withHttpStatusHint(new Error('storage-plugin: a metadata name is not storable'), {
+        status: 400,
+        title: 'Bad Request',
+        detail: azure
+          ? "Azure stores metadata under a C# identifier: a name may contain only ASCII letters, digits and '_', beginning with a letter or '_'."
+          : "A metadata name may contain only ASCII letters, digits, '-' and '_'.",
+      });
+    }
+    if (
+      typeof value !== 'string' ||
+      !METADATA_VALUE.test(value) ||
+      value.startsWith(' ') ||
+      value.endsWith(' ')
+    ) {
+      throw withHttpStatusHint(
+        new Error(`storage-plugin: the value of metadata '${name}' is not storable`),
+        {
+          status: 400,
+          title: 'Bad Request',
+          detail: VALUE_DETAIL,
+        },
+      );
+    }
   }
 }

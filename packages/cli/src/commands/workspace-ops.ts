@@ -876,7 +876,8 @@ export async function runWorkspaceDeploy(
       deps.error(membersRead.message);
       return EXIT_ERROR;
     }
-    const membersYaml = membersRead.text;
+    // The writer keeps the line ends of a Windows checkout; they change nothing in the cluster.
+    const membersYaml = membersRead.text?.replaceAll('\r\n', '\n');
     if (membersYaml === undefined) {
       deps.error(
         `${MEMBERS_FILE} is missing. ${PROGRAM_NAME} generate app writes it; restore it before deploying.`,

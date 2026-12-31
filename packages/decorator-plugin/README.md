@@ -973,6 +973,10 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 Use `@RouteName('users.show')` on a method with one HTTP binding. `@Version('v1')` declares a
 version and the kernel chooses whether it goes into the URI, a header or an Accept parameter.
 
+Use `@MaxBodyBytes(20 * 1024 * 1024)` on a method that takes a larger body than the application
+allows, such as an upload. It takes the place of the application's limits for that route. Anybody
+who can reach the route can send that much before sign-in is checked, so keep it small.
+
 Use bare `@OnMessage` for a gateway's fallback and `@OnMessage('chat.send')` for a named text event.
 Startup requires one handler per name and at most one fallback. A named handler's return value is
 the acknowledgement when the sender gave an id. With named handlers configured, a malformed id drops
@@ -1023,6 +1027,7 @@ operation and a caller signal.
 | `Idempotent`                  | function  |
 | `Inject`                      | function  |
 | `Injectable`                  | function  |
+| `MaxBodyBytes`                | function  |
 | `McpTool`                     | function  |
 | `Module`                      | function  |
 | `OnEvent`                     | function  |

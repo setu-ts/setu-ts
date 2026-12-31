@@ -213,7 +213,7 @@ describe('node-redis CLI', () => {
     ],
     [
       'backplaneArgs',
-      "{ transport: 'redis', client: nodeRedisClient(endpoint), subscriber: nodeRedisClient(endpoint) }",
+      "{ transport: 'redis', client: nodeRedisClient(endpoint), subscriber: nodeRedisClient(endpoint), topic: 'app.svc.realtime' }",
     ],
   ] as const)('renders the node-redis %s literal', (arm, expected) => {
     const spec = brokerSpec('redis', 'node-redis');

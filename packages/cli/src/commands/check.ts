@@ -167,6 +167,9 @@ export async function forEachProject(
     outcome.manifestRefused = true;
     return reportManifestProblem(deps, dir, read.problem);
   }
+  // `setu sync` prints these with the root files it renders from the same manifest.
+  if (command === 'setu check')
+    for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   let code: number = EXIT_OK;
   for (const member of read.manifest.members) {
     const memberDeps: ICheckDependencies = {

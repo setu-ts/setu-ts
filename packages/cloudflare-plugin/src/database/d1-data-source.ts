@@ -39,7 +39,10 @@ import { CloudflareUnsupportedError } from '../errors.ts';
 import type { D1Statement, D1Target } from './d1-sql.ts';
 import {
   assertD1Directions,
+  assertD1QueryValues,
+  assertD1WriteValues,
   buildCount,
+  dropD1UndefinedFields,
   foldName,
   quoteIdentifier,
   buildDelete,
@@ -107,6 +110,7 @@ async function findD1Page(
 ): Promise<PageResult> {
   assertD1Limit(query.limit, 1);
   assertD1Directions(query.orderBy);
+  assertD1QueryValues(query.where, query.filter);
   // §3.10 — offset and cursor are contradictory; refuse before any call.
   if (query.offset !== 0 && query.cursor !== undefined) {
     return Promise.reject(
@@ -403,6 +407,7 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
   const checkRowNumber = rowNumberCheck(db, target);
   return {
     async findAll(query: NormalizedQuery): Promise<Record<string, unknown>[]> {
+      assertD1QueryValues(query.where, query.filter);
       const result = await refusedD1Read(
         target,
         () => readFields(query),
@@ -416,8 +421,8 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
     },
 
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
-      assertD1WriteData(target, data);
-      data = { ...data };
+      data = assertD1WriteData(target, data);
+      assertD1WriteValues(target, data);
       const check = checkRowNumber(data);
       if (check !== undefined) await check;
       const row = await refusedD1Write(target, data, () =>
@@ -436,8 +441,8 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       id: EntityKey,
       data: Partial<Record<string, unknown>>,
     ): Promise<Record<string, unknown>> {
-      assertD1WriteData(target, data);
-      data = { ...data };
+      data = assertD1WriteData(target, data);
+      assertD1WriteValues(target, data);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       const check = checkRowNumber(data);
       if (check !== undefined) await check;
@@ -461,8 +466,9 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       const checked = checkWritePrecondition(where, data);
       if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
       where = checked.where;
-      data = checked.data;
+      data = dropD1UndefinedFields(checked.data);
       assertD1WriteNames(target, data);
+      assertD1WriteValues(target, data);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       const check = checkRowNumber(data);
       if (check !== undefined) await check;
@@ -487,6 +493,7 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
     },
 
     async count(where: Record<string, unknown>, filter?: FilterExpression): Promise<number> {
+      assertD1QueryValues(where, filter);
       const read = filter === undefined ? { where } : { where, filter };
       const row = await refusedD1Read(
         target,
@@ -653,8 +660,8 @@ export function createD1TransactionDataSource(
 
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
       buffer.assertOpen();
-      assertD1WriteData(target, data);
-      data = { ...data };
+      data = assertD1WriteData(target, data);
+      assertD1WriteValues(target, data);
       const check = checkRowNumber(data);
       if (check !== undefined) await check;
       // A deferred INSERT cannot report a generated key back to a caller that
@@ -692,8 +699,8 @@ export function createD1TransactionDataSource(
       id: EntityKey,
       data: Partial<Record<string, unknown>>,
     ): Promise<Record<string, unknown>> {
-      assertD1WriteData(target, data);
-      data = { ...data };
+      data = assertD1WriteData(target, data);
+      assertD1WriteValues(target, data);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       buffer.assertOpen();
       const check = checkRowNumber(data);
@@ -719,8 +726,10 @@ export function createD1TransactionDataSource(
     async updateWhere(id, where, data) {
       const checked = checkWritePrecondition(where, data);
       if (!checked.ok) throw new CloudflareUnsupportedError(checked.problem);
-      const { where: condition, data: patch } = checked;
+      const { where: condition } = checked;
+      const patch = dropD1UndefinedFields(checked.data);
       assertD1WriteNames(target, patch);
+      assertD1WriteValues(target, patch);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, patch);
       buffer.assertOpen();
       const check = checkRowNumber(patch);

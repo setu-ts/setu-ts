@@ -65,6 +65,12 @@ class FrameworkRequest implements IRequest {
   #received = false;
   #streamed = false;
   readonly #maxBodyBytes: number | undefined;
+  // The route's body limit, as the kernel assigned it, and the effective bound
+  // the readers use: the route's limit, else the server's. The first assignment
+  // replaces the server's bound; a later one can only lower the effective bound.
+  #routeLimit: number | undefined;
+  #effective: number | undefined;
+  #assigned = false;
 
   constructor(
     raw: Request,
@@ -87,6 +93,7 @@ class FrameworkRequest implements IRequest {
     this.url = url;
     this.path = path;
     this.#maxBodyBytes = maxBodyBytes;
+    this.#effective = maxBodyBytes;
     this.responseTrailers = responseTrailers;
     const ip = normalizePeerAddress(peerAddress);
     if (ip !== undefined) this.ip = ip;
@@ -137,6 +144,34 @@ class FrameworkRequest implements IRequest {
    */
   get signal(): AbortSignal {
     return this.#raw.signal;
+  }
+
+  /**
+   * The matched route's body limit, or `undefined` when the server's bound
+   * applies (no route limit was assigned).
+   */
+  get routeMaxBodyBytes(): number | undefined {
+    return this.#routeLimit;
+  }
+
+  /**
+   * Records the route's body limit. The first assignment replaces the server's
+   * bound; a later one takes the LOWER of the present bound and the incoming
+   * one (the new limit, else the server's), so a version change mid-request
+   * never widens what the body may be. An absent side counts as infinite.
+   */
+  set routeMaxBodyBytes(value: number | undefined) {
+    const incoming = value ?? this.#maxBodyBytes;
+    const current = this.#effective;
+    this.#effective = !this.#assigned
+      ? incoming
+      : current === undefined
+        ? incoming
+        : incoming === undefined
+          ? current
+          : Math.min(current, incoming);
+    this.#assigned = true;
+    this.#routeLimit = value;
   }
 
   /**
@@ -203,20 +238,27 @@ class FrameworkRequest implements IRequest {
 
   /**
    * The body as a stream under a byte bound (see `IRequest.bodyStream`). The
-   * bound is `maxBytes`, else this server's `maxBodyBytes`.
+   * bound is `maxBytes`, else the route's limit, else this server's
+   * `maxBodyBytes`.
    *
-   * @param options - `maxBytes` replaces the server's bound for this read
+   * On Cloudflare Workers the stream keeps the length the request declares, so
+   * a binding that needs a known length (R2) takes it.
+   *
+   * @param options - `maxBytes` replaces the route's and server's bound for this read
    * @returns The bounded stream
    */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
     const bound =
       options?.maxBytes === undefined
-        ? this.#maxBodyBytes === undefined
+        ? this.#effective === undefined
           ? {}
-          : { maxBytes: this.#maxBodyBytes }
+          : { maxBytes: this.#effective, ...this.#namedLimit() }
         : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
-    if (this.#body !== undefined) return boundedBodyStream(this.#body, bound);
+    const declared = this.#raw.headers.get('content-length');
+    if (this.#body !== undefined) {
+      return withDeclaredLength(boundedBodyStream(this.#body, bound), declared);
+    }
     const stream = boundedBodyStream(this.#bodyless() ? null : this.#raw.body, {
       ...bound,
       release: releasesOnRefusal(this.ip, this.#raw.headers.get('content-type')),
@@ -225,7 +267,7 @@ class FrameworkRequest implements IRequest {
       },
     });
     this.#streamed = true;
-    return stream;
+    return withDeclaredLength(stream, declared);
   }
 
   /**
@@ -249,11 +291,17 @@ class FrameworkRequest implements IRequest {
     );
   }
 
-  /** Reads the whole body, under the server's bound. */
+  /** Names the route as the source of the bound, when it is not the server's own. */
+  #namedLimit(): { readonly limitName?: string } {
+    return this.#effective === this.#maxBodyBytes ? {} : { limitName: "the route's maxBodyBytes" };
+  }
+
+  /** Reads the whole body, under the route's bound, else the server's. */
   #readBody(): Promise<Uint8Array> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
     if (this.#bodyless()) return Promise.resolve(EMPTY_BODY);
-    if (this.#maxBodyBytes === undefined) {
+    const bound = this.#effective;
+    if (bound === undefined) {
       // Without a cap, arrayBuffer() is the cheapest read on every runtime.
       // Normalize its rejection without materializing the body stream.
       return this.#raw.arrayBuffer().then(
@@ -267,16 +315,34 @@ class FrameworkRequest implements IRequest {
       );
     }
     const cancelOnRefusal = !releasesOnRefusal(this.ip, this.#raw.headers.get('content-type'));
-    return readBounded(this.#raw, this.#maxBodyBytes, cancelOnRefusal).then(
+    return readBounded(this.#raw, bound, cancelOnRefusal, this.#namedLimit().limitName).then(
       (body) => {
         this.#received = true;
         return body;
       },
       (error: unknown) => {
-        throw asBodyReadFailure(error, this.#maxBodyBytes);
+        throw asBodyReadFailure(error, bound);
       },
     );
   }
+}
+
+/**
+ * Gives a body stream the length its request declares, where the runtime has
+ * `FixedLengthStream` (Cloudflare Workers). Elsewhere, and for a request that
+ * declares none, the stream is returned as it is.
+ */
+function withDeclaredLength(
+  stream: ReadableStream<Uint8Array>,
+  declared: string | null,
+): ReadableStream<Uint8Array> {
+  const { FixedLengthStream } = globalThis as {
+    readonly FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+  };
+  if (FixedLengthStream === undefined || declared === null || !/^\d+$/.test(declared)) {
+    return stream;
+  }
+  return stream.pipeThrough(new FixedLengthStream(Number(declared)));
 }
 
 /**
@@ -311,6 +377,7 @@ async function readBounded(
   raw: Request,
   maxBodyBytes: number,
   cancelOnRefusal: boolean,
+  limitName: string | undefined,
 ): Promise<Uint8Array> {
   const stream = raw.body;
   if (stream === null) {
@@ -327,7 +394,7 @@ async function readBounded(
       if (done) break;
       assertBodyChunk(value);
       if (total + value.byteLength > maxBodyBytes) {
-        throw new RequestBodyTooLargeError(maxBodyBytes);
+        throw new RequestBodyTooLargeError(maxBodyBytes, limitName);
       }
       total += value.byteLength;
       chunks.push(value);

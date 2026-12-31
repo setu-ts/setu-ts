@@ -41,7 +41,7 @@ export function messagingOptions(_config: IConfig): StarterMessagingOptions {
 }
 
 /**
- * The `QueuePlugin` options: in memory, since the queue has no memory arm.
+ * The `QueuePlugin` options: in memory.
  *
  * @param _config - The starter's configuration, which reads the member's `.env`
  * @returns The options, rendered from setu.workspace.json

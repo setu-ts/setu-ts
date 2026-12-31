@@ -46,7 +46,7 @@ await app.start({ port: 3000 });
 - The config factory loads once before constructing plugins; `CAPABILITIES.CONFIG` receives the same
   snapshot the callback saw.
 - `fullStackConfigOf` throws `FullStackConfigUnavailableError` for another factory's app.
-- On Workers, pass platform `env`; non-strings are ignored.
+- On Workers, pass platform `env`; its bindings are ignored.
 - Workers omit scheduling unless `scheduler` is supplied; enabling it fails startup.
 - A root static wildcard collides with the SSR catch-all; give `static` a `urlPrefix`.
 

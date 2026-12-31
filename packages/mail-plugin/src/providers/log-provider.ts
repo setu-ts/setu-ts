@@ -7,6 +7,7 @@
  * @module
  */
 import { describeError, observeCallback } from '@setu-ts/common';
+import type { MailSendResult } from '@setu-ts/common';
 import type { ILogger, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { readLogOptions } from '../option-checks.ts';
 
@@ -77,12 +78,14 @@ export class LogProvider implements MailProvider {
    *
    * Refused outside `connect()`..`disconnect()`, like every other provider, so
    * a send after `app.stop()` reports the failure rather than a delivery that
-   * a real provider would have refused.
+   * a real provider would have refused. No backend is touched, so nothing is
+   * ever reported as refused.
    *
    * @param message - The outgoing mail
+   * @returns An empty refusal list: the log "server" takes every recipient
    * @throws {Error} If the provider is not connected (as a rejection)
    */
-  send(message: OutgoingMail): Promise<void> {
+  send(message: OutgoingMail): Promise<MailSendResult> {
     if (!this.#ready) {
       return Promise.reject(new Error('LogProvider is not connected'));
     }
@@ -103,6 +106,12 @@ export class LogProvider implements MailProvider {
       from: message.from,
       to: Array.isArray(message.to) ? message.to.join(', ') : message.to,
       subject: message.subject,
+      ...(message.replyTo === undefined
+        ? {}
+        : {
+            replyTo: Array.isArray(message.replyTo) ? message.replyTo.join(', ') : message.replyTo,
+          }),
+      ...(message.headers === undefined ? {} : { headers: Object.keys(message.headers) }),
       ...(message.attachments === undefined
         ? {}
         : {
@@ -115,6 +124,6 @@ export class LogProvider implements MailProvider {
             })),
           }),
     });
-    return Promise.resolve();
+    return Promise.resolve({ rejected: [] });
   }
 }

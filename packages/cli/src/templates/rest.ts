@@ -4,7 +4,9 @@
  * @module
  */
 import type { MiddlewareWiring, TemplateDefinition, Wiring } from './registry.ts';
+import { WORKERS_CLIENT_ADDRESS } from './workers-client-address.ts';
 import { FUNCTIONAL_MODULE_MANIFEST } from './module-seam.ts';
+import { FUNCTIONAL_SERVICES_SEAM } from '../seams/services.ts';
 import { REST_SHOWCASE, REST_SHOWCASE_FILES } from './rest-showcase.ts';
 import { CLASS_BASED_SHOWCASE_EXAMPLE, GREETING_ROUTES } from './class-based-showcase.ts';
 import type { TemplateRecipe } from './style.ts';
@@ -57,6 +59,7 @@ export const REST_PLUGINS: readonly Wiring[] = [
     pkg: 'http-security-plugin',
     symbol: 'HttpSecurityPlugin',
     args: '{ requestSize: { maxBodySize: 1_048_576 } }',
+    workersArgs: `{ ${WORKERS_CLIENT_ADDRESS}, requestSize: { maxBodySize: 1_048_576 } }`,
   },
   { pkg: 'health-plugin', symbol: 'HealthPlugin' },
   { pkg: 'metrics-plugin', symbol: 'MetricsPlugin' },
@@ -117,7 +120,14 @@ export const REST_RECIPE: TemplateRecipe = {
     // The functional showcase is a function controller reaching its plain
     // service by a direct import, exactly as the functional generators do.
     functional: {
-      files: REST_SHOWCASE_FILES,
+      // The services barrel is not a registration, so no seam scaffolds it: `setu sync` would add it.
+      files: [
+        ...REST_SHOWCASE_FILES,
+        {
+          path: FUNCTIONAL_SERVICES_SEAM.barrel,
+          contents: FUNCTIONAL_SERVICES_SEAM.renderBarrel({ service: [REST_SHOWCASE] }),
+        },
+      ],
       seeded: { controller: [REST_SHOWCASE], service: [REST_SHOWCASE] },
       routes: GREETING_ROUTES,
     },

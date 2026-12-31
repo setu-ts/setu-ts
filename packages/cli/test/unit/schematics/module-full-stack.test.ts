@@ -235,7 +235,7 @@ describe('generateModule in a full-stack project', () => {
     expect(controller).toContain(
       "import { requireSignedIn } from '../../shared/require-signed-in.ts';",
     );
-    expect(controller.match(/middleware: \[requireSignedIn\]/g)).toHaveLength(4);
+    expect(controller.match(/middleware: \[requireSignedIn\]/g)).toHaveLength(5);
     expect(byPath(files, 'src/modules/articles/articles.service.ts')).toContain(
       'export function articlesService(ctx: IRequestContext): ArticlesService',
     );
@@ -354,7 +354,7 @@ describe('generateModule in a full-stack project', () => {
     expect(page).toContain('export const middleware = [requireUser];');
     expect(page).toContain('await getService(context, ARTICLES).list()');
     expect(page).toContain(
-      "import type { Articles } from '~kernel/modules/articles/articles.types.ts';",
+      "import type { Article } from '~kernel/modules/articles/articles.types.ts';",
     );
     expect(page).toContain(
       "import { ARTICLES } from '~kernel/modules/articles/articles.token.ts';",
@@ -486,7 +486,7 @@ describe('generateModule in a full-stack project', () => {
 
   it('shares trimmed-name parsing across both write paths and tests it', () => {
     const service = byPath(files, 'src/modules/articles/articles.service.ts');
-    expect(service).toContain('parse(value: { readonly name?: unknown }): ArticlesInput | string');
+    expect(service).toContain('parse(value: { readonly name?: unknown }): ArticleInput | string');
     expect(service).toContain('_raw.name.trim()');
     const controller = byPath(files, 'src/modules/articles/articles.controller.ts');
     expect(controller).not.toContain('inputOf');
@@ -625,16 +625,17 @@ describe('setu generate module --page', () => {
   });
 
   it.each([
-    [{}, ['module', 'articles'], 'full-stack template'],
+    [{}, ['module', 'articles'], 'full-stack template', 1],
     [
       { '@setu-ts/react-router-plugin': '^0.13.0', '@setu-ts/decorator-plugin': '^0.13.0' },
       ['module', 'articles'],
       'functional generation',
+      1,
     ],
-    [{ '@setu-ts/react-router-plugin': '^0.13.0' }, ['service', 'billing'], 'applies only'],
-  ] as const)('refuses --page --api for %j', async (manifest, args, message) => {
+    [{ '@setu-ts/react-router-plugin': '^0.13.0' }, ['service', 'billing'], 'applies only', 2],
+  ] as const)('refuses --page --api for %j', async (manifest, args, message, code) => {
     const h = project(manifest);
-    expect(await h.run([...args, '--page', '--api'])).toBe(2);
+    expect(await h.run([...args, '--page', '--api'])).toBe(code);
     expect(h.err.text()).toContain(message);
     expect(h.fs.projectWrites).toEqual([]);
   });
@@ -648,7 +649,7 @@ describe('setu generate module --page', () => {
 
   it('refuses --page outside full-stack, naming the template', async () => {
     const h = project({});
-    expect(await h.run(['module', 'articles', '--page'])).toBe(2);
+    expect(await h.run(['module', 'articles', '--page'])).toBe(1);
     expect(h.err.text()).toContain('--page needs the full-stack template');
     expect(h.fs.has('/app/src/modules/articles/index.ts')).toBe(false);
   });
@@ -658,7 +659,7 @@ describe('setu generate module --page', () => {
       '@setu-ts/react-router-plugin': '^0.11.0',
       '@setu-ts/decorator-plugin': '^0.11.0',
     });
-    expect(await h.run(['module', 'articles', '--page'])).toBe(2);
+    expect(await h.run(['module', 'articles', '--page'])).toBe(1);
     expect(h.err.text()).toContain('--page needs functional generation');
     expect(h.fs.has('/app/src/modules/articles/index.ts')).toBe(false);
   });
@@ -990,10 +991,10 @@ describe('full-stack module --fields rendering arms', () => {
     expect(service).toContain('if (!_partial || _raw.title !== undefined) {');
     expect(service).toContain('if (!_partial || _raw.active !== undefined) {');
     expect(service).toContain(
-      'parse(value: { readonly title?: unknown; readonly active?: unknown }): ItemsInput | string;',
+      'parse(value: { readonly title?: unknown; readonly active?: unknown }): ItemInput | string;',
     );
     expect(service).toContain(
-      'parsePatch(value: { readonly title?: unknown; readonly active?: unknown }): Partial<ItemsInput> | string;',
+      'parsePatch(value: { readonly title?: unknown; readonly active?: unknown }): Partial<ItemInput> | string;',
     );
     const parsePatch = await parsePatchOf('title:string,active:boolean');
     // Present fields are validated exactly like create; absent fields patch

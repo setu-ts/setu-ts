@@ -6,19 +6,38 @@
  *
  * @module
  */
-import type { DeadlineOptions, IDnsResolver } from '@setu-ts/common';
+import type { DeadlineOptions, IDnsResolver, MailSendResult } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError, withDeadline } from '@setu-ts/common';
-import type { ISmtpTransport, MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import type {
+  ISmtpTransport,
+  MailProvider,
+  OutgoingMail,
+  SmtpTlsOptions,
+} from '../interfaces/index.ts';
 import { readSmtpOptions } from '../option-checks.ts';
 import { hasMethods } from './shape.ts';
 import { toBase64 } from './encoding.ts';
-import { toSmtpError } from './bounded-send.ts';
+import {
+  DEFAULT_MAIL_REQUEST_TIMEOUT_MS,
+  isAggregateConnectFailure,
+  toSmtpError,
+} from './bounded-send.ts';
+import { readSendResult } from './send-result.ts';
 
 /** Methods an injected transport facade must expose. */
 const REQUIRED_METHODS = ['sendMail'] as const;
 
 /** Default SMTP submission port. */
 const DEFAULT_PORT = 587;
+
+/**
+ * Pool bounds for a transport the provider builds itself: connections are
+ * reused across sends instead of opening one per mail, capped so a busy
+ * sender cannot hold the server's connections unboundedly, and a pooled
+ * connection is retired after this many messages.
+ */
+const SMTP_POOL_MAX_CONNECTIONS = 5;
+const SMTP_POOL_MAX_MESSAGES = 100;
 
 /** The subset of `nodemailer` the adapter uses. */
 export interface NodemailerModule {
@@ -35,30 +54,48 @@ export interface SmtpProviderOptions {
   host?: string | undefined;
   /** SMTP server port. Default `587`. */
   port?: number | undefined;
-  /** Use an implicit TLS connection. Default `false`. */
+  /** Use an implicit TLS connection. Default `false`, except `true` for port 465 when absent. */
   secure?: boolean | undefined;
   /** SMTP auth credentials. */
   auth?: { user: string; pass: string } | undefined;
   /** Injected transport facade; bypasses the lazy `nodemailer` import. */
   transport?: ISmtpTransport | undefined;
   /**
+   * Require an encrypted connection (nodemailer `requireTLS`). When absent,
+   * encryption is required only when `auth` is set and the configured `host`
+   * is not local (`localhost` in any case, `127.0.0.1` or `::1`); never set
+   * when `secure` is `true`. Refused with an injected `transport`, which
+   * decides encryption itself.
+   *
+   * @since 0.15.0
+   */
+  requireTls?: boolean | undefined;
+  /**
+   * TLS options copied by name into nodemailer's `tls`; under `dnsTtlMs` the
+   * result is `{ servername: host, ...given }`. Refused with an injected
+   * `transport`, which decides encryption itself.
+   *
+   * @since 0.15.0
+   */
+  tls?: SmtpTlsOptions | undefined;
+  /**
    * How long to wait for the TCP connection, in milliseconds (nodemailer
-   * `connectionTimeout`). Also bounds each DNS refresh under `dnsTtlMs`.
-   * nodemailer's default (120000 ms) applies when absent.
+   * `connectionTimeout`; default 15000 ms). Also bounds each DNS refresh
+   * under `dnsTtlMs`.
    *
    * @since 0.14.0
    */
   connectionTimeoutMs?: number | undefined;
   /**
    * How long to wait for the server's greeting, in milliseconds (nodemailer
-   * `greetingTimeout`).
+   * `greetingTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */
   greetingTimeoutMs?: number | undefined;
   /**
    * How long an idle connection may stay silent, in milliseconds (nodemailer
-   * `socketTimeout`).
+   * `socketTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */
@@ -67,8 +104,9 @@ export interface SmtpProviderOptions {
    * Re-resolve `host` through the runtime's DNS at most this often, in
    * milliseconds, and connect to the address found, presenting and verifying
    * `host` as the TLS server name. Absent: nodemailer resolves `host` itself
-   * and caches the answer for 5 minutes. Refused with an injected `transport`,
-   * and on a runtime without DNS.
+   * and caches the answer for 5 minutes. An IP address and `localhost` are not
+   * looked up this way. Refused with an injected `transport`, and on a runtime
+   * without DNS.
    *
    * @since 0.14.0
    */
@@ -100,7 +138,9 @@ export const SMTP_MAX_ADDRESS_TRIES = 4;
  * (`ESOCKET`, `syscall: 'connect'`: refused or unreachable), a connection that
  * never opened (`ETIMEDOUT`, `timeoutType: 'CONNECT_TIMEOUT'`) and a server
  * that never greeted (`GREETING_TIMEOUT`; the client sends nothing before the
- * greeting). Only then may the same message go to another address.
+ * greeting). A host with several addresses also rejects as an
+ * `AggregateError` (`ESOCKET`/`CONN`, no `syscall`) whose every entry failed
+ * on `connect`. Only then may the same message go to another address.
  *
  * nodemailer reports a dropped connection as `ECONNECTION`/`CONN` and a stall
  * as `ETIMEDOUT`/`SOCKET_TIMEOUT` in every phase, after the message body
@@ -118,7 +158,7 @@ export function isPreCommandFailure(error: unknown): boolean {
     timeoutType?: unknown;
   };
   if (command !== 'CONN') return false;
-  if (code === 'ESOCKET') return syscall === 'connect';
+  if (code === 'ESOCKET') return syscall === 'connect' || isAggregateConnectFailure(error);
   if (code === 'ETIMEDOUT') {
     return timeoutType === 'CONNECT_TIMEOUT' || timeoutType === 'GREETING_TIMEOUT';
   }
@@ -171,10 +211,48 @@ export async function loadNodemailerModule(): Promise<NodemailerModule> {
   }
 }
 
+/** Whether the configured host names the local machine. */
+function isLocalHost(host: string | undefined): boolean {
+  if (host === undefined) return false;
+  return host.toLowerCase() === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+/** Whether the connection is encrypted from the start: `secure`, else port 465. */
+function isImplicitTls(options: SmtpProviderOptions): boolean {
+  return options.secure ?? options.port === 465;
+}
+
+/**
+ * The `requireTLS` value for a built transport, or `undefined` to leave it
+ * unset: never set for an implicit-TLS connection, the configured
+ * `requireTls` when given, `true` when credentials go to a non-local host,
+ * and unset otherwise. The local check reads the configured host, never a
+ * resolved address.
+ */
+function requireTlsValue(options: SmtpProviderOptions): boolean | undefined {
+  if (isImplicitTls(options)) return undefined;
+  if (options.requireTls !== undefined) return options.requireTls;
+  return options.auth !== undefined && !isLocalHost(options.host) ? true : undefined;
+}
+
+/** Copies the defined `tls` members by name, without assigning `undefined`. */
+function copyTls(tls: SmtpTlsOptions | undefined): Record<string, unknown> {
+  if (tls === undefined) return {};
+  const result: Record<string, unknown> = {};
+  if (tls.ca !== undefined) result.ca = tls.ca;
+  if (tls.cert !== undefined) result.cert = tls.cert;
+  if (tls.key !== undefined) result.key = tls.key;
+  if (tls.servername !== undefined) result.servername = tls.servername;
+  if (tls.rejectUnauthorized !== undefined) result.rejectUnauthorized = tls.rejectUnauthorized;
+  if (tls.minVersion !== undefined) result.minVersion = tls.minVersion;
+  return result;
+}
+
 /**
  * Builds a transport config without assigning `undefined` to optional fields.
  * With `address`, the transport connects to that address and presents `host`
- * as the TLS server name, so the certificate is still checked against `host`.
+ * as the TLS server name, so the certificate is still checked against `host`;
+ * a given `tls.servername` still wins over that default.
  */
 export function buildTransportConfig(
   options: SmtpProviderOptions,
@@ -182,26 +260,38 @@ export function buildTransportConfig(
 ): Record<string, unknown> {
   const config: Record<string, unknown> = {
     port: options.port ?? DEFAULT_PORT,
-    secure: options.secure ?? false,
+    // nodemailer assumes TLS only when `secure` is undefined, but the
+    // explicit value is kept: port 465 defaults to an implicit TLS
+    // connection, every other port to none.
+    secure: isImplicitTls(options),
   };
+  const requireTls = requireTlsValue(options);
+  if (requireTls !== undefined) {
+    config.requireTLS = requireTls;
+  }
   if (address !== undefined) {
     config.host = address;
-    config.tls = { servername: options.host };
-  } else if (options.host !== undefined) {
-    config.host = options.host;
+    config.tls = { servername: options.host, ...copyTls(options.tls) };
+  } else {
+    if (options.host !== undefined) {
+      config.host = options.host;
+    }
+    if (options.tls !== undefined) {
+      config.tls = copyTls(options.tls);
+    }
   }
   if (options.auth !== undefined) {
     config.auth = options.auth;
   }
-  if (options.connectionTimeoutMs !== undefined) {
-    config.connectionTimeout = options.connectionTimeoutMs;
-  }
-  if (options.greetingTimeoutMs !== undefined) {
-    config.greetingTimeout = options.greetingTimeoutMs;
-  }
-  if (options.socketTimeoutMs !== undefined) {
-    config.socketTimeout = options.socketTimeoutMs;
-  }
+  config.connectionTimeout = options.connectionTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
+  config.greetingTimeout = options.greetingTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
+  config.socketTimeout = options.socketTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
+  // Only transports built here are pooled; an injected transport is used as
+  // given. Each address under `dnsTtlMs` builds its own transport, so each
+  // gets its own pool.
+  config.pool = true;
+  config.maxConnections = SMTP_POOL_MAX_CONNECTIONS;
+  config.maxMessages = SMTP_POOL_MAX_MESSAGES;
   return config;
 }
 
@@ -235,6 +325,12 @@ export function toNodemailerMessage(
   }
   if (message.bcc !== undefined) {
     mail.bcc = message.bcc.join(', ');
+  }
+  if (message.replyTo !== undefined) {
+    mail.replyTo = joinAddresses(message.replyTo);
+  }
+  if (message.headers !== undefined) {
+    mail.headers = message.headers;
   }
   if (message.attachments !== undefined) {
     mail.attachments = message.attachments.map((attachment) => ({
@@ -302,7 +398,8 @@ export class SmtpProvider implements MailProvider {
    * @param runtime - The runtime's resolver and clock, read only for
    *   `dnsTtlMs`; `MailPlugin` supplies them
    * @throws {Error} When `dnsTtlMs` is set with an injected transport, without
-   *   a `host`, or without a runtime resolver
+   *   a `host`, or without a runtime resolver; or when `requireTls` or `tls`
+   *   is set with an injected transport
    * @throws {RangeError} When `dnsTtlMs` is not a finite number `>= 0`, or a
    *   timeout option is not a whole number of milliseconds in `1`–`2147483647`
    */
@@ -354,10 +451,18 @@ export class SmtpProvider implements MailProvider {
     this.#installProbe();
   }
 
-  /** `true` when the provider resolves the host itself (`dnsTtlMs` on a name). */
+  /**
+   * `true` when the provider resolves the host itself (`dnsTtlMs` on a name).
+   * Never for `localhost`, which means this machine and not a DNS answer.
+   */
   #usesDnsTtl(): boolean {
     const host = this.#options.host;
-    return this.#options.dnsTtlMs !== undefined && host !== undefined && !isIpLiteral(host);
+    return (
+      this.#options.dnsTtlMs !== undefined &&
+      host !== undefined &&
+      !isIpLiteral(host) &&
+      !isLocalHost(host)
+    );
   }
 
   /**
@@ -405,7 +510,7 @@ export class SmtpProvider implements MailProvider {
           .catch(() => {});
       }
       addresses = await withDeadline(() => lookup, {
-        timeoutMs: this.#options.connectionTimeoutMs ?? 120_000,
+        timeoutMs: this.#options.connectionTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS,
         onTimeout: () => new Error(`SmtpProvider: DNS lookup for '${host}' timed out`),
         ...(runtime.timing === undefined ? {} : { timing: runtime.timing }),
       });
@@ -538,19 +643,32 @@ export class SmtpProvider implements MailProvider {
   /**
    * Sends a message over SMTP.
    *
+   * A server that refuses SOME recipients does not fail the send: the answer's
+   * `rejected` addresses are reported and the rest were delivered. A server
+   * that refuses EVERY recipient fails it (nodemailer answers
+   * "all recipients were rejected").
+   *
    * @param message - The outgoing mail
+   * @returns What the transport answered — the refused recipients and the
+   *   message id, read defensively: an injected transport answering
+   *   `undefined`, `null` or anything else reports an empty refusal list
    * @throws {Error} If the provider is not connected or the server refuses the mail
    * @throws {BackendUnavailableError} When the connection could not be opened,
    *   the host is unknown, the greeting timed out, or on a `4yz` reply
    * @throws {BackendOutcomeUnknownError} When an opened connection was otherwise
    *   lost or stalled: the server may have accepted the mail
    */
-  async send(message: OutgoingMail): Promise<void> {
+  async send(message: OutgoingMail): Promise<MailSendResult> {
     const mail = toNodemailerMessage(message);
     try {
-      await this.#onAnyAddress((transport) => transport.sendMail(mail));
+      const answer: unknown = await this.#onAnyAddress((transport) => transport.sendMail(mail));
+      return readSendResult(answer);
     } catch (error) {
-      throw toSmtpError(error, isPreCommandFailure(error));
+      throw toSmtpError(
+        error,
+        isPreCommandFailure(error),
+        this.#options.transport === undefined && requireTlsValue(this.#options) === true,
+      );
     }
   }
 
@@ -559,9 +677,10 @@ export class SmtpProvider implements MailProvider {
    * that takes it.
    *
    * @param run - The operation, given the transport to use
+   * @returns The operation's answer, from the address that took it
    * @throws The last address's failure, or the first one that is not a failed connection
    */
-  async #onAnyAddress(run: (transport: ISmtpTransport) => Promise<unknown>): Promise<void> {
+  async #onAnyAddress(run: (transport: ISmtpTransport) => Promise<unknown>): Promise<unknown> {
     // Under `dnsTtlMs` a connection that fails before any command is tried on
     // the next resolved address (RFC 5321 §5.1), each address at most once and
     // at most `SMTP_MAX_ADDRESS_TRIES` in all; the last failure is the answer.
@@ -572,11 +691,12 @@ export class SmtpProvider implements MailProvider {
     for (let round = 0; round < SMTP_MAX_ADDRESS_TRIES * 2; round++) {
       let used: ISmtpTransport | undefined;
       let stale = false;
+      let answer: unknown;
       try {
         // A retry runs on the address `#failover` chose, with no refresh: a
         // fresh answer (or another call) could otherwise put it back on one
         // this call already tried.
-        await this.#useTransport((transport) => {
+        answer = await this.#useTransport((transport) => {
           used = transport;
           const address = this.#addressOf.get(transport);
           if (address !== undefined && tried.has(address)) {
@@ -585,7 +705,7 @@ export class SmtpProvider implements MailProvider {
           }
           return run(transport);
         }, tried.size === 0);
-        if (!stale) return;
+        if (!stale) return answer;
       } catch (error) {
         const address = used === undefined ? undefined : this.#addressOf.get(used);
         if (address === undefined || !isPreCommandFailure(error)) throw error;
@@ -604,7 +724,7 @@ export class SmtpProvider implements MailProvider {
   async #useTransport(
     run: (transport: ISmtpTransport) => Promise<unknown>,
     refresh = true,
-  ): Promise<void> {
+  ): Promise<unknown> {
     const generation = this.#generation;
     const transport = await this.#currentTransport(refresh);
     // A disconnect while the transport was chosen retires it (and closes it,
@@ -612,7 +732,7 @@ export class SmtpProvider implements MailProvider {
     if (generation !== this.#generation) throw notConnected();
     this.#users.set(transport, (this.#users.get(transport) ?? 0) + 1);
     try {
-      await run(transport);
+      return await run(transport);
     } finally {
       const remaining = this.#users.get(transport)! - 1;
       if (remaining > 0) this.#users.set(transport, remaining);

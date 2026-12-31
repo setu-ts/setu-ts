@@ -54,6 +54,9 @@ const cases = {
   index: { kind: 'text', accept: [...optional, 'empty text'], control: '' },
   fallback: { kind: 'text', accept: optional, control: 'index.html' },
   cacheControl: { kind: 'text', accept: [...optional, 'function'], control: 'no-cache' },
+  contentTypes: {
+    skip: 'Custom validation in readContentTypes; see content-types-option.test.ts.',
+  },
   etag: bool,
   ranges: bool,
   compressed: bool,

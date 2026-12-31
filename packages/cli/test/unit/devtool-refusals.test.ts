@@ -434,7 +434,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
       '/ws/shop/deno.json': '{"tasks":{"start":"deno run --allow-net main.ts"}}',
       '/ws/shop/setu.config.ts': CURRENT_CONFIG,
     });
-    expect(await h.run(['enable', 'orders'])).toBe(2);
+    expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('takes no member name outside a workspace');
     expect(h.fs.projectWrites).toEqual([]);
   });
@@ -693,7 +693,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     expect(await h.run(['enable', 'nope'])).toBe(1);
     expect(h.err.text()).toContain('is not in');
     expect(h.fs.projectWrites).toEqual([]);
-    expect(await h.run(['enable'])).toBe(2);
+    expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('member name is required');
   });
 
@@ -1108,7 +1108,7 @@ describe('generate app --devtool branch coverage', () => {
       log: () => {},
       error: (message) => errors.push(message),
     });
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(errors.at(-1)).toContain('requires Deno or Node');
   });
 

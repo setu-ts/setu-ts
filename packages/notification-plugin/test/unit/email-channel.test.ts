@@ -1,12 +1,17 @@
 /**
- * Tests for `EmailChannel` — address extraction + payload shaping.
+ * Tests for `EmailChannel` — address extraction + payload shaping. The one
+ * address grammar itself is `parseMailAddress`'s, table-tested in
+ * `packages/common/test/unit/mail-address.test.ts`; this file holds what the
+ * channel adds on top of it.
  *
  * @module
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type { IMailer, MailMessage, NotificationMessage } from '@setu-ts/common';
+import type { IMailer, MailMessage, MailSendResult, NotificationMessage } from '@setu-ts/common';
 import { EmailChannel } from '../../src/channels/email-channel.ts';
+
+const DELIVERED = (): MailSendResult => ({ rejected: [] });
 
 describe('EmailChannel', () => {
   it('calls mailer.send with correct MailMessage shape', async () => {
@@ -14,9 +19,9 @@ describe('EmailChannel', () => {
     const mailer: IMailer = {
       send: (msg: MailMessage) => {
         captured = msg;
-        return Promise.resolve();
+        return Promise.resolve(DELIVERED());
       },
-      sendTemplate: () => Promise.resolve(),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
     };
     const channel = new EmailChannel('email', mailer);
     const notification: NotificationMessage = {
@@ -40,9 +45,9 @@ describe('EmailChannel', () => {
     const mailer: IMailer = {
       send: (msg: MailMessage) => {
         captured = msg;
-        return Promise.resolve();
+        return Promise.resolve(DELIVERED());
       },
-      sendTemplate: () => Promise.resolve(),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
     };
     const channel = new EmailChannel('email', mailer);
     const notification: NotificationMessage = {
@@ -58,8 +63,8 @@ describe('EmailChannel', () => {
 
   it('throws when to.email is missing', async () => {
     const mailer: IMailer = {
-      send: () => Promise.resolve(),
-      sendTemplate: () => Promise.resolve(),
+      send: () => Promise.resolve(DELIVERED()),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
     };
     const channel = new EmailChannel('email', mailer);
     const notification: NotificationMessage = {
@@ -71,14 +76,56 @@ describe('EmailChannel', () => {
     await expect(channel.send(notification)).rejects.toThrow('Email channel requires "to.email"');
   });
 
+  it('refuses to.email that is not exactly one address, naming the field', async () => {
+    const mailer: IMailer = {
+      send: () => Promise.resolve(DELIVERED()),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
+    };
+    const channel = new EmailChannel('email', mailer);
+    for (const email of [
+      'a@example.com, b@example.com',
+      'a@example.com b@example.com',
+      'a@example.com\nBcc: e@example.com',
+      'not-an-address',
+      '  ',
+      'a@example.com\u0000Bcc: e@example.com',
+    ]) {
+      const notification: NotificationMessage = {
+        channels: ['email'],
+        to: { email },
+        body: 'Body text',
+      };
+      await expect(channel.send(notification)).rejects.toThrow(
+        'Email channel requires "to.email" to be one address',
+      );
+    }
+  });
+
+  it('passes to.email with a display name on as given', async () => {
+    const messages: MailMessage[] = [];
+    const channel = new EmailChannel('email', {
+      send: (message) => {
+        messages.push(message);
+        return Promise.resolve(DELIVERED());
+      },
+      sendTemplate: () => Promise.resolve(DELIVERED()),
+    });
+    await channel.send({
+      channels: ['email'],
+      to: { email: 'Support <support@example.com>' },
+      body: 'b',
+    });
+    expect(messages[0]?.to).toBe('Support <support@example.com>');
+  });
+
   const sent = async (from?: NotificationMessage['from']): Promise<MailMessage[]> => {
     const messages: MailMessage[] = [];
     const channel = new EmailChannel('email', {
       send: (message) => {
         messages.push(message);
-        return Promise.resolve();
+        return Promise.resolve(DELIVERED());
       },
-      sendTemplate: () => Promise.resolve(),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
     });
     await channel.send({
       channels: ['email'],
@@ -92,8 +139,8 @@ describe('EmailChannel', () => {
   it('refuses a long address without normalizing it, which takes quadratic time', async () => {
     const normalize = vi.spyOn(String.prototype, 'normalize');
     const channel = new EmailChannel('email', {
-      send: () => Promise.resolve(),
-      sendTemplate: () => Promise.resolve(),
+      send: () => Promise.resolve(DELIVERED()),
+      sendTemplate: () => Promise.resolve(DELIVERED()),
     });
     try {
       await expect(
@@ -104,7 +151,9 @@ describe('EmailChannel', () => {
           from: { email: `a${'\u0301\u0316'.repeat(200)}@x.test` },
         }),
       ).rejects.toThrow('from.email');
-      expect(normalize).not.toHaveBeenCalled();
+      // Only the short recipient was normalized; the long sender was refused
+      // before any normalization ran on it.
+      expect(normalize.mock.contexts).toEqual(['to@x.test']);
     } finally {
       normalize.mockRestore();
     }
@@ -126,7 +175,6 @@ describe('EmailChannel', () => {
     'ordrer@blåbær.example',
     'ordrer@bla\u030abær.example',
     'a@xn--fiqs8s.example',
-    'a@例え\u3002example',
     `${'a'.repeat(247)}@x.test`,
     'Family \u{1f468}\u200d\u{1f469} <family@example.com>',
     '山田（太郎） <taro@example.com>',
@@ -156,10 +204,7 @@ describe('EmailChannel', () => {
     'a@x.test.',
     'Shop <.a@x.test>',
     'a@x.test, b@x.test',
-    'a@x.test\u3002',
-    'a@\uff61x.test',
     `${'a'.repeat(248)}@x.test`,
-    'a@x.test\uff0cb.test',
     'a@x.test\uff1bb.test',
     'a@x.test\uff08b.test',
     'a\uff20x.test',

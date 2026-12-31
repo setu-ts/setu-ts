@@ -83,6 +83,14 @@ const CONSTRUCTIONS: readonly Row[] = [
       'Data lane: cancel() awaits a store read that has no bound of its own; bound the store (pg query_timeout), as the database README documents',
   },
   {
+    // An upload on its way to R2, never a reply.
+    file: 'packages/cloudflare-plugin/src/storage/r2-storage.ts',
+    count: 1,
+    cancelSettles: 'as-its-source',
+    kind: 'forwards-cancel',
+    evidence: /cancel: \(reason: unknown\): Promise<void> => reader\.cancel\(reason\)/,
+  },
+  {
     // A request body, not a reply; a handler can send it back as one.
     file: 'packages/common/src/body-stream.ts',
     count: 1,
@@ -224,6 +232,24 @@ const CONSTRUCTIONS: readonly Row[] = [
     kind: 'cancel-awaits-work',
     evidence:
       /async cancel\(\): Promise<void> \{\s*release\(\);\s*(?:\/\/[^\n]*\n\s*)*await iterator\.return\?\.\(\);/,
+  },
+  {
+    // One buffered read of the whole file or of a part, for a file system
+    // without `readStream`.
+    file: 'packages/storage-plugin/src/providers/local-provider.ts',
+    count: 2,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence:
+      /controller\.enqueue\(data\);\s*controller\.close\(\);[\s\S]*controller\.enqueue\(slice\);\s*controller\.close\(\);/,
+  },
+  {
+    // A copied part of the stored bytes.
+    file: 'packages/storage-plugin/src/providers/memory-provider.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence: /start\(controller\) \{\s*controller\.enqueue\(slice\);\s*controller\.close\(\);/,
   },
   {
     // Node Readable adapter (pull waits for 'readable'), the eager iterable

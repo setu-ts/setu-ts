@@ -241,7 +241,7 @@ it('writes the websocket connection bounds as the realtime arm', async () => {
   );
   expect(h.out.join('\n')).toContain('wired realtime.websocket in setu.config.ts');
   expect(h.out.join('\n')).toContain(
-    "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+    '  The idle timeout closes a connection that is gone; a connected browser answers the check by itself.',
   );
 });
 
@@ -269,6 +269,7 @@ it('breaks the Redis backplane arm one object per line the way deno fmt does', a
       '          backplane: {\n' +
       "            transport: 'redis',\n" +
       "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      "            topic: 'app.shop.realtime',\n" +
       '          },\n' +
       '        },',
   );
@@ -284,6 +285,7 @@ it('breaks the Redis backplane arm one object per line on Node too', async () =>
       '          backplane: {\n' +
       "            transport: 'redis',\n" +
       "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      "            topic: 'app.shop.realtime',\n" +
       '          },\n' +
       '        },',
   );
@@ -315,7 +317,7 @@ it('writes the messaging backplane as the realtime arm on full-stack', async () 
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
   expect(flat).toContain(
-    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.shop.realtime' } },",
   );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });
@@ -331,7 +333,7 @@ it('writes the messaging backplane on a fresh full-stack project with no broker 
     .replace(/\s+/g, ' ')
     .replace(/,(\s*})/g, '$1');
   expect(flat).toContain(
-    "realtime: { backplane: { transport: 'messaging', topic: 'app.realtime' } },",
+    "realtime: { backplane: { transport: 'messaging', topic: 'app.shop.realtime' } },",
   );
   expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
 });

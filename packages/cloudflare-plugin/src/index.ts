@@ -113,6 +113,18 @@ export type {
 export { DurableObjectIdempotencyStore } from './stores/durable-object-idempotency-store.ts';
 export type { DurableObjectIdempotencyStoreOptions } from './stores/durable-object-idempotency-store.ts';
 
+// Stores on a Durable Object — one object per session id, and one per rate
+// limit key, each with the object-side core the application's exported DO
+// class delegates to
+export { SessionObjectCore } from './durable-objects/session-object.ts';
+export type { SessionObjectCoreOptions } from './durable-objects/session-object.ts';
+export { DurableObjectSessionStore } from './stores/durable-object-session-store.ts';
+export type { DurableObjectSessionStoreOptions } from './stores/durable-object-session-store.ts';
+export { RateLimitObjectCore } from './durable-objects/rate-limit-object.ts';
+export type { RateLimitObjectCoreOptions } from './durable-objects/rate-limit-object.ts';
+export { DurableObjectRateLimitStore } from './stores/durable-object-rate-limit-store.ts';
+export type { DurableObjectRateLimitStoreOptions } from './stores/durable-object-rate-limit-store.ts';
+
 // Background work
 export type { LoggerSource, WaitUntilHost } from './background/wait-until.ts';
 

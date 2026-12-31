@@ -29,6 +29,7 @@ import {
   type MailEvent,
   type MailInterceptor,
   type MailMessage,
+  type MailSendResult,
   type TimerHandle,
 } from '@setu-ts/common';
 
@@ -404,7 +405,7 @@ describe('MailEventSource listener failures', () => {
       onEvent: (event) => source.dispatch(event),
     });
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
     await flushMicrotasks(); // the listener's throw happens in the detached delivery
   });
 
@@ -687,7 +688,7 @@ describe('MailService — a rejecting event sink never changes a send outcome', 
     const { logger, warns } = capturingLogger();
     const { svc, provider, events } = svcWithRejectingSent(logger);
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
 
     // The mail was delivered and the send stays delivered: the events stop at
     // the attempted `sent` — no `failed` event replaces it.
@@ -702,7 +703,7 @@ describe('MailService — a rejecting event sink never changes a send outcome', 
   it('swallows a rejecting sink silently when no logger is registered', async () => {
     const { svc, provider } = svcWithRejectingSent();
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
     expect(provider.sent).toHaveLength(1);
   });
 
@@ -714,7 +715,7 @@ describe('MailService — a rejecting event sink never changes a send outcome', 
     } as unknown as ILogger;
     const { svc, provider } = svcWithRejectingSent(logger);
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
     expect(provider.sent).toHaveLength(1);
   });
 
@@ -733,7 +734,7 @@ describe('MailService — a rejecting event sink never changes a send outcome', 
       },
     });
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
 
     // The failed `sending` emit neither blocks the provider nor fails the
     // send: the `sent` emit still runs and the send resolves.
@@ -780,7 +781,7 @@ describe('MailService — a rejecting event sink never changes a send outcome', 
         event.type === 'cancelled' ? Promise.reject(new Error('sink down')) : Promise.resolve(),
     });
 
-    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toBeUndefined();
+    await expect(svc.send({ to: 'to@x.com', subject: 'Hi' })).resolves.toEqual({ rejected: [] });
 
     expect(provider.sent).toHaveLength(0);
     expect(warns[0]?.meta?.eventType).toBe('cancelled');
@@ -1091,7 +1092,9 @@ describe('MailService — each recipient list is read once, as a snapshot taken 
 
   it('an attachment pushed after send() is called is not sent', async () => {
     const { svc, provider } = recordingMailer();
-    const attachments = [{ filename: 'a.txt', content: 'x' }];
+    const attachments: { filename: string; content: string }[] = [
+      { filename: 'a.txt', content: 'x' },
+    ];
 
     const sending = svc.send({ to: 'to@example.com', subject: 's', attachments });
     attachments.push({ filename: 'late.txt', content: 'y' });
@@ -1219,7 +1222,7 @@ describe('MailService — every envelope describes the message the provider rece
     const provider = new RecordingMailProvider();
     vi.spyOn(provider, 'send').mockImplementation((mail) => {
       received.push(mail);
-      return new Promise<void>((_resolve, reject) => {
+      return new Promise<MailSendResult>((_resolve, reject) => {
         fail = reject;
       });
     });
@@ -1457,7 +1460,7 @@ describe('MailService — a recipient entry, sender or subject that is not a str
         new MailService(new RecordingMailProvider(), new TemplateEngine(), {
           defaultFrom: 42 as unknown as string,
         }),
-    ).toThrow("'defaultFrom' must be a non-empty string");
+    ).toThrow('defaults.from must be one address');
   });
 
   it.each([

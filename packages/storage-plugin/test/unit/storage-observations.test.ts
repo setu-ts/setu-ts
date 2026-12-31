@@ -476,14 +476,19 @@ describe('storage diagnostics — service seam', () => {
   it('exposes no public unobserved read beside the IStorage methods', () => {
     expect(Object.getOwnPropertyNames(StorageService.prototype).sort()).toEqual([
       'constructor',
+      'copy',
       'delete',
       'exists',
       'get',
+      'getRange',
       'getSignedUploadUrl',
       'getSignedUrl',
       'getStream',
+      'list',
+      'move',
       'put',
       'putStream',
+      'stat',
     ]);
   });
 

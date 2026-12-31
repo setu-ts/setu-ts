@@ -93,6 +93,11 @@ export class SseService implements IService {
   /** Refused messages since the last warning, and when that warning was made. */
   #refused = 0;
   #refusedWarnedAt: number | undefined;
+  /**
+   * Backplane publish failures since the run's warning line was written.
+   * `0` means there is no reported outage, so the next failure warns again.
+   */
+  #publishFailures = 0;
 
   /**
    * @param options - Plugin options (heartbeatMs, retryMs); may be undefined
@@ -142,35 +147,99 @@ export class SseService implements IService {
               // the wire form; no base64 is involved on this path.
               data: JSON.stringify(msg),
             };
-            // Fire-and-forget: a transport failure must never make a local publish
-            // throw for the application that issued it. It is reported rather than
-            // swallowed, because the degradation — local-only delivery — is
-            // otherwise completely invisible to an operator.
-            // A backplane with links publishes through its hub, which needs no
-            // socket and so works from any request.
-            const sent =
-              linked === undefined ? backplane.publish(frame) : linked.publishViaHub(frame);
-            void sent.catch((error: unknown) => {
-              this.#logger?.warn('sse: backplane publish failed', {
-                channel: name,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            });
+            this.#sendToBackplane(frame, name);
+          },
+      backplane === undefined
+        ? undefined
+        : (name): void => {
+            // An SSE close frame carries no payload; the name decides.
+            this.#sendToBackplane(
+              { kind: 'sse-channel-close', origin: backplane.origin, name, data: '' },
+              name,
+            );
           },
     );
   }
 
   /**
-   * Delivers a message that arrived from another replica to this replica's
+   * Sends one frame to the other replicas and reports the outcome, without
+   * ever making the local call throw: a transport failure must not surface to
+   * the application that issued the publish. A backplane with links publishes
+   * through its hub, which needs no socket and so works from any request.
+   *
+   * @param frame - The frame to publish
+   * @param channel - The channel the frame belongs to, named in the log
+   */
+  #sendToBackplane(frame: RealtimeFrame, channel: string): void {
+    const backplane = this.#backplane;
+    if (backplane === undefined) return;
+    // `async`, so a transport that throws is reported like one that rejects.
+    const send = async (): Promise<void> => {
+      await (this.#links === undefined
+        ? backplane.publish(frame)
+        : this.#links.publishViaHub(frame));
+    };
+    void send().then(
+      () => this.#onPublishRecovered(),
+      (error: unknown) => {
+        this.#onPublishFailed(channel, error);
+      },
+    );
+  }
+
+  /**
+   * Warns on the first failure of a run and counts the rest, so an outage is
+   * one line, not one per publish. The run counts as reported only when the
+   * logger took the line: a logger that throws, or an absent one, leaves the
+   * count at zero and the next failure warns again.
+   *
+   * @param channel - The channel the failed publish belonged to
+   * @param error - The transport's rejection
+   */
+  #onPublishFailed(channel: string, error: unknown): void {
+    if (this.#publishFailures > 0) {
+      this.#publishFailures++;
+      return;
+    }
+    try {
+      this.#logger?.warn('sse: backplane publish failed', {
+        channel,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      this.#publishFailures = 1;
+    } catch {
+      // Nothing was reported: the next failure warns again.
+    }
+  }
+
+  /**
+   * Closes a run with one `info` line carrying the counted failures, once a
+   * publish succeeds again. The run is closed whether or not the line was
+   * written — an outage that is over must not be reported twice.
+   */
+  #onPublishRecovered(): void {
+    const failures = this.#publishFailures;
+    if (failures === 0) return;
+    this.#publishFailures = 0;
+    try {
+      this.#logger?.info('sse: backplane publish recovered', { failures });
+    } catch {
+      // Only the log line is lost; the run is already closed.
+    }
+  }
+
+  /**
+   * Delivers a frame that arrived from another replica to this replica's
    * local channel members.
    *
    * Called only by the plugin's backplane subscription. It uses the registry's
    * local-only delivery path, so an arriving message is never re-published —
    * which would echo it around the cluster forever.
    *
+   * A frame of the close kind closes this replica's members of the channel.
    * Frames of another kind, and frames this instance published itself, are
-   * ignored: one backplane topic carries both SSE channels and WebSocket rooms,
-   * and a channel may legitimately share a name with a room.
+   * ignored: one backplane topic carries every frame kind, and a channel may
+   * legitimately share a name with a room.
    *
    * A frame whose message cannot be encoded is refused — logged at `warn` at
    * most once a minute (a reason and a count, never the message content) and
@@ -180,6 +249,11 @@ export class SseService implements IService {
    * @since 0.2.0
    */
   deliverRemoteFrame(frame: RealtimeFrame): void {
+    if (frame.kind === 'sse-channel-close') {
+      if (frame.origin === this.#backplane?.origin) return;
+      this.#registry.closeLocal(frame.name);
+      return;
+    }
     const msg = this.#readFrame(frame);
     if (msg !== undefined) this.#registry.deliverRemote(frame.name, msg);
   }
@@ -187,10 +261,20 @@ export class SseService implements IService {
   /**
    * Delivers a frame from a stream's own link to that stream, when it is a
    * member of the channel. This isolate's own frames are dropped: a publish
-   * reaches this isolate's streams directly.
+   * reaches this isolate's streams directly. A close frame from another
+   * replica closes the stream instead of sending it anything.
    */
   #deliverToStream(conn: ISseConnection, frame: RealtimeFrame): void {
     if (!conn.isOpen || !this.#registry.has(frame.name, conn)) return;
+    if (frame.kind === 'sse-channel-close') {
+      if (frame.origin === this.#backplane?.origin) return;
+      try {
+        conn.close();
+      } catch {
+        // This runs inside a link callback, where a throw would be unhandled.
+      }
+      return;
+    }
     const msg = this.#readFrame(frame);
     if (msg !== undefined) conn.send(msg);
   }

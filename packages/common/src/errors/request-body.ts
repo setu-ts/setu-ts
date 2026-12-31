@@ -9,7 +9,7 @@ import { withHttpStatusHint } from './status-hint.ts';
 
 /**
  * Raised when a request body exceeds its bound: `RuntimePlugin({ maxBodyBytes })`,
- * or the `maxBytes` of the `bodyStream()` call that read it.
+ * the route's `maxBodyBytes`, or the `maxBytes` of the `bodyStream()` call that read it.
  *
  * Branded with a `413` {@linkcode withHttpStatusHint HTTP status hint}, so an
  * application running `errorHandler` answers `413 Content Too Large` in its

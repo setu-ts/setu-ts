@@ -1,3 +1,4 @@
+import { VERSION } from '../../src/version.ts';
 import { runCli } from '../../src/cli.ts';
 import { describe, expect, it, vi } from 'vitest';
 import * as templates from '../../src/templates/registry.ts';
@@ -433,7 +434,7 @@ describe('runAppCommand', () => {
     // because a Node workspace's members are Node projects.
     it('refuses a runtime the workspace does not use', async () => {
       const h = harness([]);
-      expect(await h.run(['app', 'orders', '--runtime', 'node'])).toBe(2);
+      expect(await h.run(['app', 'orders', '--runtime', 'node'])).toBe(1);
       expect(h.err.text()).toContain('This is a deno workspace');
       expect(h.err.text()).toContain('--workspace --runtime node');
       expect(h.fs.writes).toEqual([]);
@@ -446,7 +447,7 @@ describe('runAppCommand', () => {
 
     it('V13-225 suggests a standalone Worker, not a workspace member, for cloudflare-workers', async () => {
       const h = harness([], 3000, 'memory', undefined, 'node');
-      expect(await h.run(['app', 'orders', '--runtime', 'cloudflare-workers'])).toBe(2);
+      expect(await h.run(['app', 'orders', '--runtime', 'cloudflare-workers'])).toBe(1);
       expect(h.err.text()).toContain('new <name> --runtime cloudflare-workers');
       expect(h.err.text()).toContain('A Worker is its own deployment, not a workspace member.');
       expect(h.err.text()).not.toContain('--workspace --runtime cloudflare-workers');
@@ -469,7 +470,7 @@ describe('runAppCommand', () => {
 
     it('V13-225 still suggests the workspace form for a workspace runtime (negative)', async () => {
       const h = harness([], 3000, 'memory', undefined, 'node');
-      expect(await h.run(['app', 'orders', '--runtime', 'bun'])).toBe(2);
+      expect(await h.run(['app', 'orders', '--runtime', 'bun'])).toBe(1);
       expect(h.err.text()).toContain('--workspace --runtime bun');
       expect(h.err.text()).not.toContain('A Worker is its own deployment');
     });
@@ -705,14 +706,14 @@ describe('runAppCommand', () => {
         'memory',
         `${JSON.stringify({ workspace: ['./apps/*'], nodeModulesDir: 'none' })}\n`,
       );
-      expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(2);
+      expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(1);
       expect(h.err.text()).toContain('"none"');
       expect(h.fs.writes).toEqual([]);
     });
 
     it('refuses a root it cannot parse rather than rewriting it', async () => {
       const h = harness([], 3000, 'memory', '{ "workspace": ["./apps/*"], // a comment\n}');
-      expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(2);
+      expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(1);
       expect(h.err.text()).toContain('Add that field by hand');
       expect(h.fs.writes).toEqual([]);
     });
@@ -984,6 +985,7 @@ describe('runAppCommand', () => {
         // Carried through unchanged: the name and runtime are the workspace's, and
         // adding a member must never rewrite them.
         name: 'ws',
+        cliVersion: VERSION,
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -1049,7 +1051,7 @@ describe('runAppCommand', () => {
 
     it('refuses a missing or duplicate prerequisite without writes', async () => {
       const missing = harness([{ name: 'orders', port: 3000 }]);
-      expect(await missing.run(['app', 'billing', '--depends-on', 'payments'])).toBe(2);
+      expect(await missing.run(['app', 'billing', '--depends-on', 'payments'])).toBe(1);
       expect(missing.err.text()).toContain('not an existing workspace member');
       expect(missing.fs.writes).toEqual([]);
 

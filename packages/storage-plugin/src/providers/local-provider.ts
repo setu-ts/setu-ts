@@ -3,11 +3,28 @@
  *
  * @module
  */
-import type { LocalStorageProviderOptions } from '../interfaces/index.ts';
-import type { IFileSystem, PutObjectOptions } from '@setu-ts/common';
-import type { StorageProvider } from '../interfaces/index.ts';
-import { optionChecks, storageKeyRefusal, StorageOperationUnsupportedError } from '@setu-ts/common';
+import type {
+  ByteRange,
+  IFileSystem,
+  ListObjectsOptions,
+  ListObjectsResult,
+  PutObjectOptions,
+  StatResult,
+  StorageObjectDetails,
+  StorageObjectSummary,
+} from '@setu-ts/common';
+import type { LocalStorageProviderOptions, StorageProvider } from '../interfaces/index.ts';
+import {
+  contentTypeFor,
+  isMissingFileError,
+  optionChecks,
+  storageKeyRefusal,
+  StorageOperationUnsupportedError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import { assertStreamOptions } from './upload-options.ts';
+import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
+import { assertByteRange, resolveRangeEnd } from '../services/storage-range.ts';
 
 const checks = optionChecks('storage-plugin');
 
@@ -22,6 +39,15 @@ export function readLocalRoot(options?: LocalStorageProviderOptions): string {
  *
  * Paths are contained under `runtime.fs` root — `..` escape is prevented by
  * joining through `runtime.fs.realPath` (when available) or lexical normalization.
+ *
+ * Every key is refused when the shared service rule rejects it, or when it has
+ * an empty path part (`a/`, `/a`, `a//b`): the join would silently drop the
+ * empty part, so the stored location would not be the key the caller wrote.
+ *
+ * Downloads stream through `runtime.fs.readStream` when it exists, and
+ * degrade to one buffered read when it does not. A path that is missing, is a
+ * directory, or runs through a file is no stored file: reads answer `null`,
+ * and `exists`/`delete` answer `false`.
  *
  * `getSignedUrl` throws with a documented message (conflict C3).
  *
@@ -163,6 +189,59 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   /**
+   * The refusal for a key no local operation may use, or `undefined`. The
+   * shared service rule ({@linkcode storageKeyRefusal}) runs first, so this
+   * provider used directly refuses the same keys the service refuses for
+   * every provider. On top of it, a key with an empty path part is refused:
+   * `/` names the root directory itself, and in `a/` or `a//b` the join would
+   * silently drop the empty part, so the stored location would not be the key
+   * the caller wrote. The message does not quote the key: it is caller input,
+   * and a refusal is logged.
+   *
+   * @param path - The object key
+   * @returns An `Error` with a `400` status hint, or `undefined`
+   */
+  #keyRefusal(path: string): Error | undefined {
+    const shared = storageKeyRefusal(path);
+    if (shared !== undefined) return shared;
+    if (!/^\/|\/$|\/\//.test(path)) return undefined;
+    return withHttpStatusHint(
+      new Error('storage-plugin: a local key names a path with an empty part'),
+      {
+        status: 400,
+        title: 'Bad Request',
+        detail: "A key in local storage may not start or end with '/' or contain '//'.",
+      },
+    );
+  }
+
+  /**
+   * Reports whether a failed read names no stored file: the path is missing,
+   * is a directory, or runs through a file (`doc/none` when `doc` is a file).
+   * {@linkcode isMissingFileError} answers the missing case and the
+   * through-a-file case; a directory's read fails with a different error, so
+   * one `stat` — taken only after the read already failed, so the success
+   * path pays none — tells it. A stat that itself fails with a missing-file
+   * error means the path vanished, or its parent stopped being a directory,
+   * between the two calls. Any other stat failure leaves the caller holding
+   * the READ error, which is the failure to report.
+   *
+   * @param resolved - The resolved path that failed to read
+   * @param error - The read's rejection
+   * @returns `true` when no stored file is there
+   */
+  async #namesNoFile(resolved: string, error: unknown): Promise<boolean> {
+    if (isMissingFileError(error)) return true;
+    try {
+      // Non-null: the caller resolved the path first, and #resolvePath
+      // refuses when fs is null.
+      return (await this.#fs!.stat(resolved)).isDirectory;
+    } catch (statError) {
+      return isMissingFileError(statError);
+    }
+  }
+
+  /**
    * Resolves a key to its file path and refuses one that lands outside the
    * root. The deepest folder that exists decides: a symlinked folder inside
    * the root can point outside it even when the leaf, or the folders below
@@ -172,16 +251,24 @@ export class LocalStorageProvider implements StorageProvider {
     if (this.#fs === null) {
       throw new Error('LocalStorageProvider is not connected');
     }
-    const joined = this.#joinPath(this.#root, path);
-    const fs = this.#fs;
-    if (!fs.realPath) return joined;
-    let realRoot: string;
+    return this.#resolveUnder(await this.#realRoot(this.#fs), path);
+  }
+
+  /** The root's real path, or `undefined` when it cannot be resolved. */
+  async #realRoot(fs: IFileSystem): Promise<string | undefined> {
     try {
-      realRoot = await fs.realPath(this.#root);
+      return await fs.realPath?.(this.#root);
     } catch {
-      // The root itself cannot be resolved: fall back to the lexical join.
-      return joined;
+      return undefined;
     }
+  }
+
+  /** {@linkcode #resolvePath} with the root already resolved, for a walk. */
+  async #resolveUnder(realRoot: string | undefined, path: string): Promise<string> {
+    const joined = this.#joinPath(this.#root, path);
+    const fs = this.#fs!;
+    // Without a resolved root there is only the lexical join.
+    if (!fs.realPath || realRoot === undefined) return joined;
     let existing = joined;
     let rest = '';
     let real: string | undefined;
@@ -201,6 +288,39 @@ export class LocalStorageProvider implements StorageProvider {
       throw new Error('Path traversal attempt blocked: the key resolves outside the storage root');
     }
     return real + rest;
+  }
+
+  /** Whether a file that was there a moment ago has been removed since. */
+  async #isGone(resolved: string): Promise<boolean> {
+    try {
+      await this.#fs!.stat(resolved);
+      return false;
+    } catch (error) {
+      return isMissingFileError(error);
+    }
+  }
+
+  /**
+   * The path a stored object is renamed onto: its folder resolved, its own name
+   * as it is, so a link already there is replaced and what it names is kept.
+   * The key itself is resolved first, which refuses a link out of the root. A
+   * link to a folder is refused before anything is written.
+   */
+  async #resolveTarget(path: string): Promise<string> {
+    const resolved = await this.#resolvePath(path);
+    const joined = this.#joinPath('', path);
+    const slash = joined.lastIndexOf('/');
+    const target = `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
+    // Only a key that is itself a link resolves elsewhere.
+    if (target === resolved) return target;
+    let folder = false;
+    try {
+      folder = (await this.#fs!.stat(resolved)).isDirectory;
+    } catch {
+      // Unreadable or gone: the write reports what is wrong.
+    }
+    if (folder) throw new Error('storage-plugin: the key names a folder in local storage');
+    return target;
   }
 
   #joinPath(base: string, relative: string): string {
@@ -223,8 +343,9 @@ export class LocalStorageProvider implements StorageProvider {
    *
    * Writes a sibling temporary file and renames it into place, as
    * `putStream` does: a failed write leaves the destination unchanged, and a
-   * symlink already at the object's own path is replaced by the rename rather
-   * than followed, so a dangling link cannot carry the write outside the root.
+   * link to a file already at the object's own path is replaced by the rename
+   * rather than followed. A link to a folder, and a link that leads out of the
+   * root, are refused.
    * A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is written.
    *
@@ -236,10 +357,13 @@ export class LocalStorageProvider implements StorageProvider {
    * @param path - Object path/key
    * @param data - Object bytes
    * @param _options - Accepted for interface parity; see above
+   * @throws {Error} When the key is not usable (a `400` status hint)
    * @throws {StorageOperationUnsupportedError} When the file system has no
    *   `rename`
    */
   async put(path: string, data: Uint8Array, _options?: PutObjectOptions): Promise<void> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const target = await this.#resolvePath(path);
     const fs = this.#fs!;
     if (!fs.rename) throw new StorageOperationUnsupportedError('local', 'put');
@@ -251,7 +375,7 @@ export class LocalStorageProvider implements StorageProvider {
     }
     // Resolved again once the folders exist, as `putStream` does, so a folder
     // that became a symlink in between is still checked.
-    const resolved = await this.#resolvePath(path);
+    const resolved = await this.#resolveTarget(path);
     const slash = resolved.lastIndexOf('/');
     const temp = `${resolved.slice(0, slash)}/.setu-upload-${crypto.randomUUID()}`;
     try {
@@ -271,6 +395,15 @@ export class LocalStorageProvider implements StorageProvider {
    * Streams to a sibling temporary file and renames it once the write ends.
    * A failed write leaves the destination unchanged. Attributes are ignored.
    *
+   * A refused key rejects before anything reads the body: the bytes are left
+   * for the caller.
+   *
+   * @param path - Object path/key
+   * @param body - The object bytes
+   * @param options - Accepted; see {@linkcode put}
+   * @throws {Error} When the key is not usable (a `400` status hint)
+   * @throws {StorageOperationUnsupportedError} When the file system has no
+   *   `writeStream` or `rename`
    * @since 0.14.0
    */
   async putStream(
@@ -278,7 +411,7 @@ export class LocalStorageProvider implements StorageProvider {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void> {
-    const refusal = storageKeyRefusal(path);
+    const refusal = this.#keyRefusal(path);
     if (refusal !== undefined) throw refusal;
     if (path.includes('\\')) throw new Error('Local storage keys must use forward slashes');
     assertStreamOptions(options);
@@ -298,7 +431,7 @@ export class LocalStorageProvider implements StorageProvider {
       void body.cancel(error).catch(() => {});
       throw error;
     }
-    const resolved = await this.#resolvePath(path);
+    const resolved = await this.#resolveTarget(path);
     const slash = resolved.lastIndexOf('/');
     const parent = resolved.slice(0, slash);
     const leaf = resolved.slice(slash + 1);
@@ -322,57 +455,471 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   /**
-   * Retrieves an object from disk; `null` when absent.
+   * Retrieves an object from disk; `null` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. A permission or
+   * I/O failure still rejects. The success path pays no `stat`: the file
+   * system is asked what the path is only after a read already failed.
    *
    * @param path - Object path/key
    * @returns The object bytes, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   read fails for a reason other than "no stored file"
    */
   async get(path: string): Promise<Uint8Array | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
     try {
-      return await this.#fs!.readFile(resolved);
+      return plainBytes(await this.#fs!.readFile(resolved));
     } catch (error) {
-      // Only an absent file is `null` (a 404); a permission or I/O failure
-      // rejects.
-      if (isFsNotFound(error)) return null;
+      if (await this.#namesNoFile(resolved, error)) return null;
       throw error;
     }
   }
 
   /**
-   * Deletes an object from disk.
+   * Deletes an object from disk: `false` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. The `stat`
+   * comes first, so a key naming a directory never removes the directory
+   * (Deno's `remove` deletes an EMPTY one); `rm` runs for a file only. A
+   * permission or I/O failure still rejects.
    *
    * @param path - Object path/key
    * @returns `true` if an object was deleted
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   removal fails for a reason other than "no stored file"
    */
   async delete(path: string): Promise<boolean> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
+    const fs = this.#fs!;
     try {
-      await this.#fs!.rm(resolved);
+      const found = await fs.stat(resolved);
+      if (!found.isFile) return false;
+    } catch (error) {
+      if (isMissingFileError(error)) return false;
+      throw error;
+    }
+    try {
+      await fs.rm(resolved);
       return true;
     } catch (error) {
-      // Only an absent file is "not deleted"; a permission or I/O failure
-      // rejects, so a caller never mistakes it for an absent object.
-      if (isFsNotFound(error)) return false;
+      // The file was removed between the stat and the rm: nothing to delete.
+      if (isMissingFileError(error)) return false;
       throw error;
     }
   }
 
   /**
-   * Reports whether an object exists on disk.
+   * Reports whether a stored file exists on disk: `false` when the path is
+   * missing, is a directory, or runs through a file. A permission or I/O
+   * failure still rejects.
    *
    * @param path - Object path/key
-   * @returns `true` if present
+   * @returns `true` if a stored file is present
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   check fails for a reason other than "no stored file"
    */
   async exists(path: string): Promise<boolean> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
     try {
-      await this.#fs!.stat(resolved);
-      return true;
+      return (await this.#fs!.stat(resolved)).isFile;
     } catch (error) {
-      if (isFsNotFound(error)) return false;
+      if (isMissingFileError(error)) return false;
       throw error;
     }
+  }
+
+  /**
+   * Streams an object from disk; `null` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. A `stat` answers
+   * that before the stream is opened, so the refusal happens before any body
+   * is handed out; a permission or I/O failure still rejects.
+   *
+   * The bytes stream through `runtime.fs.readStream` when the file system has
+   * it. A file system without it degrades to one read: the whole file is read
+   * and handed over as a single chunk.
+   *
+   * @param path - Object path/key
+   * @returns A `ReadableStream` of the object's bytes, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   read fails for a reason other than "no stored file"
+   * @since 0.15.0
+   */
+  async getStream(path: string): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const resolved = await this.#resolvePath(path);
+    // Non-null: #resolvePath refuses when fs is null.
+    const fs = this.#fs!;
+    let found: StatResult;
+    try {
+      found = await fs.stat(resolved);
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
+    }
+    if (!found.isFile) return null;
+    if (fs.readStream !== undefined) {
+      return await fs.readStream(resolved);
+    }
+    // No native streaming on this file system: read once, one chunk.
+    const data = await fs.readFile(resolved);
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(data);
+        controller.close();
+      },
+    });
+  }
+
+  /**
+   * Reports an object's details, or `null` when no stored file is there —
+   * the path is missing, is a directory, or runs through a file. The
+   * content type is a GUESS from the file name ({@linkcode contentTypeFor}),
+   * and `metadata` is always `{}`: a file system stores bytes and has
+   * nowhere to record attributes.
+   *
+   * @param path - Object path/key
+   * @returns The object's details, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   check fails for a reason other than "no stored file"
+   * @since 0.15.0
+   */
+  async stat(path: string): Promise<StorageObjectDetails | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const resolved = await this.#resolvePath(path);
+    let found: StatResult;
+    try {
+      found = await this.#fs!.stat(resolved);
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
+    }
+    if (!found.isFile) return null;
+    return {
+      key: path,
+      size: found.size,
+      ...(found.mtime === undefined ? {} : { lastModified: found.mtime }),
+      contentType: contentTypeFor(path),
+      metadata: {},
+    };
+  }
+
+  /**
+   * Lists one page of objects in UTF-8 byte order of the whole key, so `a/b`
+   * comes before `a1` (`/` is below `1`) and `a-b` before `a/b`. The walk ends
+   * once the page is full, and never enters a folder that the prefix or the
+   * cursor rules out.
+   *
+   * Hidden temporary files (`.setu-upload-*`, `.setu-write-probe-*`) are
+   * not objects and are never listed. A link that resolves outside the
+   * root or to itself is skipped, and so is a link back to a folder the walk
+   * is inside of, so the walk cannot loop. Entries that vanish between the folder
+   * listing and the `stat` are ignored. A folder the walk reaches but
+   * the process may not read rejects the call with the system's error.
+   *
+   * The provider's own cursor names the last key of the previous page,
+   * encoded with a `local:` marker; a malformed one rejects with a `400`
+   * hint. A file system without `readdir` is refused with
+   * `StorageOperationUnsupportedError` before anything is read.
+   *
+   * @param options - Prefix, page size and the provider's own cursor
+   * @returns One page, with the provider's own cursor when more follow
+   * @throws {StorageOperationUnsupportedError} When the file system has no
+   *   `readdir`
+   * @since 0.15.0
+   */
+  async list(options?: ListObjectsOptions): Promise<ListObjectsResult> {
+    const fs = this.#fs;
+    if (!fs || !fs.readdir) {
+      throw new StorageOperationUnsupportedError('local', 'list');
+    }
+    assertListPrefix(options?.prefix);
+    const prefix = options?.prefix;
+    if (prefix !== undefined && prefix.startsWith('/')) {
+      throw withHttpStatusHint(new Error('storage-plugin: a list prefix may not start with /'), {
+        status: 400,
+        title: 'Bad Request',
+        detail: "A list prefix in local storage may not start with '/'.",
+      });
+    }
+    const limit = resolveListLimit(options?.limit);
+    const after = options?.cursor === undefined ? undefined : decodeLocalCursor(options.cursor);
+    const page: StorageObjectSummary[] = [];
+    const walk: LocalWalk = { fs, realRoot: await this.#realRoot(fs), prefix, after };
+    for await (const object of this.#walkDirectory(walk, this.#root, '', new Set<string>())) {
+      // One more than the page exists: the page ends here, with a cursor.
+      if (page.length === limit) {
+        return { objects: page, cursor: encodeLocalCursor(page[page.length - 1]!.key) };
+      }
+      page.push(object);
+    }
+    return { objects: page };
+  }
+
+  /**
+   * Walks one folder in key order, yielding the files whose key starts with the
+   * prefix and comes after the cursor. The caller stops reading once its page is
+   * full, so a page looks only at the files it returns, the folders above
+   * them and one object past them. `dirKey` is the folder's key prefix (`''` for the root, `'a/'` below
+   * it).
+   *
+   * A name is a file until its `stat` says otherwise: it waits at its own key,
+   * and a folder is put back at `key/`, where its files belong — after `key-b`
+   * and before `key0`.
+   *
+   * @param walk - What stays the same for the whole listing
+   * @param dirPath - The folder's resolved path
+   * @param dirKey - The folder's key prefix
+   * @param ancestors - Canonical paths of the folders this one is inside of.
+   *   Not every folder seen: a linked folder must not hide the real one
+   */
+  async *#walkDirectory(
+    walk: LocalWalk,
+    dirPath: string,
+    dirKey: string,
+    ancestors: ReadonlySet<string>,
+  ): AsyncGenerator<StorageObjectSummary> {
+    const { fs, realRoot, prefix, after } = walk;
+    let identity = dirPath;
+    if (fs.realPath !== undefined) {
+      try {
+        identity = await fs.realPath(dirPath);
+      } catch {
+        // Unresolvable: fall back to the lexical path for loop detection.
+      }
+    }
+    if (ancestors.has(identity)) return;
+    const inside = new Set(ancestors).add(identity);
+    let names: readonly string[];
+    try {
+      names = await fs.readdir!(dirPath);
+    } catch (error) {
+      if (isMissingFileError(error)) return;
+      throw error;
+    }
+    /** Whether a key below `folder` can still be on this page or a later one. */
+    const mayHold = (folder: string): boolean =>
+      (prefix === undefined || prefix.startsWith(folder) || folder.startsWith(prefix)) &&
+      (after === undefined || after.startsWith(folder) || compareUtf8Bytes(folder, after) > 0);
+    const files = names
+      .filter((name) => !name.startsWith('.setu-upload-') && !name.startsWith('.setu-write-probe-'))
+      .map((name) => dirKey + name)
+      .sort(compareUtf8Bytes);
+    // Folders found so far, in key order. Each waits for the names that sort
+    // before its `key/`, and those are read after it was found.
+    const folders: { readonly key: string; readonly path: string }[] = [];
+    let next = 0;
+    while (next < files.length || folders.length > 0) {
+      const folder = folders[0];
+      if (
+        folder !== undefined &&
+        (next === files.length || compareUtf8Bytes(folder.key, files[next]!) < 0)
+      ) {
+        folders.shift();
+        yield* this.#walkDirectory(walk, folder.path, folder.key, inside);
+        continue;
+      }
+      const key = files[next]!;
+      next += 1;
+      const listed =
+        (prefix === undefined || key.startsWith(prefix)) &&
+        (after === undefined || compareUtf8Bytes(key, after) > 0);
+      if (!listed && !mayHold(`${key}/`)) continue;
+      let resolved: string;
+      let found: StatResult;
+      try {
+        resolved = await this.#resolveUnder(realRoot, key);
+        found = await fs.stat(resolved);
+      } catch (error) {
+        // A link out of the root, a link that leads back to itself, or an entry
+        // removed since the folder was read: not an object here.
+        if (
+          isMissingFileError(error) ||
+          (error as { code?: unknown }).code === 'ELOOP' ||
+          (error instanceof Error && error.message.startsWith('Path traversal attempt blocked'))
+        ) {
+          continue;
+        }
+        throw error;
+      }
+      if (found.isDirectory) {
+        const childKey = `${key}/`;
+        if (mayHold(childKey)) {
+          const at = folders.findIndex((entry) => compareUtf8Bytes(childKey, entry.key) < 0);
+          folders.splice(at === -1 ? folders.length : at, 0, { key: childKey, path: resolved });
+        }
+      } else if (found.isFile && listed) {
+        yield {
+          key,
+          size: found.size,
+          ...(found.mtime === undefined ? {} : { lastModified: found.mtime }),
+        };
+      }
+    }
+  }
+
+  /**
+   * Streams the given byte range, or `null` when no stored file is there.
+   * The `stat` comes first, so the refusal happens before any stream is
+   * opened; an `end` past the object is cut, and a `start` at or past the
+   * size rejects with a `416` hint. Through `runtime.fs.readStream` when
+   * the file system has it (the stream is handed over untouched, so
+   * abandoning it releases the file); otherwise the file is read once
+   * and the slice handed over as a single chunk.
+   *
+   * @param path - Object path/key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), the
+   *   range is unsatisfiable (`416`), or the read fails
+   * @since 0.15.0
+   */
+  async getRange(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const resolved = await this.#resolvePath(path);
+    const fs = this.#fs!;
+    let found: StatResult;
+    try {
+      found = await fs.stat(resolved);
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
+    }
+    if (!found.isFile) return null;
+    const checked = assertByteRange(range);
+    const end = resolveRangeEnd(checked, found.size);
+    if (fs.readStream !== undefined) {
+      return await fs.readStream(resolved, { start: checked.start, end });
+    }
+    const data = plainBytes(await fs.readFile(resolved));
+    const slice = data.slice(checked.start, end + 1);
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(slice);
+        controller.close();
+      },
+    });
+  }
+
+  /**
+   * Copies an object through a sibling temporary file and renames it
+   * into place, as `putStream` does: a failed copy leaves the target
+   * unchanged, and a link to a file already at the target's path is replaced
+   * rather than followed; a link to a folder is refused. Returns `false` when the source is no stored
+   * file — missing, a folder, or through a file; copying onto itself
+   * returns whether it exists and changes nothing. Attributes are not
+   * persisted on a file system; `stat` guesses the content type from
+   * the target's name. A file system without `rename` is refused with
+   * `StorageOperationUnsupportedError` before anything is read or
+   * written.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @throws {Error} When either key is not usable (a `400` status hint)
+   * @throws {StorageOperationUnsupportedError} When the file system has
+   *   no `rename`
+   * @since 0.15.0
+   */
+  async copy(from: string, to: string): Promise<boolean> {
+    const fs = this.#fs;
+    if (!fs || !fs.rename) throw new StorageOperationUnsupportedError('local', 'copy');
+    const fromRefusal = this.#keyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = this.#keyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    if (from === to) return this.exists(from);
+    const source = await this.#resolvePath(from);
+    try {
+      if (!(await fs.stat(source)).isFile) return false;
+    } catch (error) {
+      if (isMissingFileError(error)) return false;
+      throw error;
+    }
+    const target = await this.#resolvePath(to);
+    try {
+      await fs.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+    } catch {
+      // The write below reports a parent that cannot be created.
+    }
+    const resolvedTarget = await this.#resolveTarget(to);
+    const slash = resolvedTarget.lastIndexOf('/');
+    const temp = `${resolvedTarget.slice(0, slash)}/.setu-upload-${crypto.randomUUID()}`;
+    try {
+      if (fs.readStream !== undefined && fs.writeStream !== undefined) {
+        await fs.writeStream(temp, await fs.readStream(source));
+      } else {
+        await fs.writeFile(temp, await fs.readFile(source));
+      }
+      await fs.rename(temp, resolvedTarget);
+    } catch (error) {
+      try {
+        await fs.rm(temp);
+      } catch {
+        // Preserve the copy error if cleanup also fails.
+      }
+      if (await this.#isGone(source)) return false;
+      throw error;
+    }
+    return true;
+  }
+
+  /**
+   * Moves an object by renaming it, creating the target folder first.
+   * Returns `false` when the source is no stored file — a folder is not
+   * an object. Moving onto itself returns whether it exists and never
+   * deletes it. A source that is a link stands for the file
+   * it leads to, as in `delete`: that file is moved. This needs the
+   * file system's `realPath`; without it, keep no links in the root. A link to a
+   * file at the target is replaced; a link to a folder is refused. A file system without `rename` is refused with
+   * `StorageOperationUnsupportedError` before anything is touched.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @throws {Error} When either key is not usable (a `400` status hint)
+   * @throws {StorageOperationUnsupportedError} When the file system has
+   *   no `rename`
+   * @since 0.15.0
+   */
+  async move(from: string, to: string): Promise<boolean> {
+    const fs = this.#fs;
+    if (!fs || !fs.rename) throw new StorageOperationUnsupportedError('local', 'move');
+    const fromRefusal = this.#keyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = this.#keyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    if (from === to) return this.exists(from);
+    const source = await this.#resolvePath(from);
+    try {
+      if (!(await fs.stat(source)).isFile) return false;
+    } catch (error) {
+      if (isMissingFileError(error)) return false;
+      throw error;
+    }
+    const target = await this.#resolvePath(to);
+    try {
+      await fs.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+    } catch {
+      // The rename below reports a parent that cannot be created.
+    }
+    const resolvedTarget = await this.#resolveTarget(to);
+    // Already the file the target names: nothing to move.
+    if (source === resolvedTarget) return true;
+    try {
+      await fs.rename(source, resolvedTarget);
+    } catch (error) {
+      if (await this.#isGone(source)) return false;
+      throw error;
+    }
+    return true;
   }
 
   /**
@@ -396,19 +943,69 @@ export class LocalStorageProvider implements StorageProvider {
       'LocalStorageProvider does not support signed URLs; use the s3, gcs, or azure provider',
     );
   }
+}
 
-  // No native getStream — service falls back to buffered wrapping.
+/** The same bytes without the Node `Buffer` subclass a runtime may return. */
+function plainBytes(data: Uint8Array): Uint8Array {
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
+
+/** What stays the same for one whole listing. */
+interface LocalWalk {
+  readonly fs: IFileSystem;
+  readonly realRoot: string | undefined;
+  readonly prefix: string | undefined;
+  readonly after: string | undefined;
 }
 
 /**
- * Reports whether a file-system error means "no such file": Node's `ENOENT`
- * code or Deno's `NotFound` error name.
- *
- * @param error - The rejection from `runtime.fs`
- * @returns `true` for an absent file
+ * Compares two keys in UTF-8 byte order, which is code point order. Only the
+ * first difference decides, so no key is encoded.
  */
-export function isFsNotFound(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { code, name } = error as { code?: unknown; name?: unknown };
-  return code === 'ENOENT' || name === 'NotFound';
+function compareUtf8Bytes(left: string, right: string): number {
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index += 1) {
+    const a = left.charCodeAt(index);
+    const b = right.charCodeAt(index);
+    if (a === b) continue;
+    // A surrogate stands for a code point above every single unit.
+    const aHigh = a >= 0xd800 && a <= 0xdfff;
+    const bHigh = b >= 0xd800 && b <= 0xdfff;
+    return aHigh === bHigh ? a - b : aHigh ? 1 : -1;
+  }
+  return left.length - right.length;
+}
+
+/** Encodes the last key of a page as this provider's own cursor. */
+function encodeLocalCursor(lastKey: string): string {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(lastKey)) binary += String.fromCharCode(byte);
+  return `local:${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`;
+}
+
+/** Decodes a cursor {@linkcode encodeLocalCursor} made, or refuses it. */
+function decodeLocalCursor(cursor: string): string {
+  const refuse = (): Error =>
+    withHttpStatusHint(new Error('storage-plugin: the list cursor is not valid'), {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The pagination cursor is not valid for this query.',
+    });
+  if (!cursor.startsWith('local:')) throw refuse();
+  const encoded = cursor.slice('local:'.length);
+  if (encoded === '' || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw refuse();
+  try {
+    const padded = encoded.replaceAll('-', '+').replaceAll('_', '/');
+    const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+    const key = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+      Uint8Array.from(binary, (character) => character.charCodeAt(0)),
+    );
+    if (key === '') throw refuse();
+    return key;
+  } catch (error) {
+    // The refusal above is already the right error; anything else from the
+    // decode (a bad base64 tail, undecodable bytes) is the same refusal.
+    if (error instanceof Error && error.message.startsWith('storage-plugin:')) throw error;
+    throw refuse();
+  }
 }

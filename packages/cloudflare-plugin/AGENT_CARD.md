@@ -44,7 +44,7 @@ export function registerCatalogRoutes(router: IRouterApi): void {
 - Edge hits skip the handler. Put per-route caching after guards. Never stored: per-visitor
   responses, those with a Vary header not in the README (Origin from CORS), and any made inside a
   database transaction. Pair `cacheApiKey` with `purgeCacheApi` to evict.
-- Pass the platform `waitUntil` so background work outlives the response.
+- Pass `waitUntil` so background work outlives the response.
 
 ## Other options
 
@@ -54,7 +54,8 @@ export function registerCatalogRoutes(router: IRouterApi): void {
   Object.
 - `durableObject` supplies the rooms backplane. Export `createScheduledHandler(cron)` as scheduled
   for `WorkersCron`.
-- Wrap and export the configured Durable Object classes using `RealtimeBackplaneObjectCore`,
-  `DistributedLockObjectCore`, `ReplyInboxObjectCore` or `IdempotencyObjectCore`.
+- Export a Durable Object class per feature, wrapping its core: `RealtimeBackplaneObjectCore`,
+  `SessionObjectCore`, `RateLimitObjectCore` (README has the rest).
 - `VectorizeVectorStore` serves vectors (namespace = scope; no `replaceSource`/`deleteScope`).
-- R2 supports `putStream`. Missing reads throw `StorageObjectNotFoundError` from @setu-ts/common.
+- `D1Adapter`: declare boolean, date, JSON columns in `types`.
+- R2 `putStream` needs `contentLength` for your own streams.

@@ -40,8 +40,8 @@ export type StaticPluginOptions = {
   fallback?: string;
 
   /**
-   * Cache-Control header configuration (default: function returning immutable
-   * for hashed assets, must-revalidate for others).
+   * Cache-Control header configuration (default: `public, max-age=0,
+   * must-revalidate` for every file).
    * - A string is used verbatim for all responses.
    * - A function is awaited per request with the FULL leading-slash request
    *   path INCLUDING `urlPrefix` (`/assets/app-A9acsx54.js` for
@@ -49,10 +49,23 @@ export type StaticPluginOptions = {
    *   caches under, so the served path is the input, never the prefix-stripped
    *   server path and never the absolute filesystem path. A directory request
    *   delivers its resolved index path, and the path is never the `.br`/`.gz`
-   *   sidecar's, so a hashed asset keeps its policy whichever encoding is
-   *   negotiated. See `CacheControlOptions` for the full contract.
+   *   sidecar's, so a per-path policy follows the URL the client caches under
+   *   whichever encoding is negotiated. See `CacheControlOptions` for the full
+   *   contract.
    */
   cacheControl?: string | ((requestPath: string) => string | Promise<string>);
+
+  /**
+   * The caller's own extension map, consulted before the built-in content-type
+   * table. Keys are file extensions with or without the leading dot, any case
+   * (`md` and `.MD` both match a `.md` path); values are Content-Type values
+   * (`'text/plain; charset=utf-8'`). Checked when the plugin is created: every
+   * key must be one extension, without `/` or an inner dot, and every value a
+   * type/subtype with optional parameters, no control character and none above U+00FF. Only the record's own
+   * keys are read, so a `constructor` extension finds nothing unless listed.
+   * @since 0.15.0
+   */
+  contentTypes?: Readonly<Record<string, string>>;
 
   /**
    * Enable ETag generation (default: true).

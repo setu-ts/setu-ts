@@ -265,7 +265,7 @@ describe('setu client', () => {
       Promise.resolve().then(() =>
         path.startsWith('/app/src') ? path.replace('/app/src', '/elsewhere') : '/app',
       );
-    expect(await h.run()).toBe(2);
+    expect(await h.run()).toBe(1);
     expect(h.err.join('\n')).toContain('symbolic link');
     expect(h.loadApp).not.toHaveBeenCalled();
   });
@@ -341,8 +341,15 @@ describe('setu client', () => {
     }
   });
 
-  it('reports the first line for drift caused only by line endings', async () => {
+  it('accepts the Windows line ends it would keep', async () => {
     const h = harness({ [OUTPUT]: TEXT.replaceAll('\n', '\r\n') });
+    expect(await h.run()).toBe(0);
+    expect(h.fs.read(OUTPUT)).toBe(TEXT.replaceAll('\n', '\r\n'));
+    expect(await h.run(['--check'])).toBe(0);
+  });
+
+  it('reports the first line for drift caused only by line endings', async () => {
+    const h = harness({ [OUTPUT]: TEXT.replace('\n', '\r\n') });
     expect(await h.run(['--check'])).toBe(1);
     expect(h.err.at(-1)).toContain('first differing line 1');
   });

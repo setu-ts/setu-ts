@@ -15,7 +15,7 @@ interface AccountUser {
   readonly email: string;
   /** Whether the email flow verified the address. */
   emailVerified: boolean;
-  /** The PBKDF2 hash, or `null` for an account without a password. */
+  /** The password hash, or `null` for an account without a password. */
   passwordHash: string | null;
   /**
    * Bumped whenever the password changes. The session stamp is derived from
@@ -34,14 +34,6 @@ interface NewAccount {
   /** The hashed password. */
   readonly passwordHash: string;
 }
-
-/**
- * The hash of a password nobody has, verified when an address is unknown so a
- * sign-in for it costs the same PBKDF2 work as a wrong password does. Public
- * by nature: it protects nothing.
- */
-const DUMMY_PASSWORD_HASH =
-  'pbkdf2$600000$Juu87F7Z4HDw6p0_Yn9NpQ$Ljg6zM4pCRBEr_Pwi_4-m_s1hYNsIVtRzyN3KnJiWVU';
 
 /**
  * Lower-cases and trims an address, so one account has one spelling and a
@@ -225,9 +217,9 @@ export function createSessionStampReader(
  * The `local.verify` callback for `AuthPlugin`: checks a password against the
  * account directory.
  *
- * An unknown address is verified against {@linkcode DUMMY_PASSWORD_HASH} and
- * then refused, so it spends the same PBKDF2 work as a wrong password and the
- * answer time does not say whether the account exists.
+ * An unknown address is verified as `null`, which `PasswordHasher.verify`
+ * refuses after the same work as a wrong password, so the answer time does not
+ * say whether the account exists.
  *
  * @param hasher - The shared password hasher
  * @param accounts - The account directory
@@ -244,7 +236,7 @@ export function createPasswordVerifier(
     const user = accounts.findUserByEmail(identifier);
     const hash = user?.passwordHash ?? null;
     const stamp = user === undefined ? null : accounts.stamp(user.id);
-    const matches = await hasher.verify(hash ?? DUMMY_PASSWORD_HASH, secret);
+    const matches = await hasher.verify(hash, secret);
     if (user === undefined || hash === null || stamp === null || !matches) return null;
     const principal: IPrincipal = { id: user.id, roles: ['user'] };
     accounts.recordVerifiedStamp(principal, stamp);

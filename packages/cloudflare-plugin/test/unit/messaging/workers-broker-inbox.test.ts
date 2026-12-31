@@ -1,15 +1,4 @@
-/**
- * Request-reply inbox opens on the Workers broker.
- *
- * Each request runs its own inbox open until one is stored, so a request
- * never waits for another request's I/O. An open that finishes beside a
- * stored inbox closes its own and answers with the stored one; one that
- * finishes after `disconnect()` ran closes its own and refuses its request;
- * and only the stored inbox's drop rejects the requests waiting on it.
- *
- * @module
- */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IDurableObjectNamespace } from '../../../src/bindings/facades.ts';
 import type { FakeClientSocket } from '../../do-fakes.ts';
 import { linkedPair } from '../../do-fakes.ts';
@@ -33,9 +22,6 @@ class GatedInboxNamespace {
   readonly gates = new Map<string, PromiseWithResolvers<Response>>();
   /** The client socket each object name was opened with, so tests can close or read them. */
   readonly sockets = new Map<string, FakeClientSocket>();
-  /** When set, the next open rejects with this error instead of gating. */
-  failWith: Error | undefined;
-
   namespace(): IDurableObjectNamespace {
     return {
       idFromName: (name: string): unknown => name,
@@ -49,11 +35,6 @@ class GatedInboxNamespace {
   }
 
   #fetch(name: string): Promise<Response> {
-    if (this.failWith !== undefined) {
-      const error = this.failWith;
-      this.failWith = undefined;
-      return Promise.reject(error);
-    }
     let gate = this.gates.get(name);
     if (gate === undefined) {
       gate = Promise.withResolvers<Response>();
@@ -70,33 +51,11 @@ class GatedInboxNamespace {
     this.gates.clear();
   }
 
-  /** Settles every pending open except the earliest one, which stays pending. */
-  openAllButFirst(): void {
-    let first = true;
-    for (const [name, gate] of [...this.gates]) {
-      if (first) {
-        first = false;
-        this.gates.delete(name);
-        continue;
-      }
-      this.openOne(name, gate);
-    }
-  }
-
   /** Settles one pending open with a working inbox socket. */
   private openOne(name: string, gate: PromiseWithResolvers<Response>): void {
-    const { client, server } = linkedPair();
+    const { client } = linkedPair();
     this.sockets.set(name, client);
-    client.onSend = (message): void => {
-      server.sent.push(message);
-    };
     gate.resolve({ status: 101, webSocket: client } as unknown as Response);
-  }
-
-  /** Fails every pending open with the given error. */
-  failAll(error: Error): void {
-    for (const gate of this.gates.values()) gate.reject(error);
-    this.gates.clear();
   }
 
   /** The socket of the inbox at `address`, the way a reply is routed to it. */
@@ -125,194 +84,201 @@ function sentRequests(producer: FakeQueueProducer): { correlationId: string; rep
   });
 }
 
-describe('brokered request-reply inbox opens', () => {
-  it('two requests opening at once share the stored inbox, and both get their replies', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
+function fixture(producer = new FakeQueueProducer()) {
+  const runtime = new FakeBrokerRuntime();
+  const gated = new GatedInboxNamespace();
+  const broker = new WorkersBroker(producer, runtime, {
+    replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
+  });
+  return { broker, producer, runtime, gated };
+}
+
+describe('brokered request-reply inboxes', () => {
+  it('gives simultaneous calls distinct inboxes and closes each after its reply', async () => {
+    const { broker, producer, runtime, gated } = fixture();
 
     const first = broker.request<number, number>('sum', 1);
     const second = broker.request<number, number>('sum', 2);
-    await flush();
-
-    // Two opens ran; neither request could settle before its open was settled.
     expect(gated.gates.size).toBe(2);
     gated.openAll();
     await flush();
 
-    const sent = sentRequests(producer);
-    expect(sent.length).toBe(2);
-    // Both publish to the address of the STORED inbox.
-    expect(sent[0]!.replyTo).toBe(sent[1]!.replyTo);
+    const [one, two] = sentRequests(producer);
+    expect(one!.replyTo).not.toBe(two!.replyTo);
+    expect(runtime.outstandingTimers).toBe(2);
+    deliverReply(gated.sockets, one!.replyTo, one!.correlationId, 10);
+    expect(await first).toBe(10);
+    expect(gated.socketAt(one!.replyTo)?.closed).toBe(true);
+    expect(gated.socketAt(two!.replyTo)?.closed).toBe(false);
+    expect(runtime.outstandingTimers).toBe(1);
 
-    // One socket stays open, the other was released.
-    const open = [...gated.sockets.values()].filter((socket) => !socket.closed);
-    const closed = [...gated.sockets.values()].filter((socket) => socket.closed);
-    expect(open.length).toBe(1);
-    expect(closed.length).toBe(1);
-    expect(gated.socketAt(sent[0]!.replyTo)).toBe(open[0]);
-
-    for (const entry of sent) {
-      deliverReply(gated.sockets, entry.replyTo, entry.correlationId, 42);
-    }
-    expect(await first).toBe(42);
-    expect(await second).toBe(42);
-    expect(open[0]!.closed).toBe(false);
+    deliverReply(gated.sockets, two!.replyTo, two!.correlationId, 20);
+    expect(await second).toBe(20);
+    expect(gated.socketAt(two!.replyTo)?.closed).toBe(true);
+    expect(runtime.outstandingTimers).toBe(0);
   });
 
-  it('an open that never settles does not hold a later request', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
-
-    // The first request's open never settles; it holds nothing of its own.
-    void broker.request<number, number>('sum', 1);
-    await flush();
-    expect(gated.gates.size).toBe(1);
-
-    const later = broker.request<number, number>('sum', 2);
-    await flush();
-    expect(gated.gates.size).toBe(2);
-
-    gated.openAllButFirst();
+  it('lets a later request finish while an earlier inbox is still opening', async () => {
+    const { broker, producer, gated } = fixture();
+    const first = broker.request('sum', 1);
+    const [held] = gated.gates;
+    gated.gates.delete(held![0]);
+    const later = broker.request('sum', 2);
+    gated.openAll();
     await flush();
 
-    const sent = sentRequests(producer);
-    expect(sent.length).toBe(1); // only the later request published
-    deliverReply(gated.sockets, sent[0]!.replyTo, sent[0]!.correlationId, 7);
+    const [sent] = sentRequests(producer);
+    expect(producer.sends).toHaveLength(1);
+    deliverReply(gated.sockets, sent!.replyTo, sent!.correlationId, 7);
     expect(await later).toBe(7);
-    expect(gated.socketAt(sent[0]!.replyTo)!.closed).toBe(false);
+    expect(gated.socketAt(sent!.replyTo)?.closed).toBe(true);
 
-    // The hung open never produced a socket; the later request's inbox is
-    // open and served it.
-    const pending = [...gated.sockets.values()].filter((socket) => !socket.closed);
-    expect(pending.length).toBe(1);
-    expect(pending[0]).toBe(gated.socketAt(sent[0]!.replyTo));
-  });
-
-  it('an open that fails refuses its own request and does not affect the other', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
-
-    const failing = broker.request<number, number>('sum', 1);
-    await flush();
-    expect(gated.gates.size).toBe(1);
-    gated.failAll(new Error('upgrade refused'));
-    await expect(failing).rejects.toThrow('upgrade refused');
-
-    // The next request opens fresh and works.
-    const next = broker.request<number, number>('sum', 2);
-    await flush();
-    gated.openAll();
-    await flush();
-    const sent = sentRequests(producer);
-    expect(sent.length).toBe(1);
-    deliverReply(gated.sockets, sent[0]!.replyTo, sent[0]!.correlationId, 3);
-    expect(await next).toBe(3);
+    const failed = expect(first).rejects.toThrow('upgrade refused');
+    held![1].reject(new Error('upgrade refused'));
+    await failed;
   });
 
   it('a disconnect during an open closes that inbox and refuses its request', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
-
-    const pending = broker.request<number, number>('sum', 1);
-    await flush();
-    expect(gated.gates.size).toBe(1);
-
-    const closing = broker.disconnect();
-    gated.openAll();
+    const { broker, producer, gated } = fixture();
+    const pending = broker.request('sum', 1);
     const refused = expect(pending).rejects.toThrow(
       'The Cloudflare message broker disconnected before a reply was received.',
     );
-    await Promise.all([closing, flush(), refused]);
+    expect(gated.gates.size).toBe(1);
 
-    for (const socket of gated.sockets.values()) expect(socket.closed).toBe(true);
-    expect(producer.sends.length).toBe(0);
+    await broker.disconnect();
+    gated.openAll();
+    await refused;
+
+    expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([true]);
+    expect(producer.sends).toHaveLength(0);
   });
 
-  it('the closing of an unused inbox rejects nobody', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
-
-    const first = broker.request<number, number>('sum', 1);
-    const second = broker.request<number, number>('sum', 2);
-    await flush();
+  it.each(['close', 'error'] as const)('a socket %s rejects only its own call', async (event) => {
+    const { broker, producer, runtime, gated } = fixture();
+    const first = broker.request('sum', 1);
+    const second = broker.request('sum', 2);
+    const refused = expect(first).rejects.toThrow(
+      'The Cloudflare reply inbox closed before a reply was received.',
+    );
+    void second.catch(() => undefined);
     gated.openAll();
     await flush();
 
-    const sent = sentRequests(producer);
-    const stored = gated.socketAt(sent[0]!.replyTo);
-    const unused = [...gated.sockets.values()].find((socket) => socket !== stored);
-    if (unused === undefined) throw new Error('no unused inbox found');
-    unused.fire('close', { data: '' });
-    await flush();
-
-    // Both requests still stand, and both settle through the stored socket.
-    for (const [index, entry] of sent.entries()) {
-      deliverReply(gated.sockets, entry.replyTo, entry.correlationId, index + 1);
-    }
-    expect(await first).toBe(1);
+    const [one, two] = sentRequests(producer);
+    gated.socketAt(one!.replyTo)!.fire(event, { data: '' });
+    await refused;
+    expect(gated.socketAt(one!.replyTo)?.closed).toBe(true);
+    expect(gated.socketAt(two!.replyTo)?.closed).toBe(false);
+    expect(runtime.outstandingTimers).toBe(1);
+    deliverReply(gated.sockets, two!.replyTo, two!.correlationId, 2);
     expect(await second).toBe(2);
   });
 
-  it('the stored inbox closing rejects the requests waiting on it', async () => {
-    const producer = new FakeQueueProducer();
-    const runtime = new FakeBrokerRuntime();
-    const gated = new GatedInboxNamespace();
-    const broker = new WorkersBroker(producer, runtime, {
-      replyInbox: { namespace: gated.namespace(), binding: 'REPLY_INBOX' },
-    });
-
-    const first = broker.request<number, number>('sum', 1, { timeoutMs: 60_000 });
-    const second = broker.request<number, number>('sum', 2, { timeoutMs: 60_000 });
-    await flush();
+  it('rejects waiting calls from disconnect and lets a later call succeed', async () => {
+    const { broker, producer, gated, runtime } = fixture();
+    const first = broker.request('sum', 1);
+    const second = broker.request('sum', 2);
+    const refused = [first, second].map((call) =>
+      expect(call).rejects.toThrow(
+        'The Cloudflare message broker disconnected before a reply was received.',
+      ),
+    );
     gated.openAll();
     await flush();
 
-    const sent = sentRequests(producer);
-    const stored = gated.socketAt(sent[0]!.replyTo)!;
-    stored.fire('close', { data: '' });
-    const firstRejected = expect(first).rejects.toThrow(
-      'The Cloudflare reply inbox closed before a reply was received.',
-    );
-    const secondRejected = expect(second).rejects.toThrow(
-      'The Cloudflare reply inbox closed before a reply was received.',
-    );
-    await flush();
-    await firstRejected;
-    await secondRejected;
+    const closing = broker.disconnect();
+    expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([false, false]);
+    expect(runtime.outstandingTimers).toBe(2);
 
-    // A later request opens a fresh inbox and works.
-    const next = broker.request<number, number>('sum', 3);
-    await flush();
-    expect(gated.gates.size).toBe(1);
+    const next = broker.request('sum', 3);
     gated.openAll();
-    await flush();
-    const resent = sentRequests(producer);
-    const last = resent[resent.length - 1]!;
-    deliverReply(gated.sockets, last.replyTo, last.correlationId, 3);
+    await closing;
+    await Promise.all(refused);
+    expect(runtime.outstandingTimers).toBe(1);
+    expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([true, true, false]);
+    const [, , last] = sentRequests(producer);
+    deliverReply(gated.sockets, last!.replyTo, last!.correlationId, 3);
     expect(await next).toBe(3);
   });
 
-  it('without the rpc arm, request refuses as before', async () => {
+  it('closes after timeout while the queue send is still pending', async () => {
+    const producer = new FakeQueueProducer();
+    const blocked = Promise.withResolvers<void>();
+    vi.spyOn(producer, 'send').mockReturnValue(blocked.promise);
+    const { broker, gated, runtime } = fixture(producer);
+    const refused = expect(broker.request('sum', 1, { timeoutMs: 500 })).rejects.toThrow(
+      'within 500ms',
+    );
+    gated.openAll();
+    await flush();
+
+    runtime.fire(0);
+    try {
+      await flush();
+      expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([true]);
+      expect(runtime.outstandingTimers).toBe(0);
+    } finally {
+      blocked.resolve();
+      await refused;
+    }
+  });
+
+  it('closes after a reply arrives while the send is still settling', async () => {
+    const producer = new FakeQueueProducer();
+    const send = producer.send.bind(producer);
+    const blocked = Promise.withResolvers<void>();
+    vi.spyOn(producer, 'send').mockImplementation(async (body, options) => {
+      await send(body, options);
+      await blocked.promise;
+    });
+    const { broker, gated, runtime } = fixture(producer);
+    const pending = broker.request('sum', 1);
+    gated.openAll();
+    await flush();
+
+    const [sent] = sentRequests(producer);
+    deliverReply(gated.sockets, sent!.replyTo, sent!.correlationId, 1);
+    try {
+      await flush();
+      expect(gated.socketAt(sent!.replyTo)?.closed).toBe(true);
+      expect(runtime.outstandingTimers).toBe(0);
+    } finally {
+      blocked.resolve();
+      expect(await pending).toBe(1);
+    }
+  });
+
+  it('closes and clears the reply timer when the send fails', async () => {
+    const producer = new FakeQueueProducer();
+    const failure = new Error('send failed');
+    vi.spyOn(producer, 'send').mockRejectedValue(failure);
+    const { broker, gated, runtime } = fixture(producer);
+    const refused = expect(broker.request('sum', 1)).rejects.toBe(failure);
+    gated.openAll();
+
+    await refused;
+    expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([true]);
+    expect(runtime.outstandingTimers).toBe(0);
+  });
+
+  it('keeps the reply when closing the inbox throws', async () => {
+    const { broker, producer, gated } = fixture();
+    const pending = broker.request('sum', 1);
+    gated.openAll();
+    await flush();
+
+    const [sent] = sentRequests(producer);
+    const close = vi.spyOn(gated.socketAt(sent!.replyTo)!, 'close').mockImplementation(() => {
+      throw new Error('close failed');
+    });
+    deliverReply(gated.sockets, sent!.replyTo, sent!.correlationId, 1);
+
+    expect(await pending).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('without the rpc arm, request refuses', async () => {
     const broker = new WorkersBroker(new FakeQueueProducer(), new FakeBrokerRuntime());
     await expect(broker.request('sum', 1)).rejects.toThrow(CloudflareUnsupportedError);
   });

@@ -5,7 +5,9 @@
  *
  * Routes:
  * - `GET /chat?room=<name>` (WebSocket): joins the room (default `lobby`);
- *   each message is broadcast to that room except its sender.
+ *   each message is broadcast to that room except its sender, and the message
+ *   `close-room` sends `last` to the whole room and closes it.
+ * - `POST /close-room?room=<name>`: the same from a route.
  * - `POST /broadcast`: broadcasts the body to `lobby` from a route.
  * - `GET /size`: this isolate's `lobby` size.
  * - `GET /opens`: how many `/chat` connections this isolate has opened.
@@ -88,9 +90,13 @@ function build(withArm: boolean): Promise<IKernelApplication> {
         ws().room(room).add(conn);
       },
       onMessage: (conn, data) => {
-        ws()
-          .room(String(conn.data.get('room')))
-          .broadcast(data, { except: conn });
+        const room = ws().room(String(conn.data.get('room')));
+        if (data === 'close-room') {
+          room.broadcast('last');
+          room.close(4000, 'done');
+          return;
+        }
+        room.broadcast(data, { except: conn });
       },
     });
     ws().route('/kept/chat', {
@@ -115,6 +121,14 @@ function build(withArm: boolean): Promise<IKernelApplication> {
       },
       onClose: (conn) => {
         if (excluded === conn) excluded = undefined;
+      },
+    });
+    app.router.post('/close-room', {
+      handler: (ctx) => {
+        const room = ws().room(ctx.query['room'] ?? 'lobby');
+        room.broadcast('last');
+        room.close(4000, 'done');
+        return ctx.response.status(204).send();
       },
     });
     app.router.get('/except/size', {

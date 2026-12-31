@@ -160,6 +160,38 @@ function defaultPoolStats(
   }
 }
 
+/**
+ * The client of a D1 binding behind a Drizzle instance, or `undefined`.
+ *
+ * Drizzle stores the driver client it was built over under `$client`. D1 is
+ * the only supported driver whose client exposes **both** `prepare()` and
+ * `batch()`: the PostgreSQL client exposes neither, mysql2 prepares but has
+ * no batch, and the SQLite and libsql clients expose one of the two at most.
+ * The shape, not a class name, is what identifies the binding.
+ *
+ * @param database - The configured Drizzle instance
+ * @returns The D1-shaped client, or `undefined` for any other driver
+ */
+function d1ClientOf(database: DrizzleInstance | null): unknown {
+  if (database === null) return undefined;
+  const client = (database as DrizzleInstance & { $client?: unknown }).$client;
+  if (typeof client !== 'object' || client === null) return undefined;
+  const shape = client as Record<string, unknown>;
+  return typeof shape.prepare === 'function' && typeof shape.batch === 'function'
+    ? client
+    : undefined;
+}
+
+/**
+ * Why a Drizzle transaction cannot open on a D1 binding: the driver sends
+ * `BEGIN`, which the platform refuses, because D1's only unit of atomicity is
+ * a pre-declared `batch()`.
+ */
+const D1_TRANSACTION_REFUSAL =
+  'D1 has no interactive transactions: the driver fails every BEGIN it sends. ' +
+  'Open transactions with the D1Adapter from @setu-ts/cloudflare-plugin, whose transactions ' +
+  "are sent as one batch, or send one atomic group of statements with Drizzle's own batch().";
+
 type DrizzleSelect = {
   from(table: DrizzleTable): DrizzleSelectQuery;
 };
@@ -638,12 +670,23 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * @inheritdoc
    *
    * Uses the same two-deferred bridge pattern as Prisma.
+   *
+   * A database over a D1 binding has no interactive transaction to open —
+   * the driver's own `transaction()` would fail on the `BEGIN` it sends — so
+   * the transaction is refused here, before any statement, and everything
+   * else on such a database keeps working.
+   *
+   * @throws {UnsupportedQueryFeatureError} When the configured database is
+   *   over a D1 binding, which has no interactive transactions
    */
   async beginTransaction(options?: TransactionOptions): Promise<IAdapterTransaction> {
     if (!this.isReady()) {
       throw new Error('DrizzleAdapter is not connected — call connect() first');
     }
     this.#assertSqlModeAccepted();
+    if (d1ClientOf(this._db) !== undefined) {
+      throw new UnsupportedQueryFeatureError('transaction', 'drizzle', D1_TRANSACTION_REFUSAL);
+    }
     const configuredDatabase = this._configuredDatabase!;
     const transactionBridge = this._transactionBridge!;
     if (options?.isolation !== undefined && !this._supportsIsolation) {

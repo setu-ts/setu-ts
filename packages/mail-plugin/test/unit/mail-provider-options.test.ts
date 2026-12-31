@@ -11,7 +11,11 @@ import { createServer as createNetServer } from 'node:net';
 import type { Server as NetServer, Socket } from 'node:net';
 import * as tls from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
+import {
+  BackendOutcomeUnknownError,
+  BackendUnavailableError,
+  httpStatusHintOf,
+} from '@setu-ts/common';
 import type { ISmtpTransport } from '../../src/interfaces/index.ts';
 import {
   buildTransportConfig,
@@ -58,11 +62,17 @@ describe('SMTP inline attachments on the wire (V13-4)', () => {
 });
 
 describe('SMTP timeouts (V13-119)', () => {
-  it('passes each timeout to nodemailer only when set', () => {
+  it('always passes all three timeouts, defaulting to 15000', () => {
     expect(buildTransportConfig({ host: 'smtp.x.test' })).toEqual({
       port: 587,
       secure: false,
       host: 'smtp.x.test',
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
     expect(
       buildTransportConfig({
@@ -74,12 +84,42 @@ describe('SMTP timeouts (V13-119)', () => {
     ).toMatchObject({ connectionTimeout: 1000, greetingTimeout: 2000, socketTimeout: 3000 });
   });
 
+  it('gives up on a silent server after a short configured greeting limit', async () => {
+    const silent = createNetServer(() => {
+      // Never greet.
+    });
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const provider = new SmtpProvider({
+      host: '127.0.0.1',
+      port: (silent.address() as { port: number }).port,
+      connectionTimeoutMs: 5_000,
+      greetingTimeoutMs: 100,
+      socketTimeoutMs: 5_000,
+    });
+    try {
+      await provider.connect();
+      const started = performance.now();
+      const error = await provider.send(mail).catch((reason: unknown) => reason);
+      expect(performance.now() - started).toBeLessThan(3_000);
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+    } finally {
+      await provider.disconnect();
+      await new Promise<void>((resolve) => silent.close(() => resolve()));
+    }
+  });
+
   it('with an address, connects there and keeps the host as the TLS server name', () => {
     expect(buildTransportConfig({ host: 'smtp.x.test', secure: true }, '10.0.0.9')).toEqual({
       port: 587,
       secure: true,
       host: '10.0.0.9',
       tls: { servername: 'smtp.x.test' },
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
   });
 });
@@ -133,6 +173,33 @@ async function smtpServer(
 }
 
 describe('SMTP dnsTtlMs on real nodemailer (V13-119)', () => {
+  it.each(['localhost', 'LocalHost'])('never asks the runtime resolver for %s', async (host) => {
+    const server = await smtpServer('127.0.0.1', 0);
+    let lookups = 0;
+    const provider = new SmtpProvider(
+      { host, port: server.port, dnsTtlMs: 1000 },
+      {
+        dns: {
+          resolveHost: () => {
+            lookups++;
+            return Promise.resolve(['127.0.0.9']);
+          },
+          resolveSrv: () => Promise.resolve([]),
+        },
+        hrtime: () => 0,
+      },
+    );
+    try {
+      await provider.connect();
+      await provider.send(mail);
+      expect(server.received).toHaveLength(1);
+      expect(lookups).toBe(0);
+    } finally {
+      await provider.disconnect();
+      server.server.close();
+    }
+  });
+
   it('re-resolves after the TTL and moves to the new address', async () => {
     const first = await smtpServer('127.0.0.1', 0);
     let second: Awaited<ReturnType<typeof smtpServer>> | undefined;
@@ -225,6 +292,9 @@ describe('SMTP dnsTtlMs on real nodemailer (V13-119)', () => {
       expect(server.received).toEqual(['127.0.0.1']);
       expect(lookups).toBe(0);
     } finally {
+      // Pooled connections stay open until disconnect, so the server would
+      // otherwise wait for their idle timeout before closing.
+      await provider.disconnect();
       await new Promise<void>((resolve) => server.server.close(() => resolve()));
     }
   }, 20_000);
@@ -439,7 +509,7 @@ describe('SendGrid tolerates a body that cannot be cancelled', () => {
       http: (url) => Promise.resolve(unCancellable(url.endsWith('/scopes') ? 200 : 202)),
     });
     await provider.connect();
-    await expect(provider.send(mail)).resolves.toBeUndefined();
+    await expect(provider.send(mail)).resolves.toEqual({ rejected: [] });
     expect(await provider.isHealthy()).toBe(true);
   });
 });
@@ -591,6 +661,29 @@ describe('review fixes: SMTP options, DNS refresh and SendGrid refusals', () => 
       }
     } finally {
       tls.setDefaultCACertificates(defaults);
+    }
+  }, 20_000);
+
+  it('a secure connection trusts tls.ca and verifies tls.servername', async () => {
+    const { readFileSync } = await import('node:fs');
+    const credentials = {
+      key: readFileSync(new URL('../fixtures/tls/smtp-x-test.key', import.meta.url)),
+      cert: readFileSync(new URL('../fixtures/tls/smtp-x-test.crt', import.meta.url)),
+    };
+    const server = await smtpServer('127.0.0.1', 0, credentials);
+    const provider = new SmtpProvider({
+      host: '127.0.0.1',
+      port: server.port,
+      secure: true,
+      tls: { ca: credentials.cert, servername: 'smtp.x.test' },
+    });
+    try {
+      await provider.connect();
+      await provider.send(mail);
+      expect(server.received).toEqual(['127.0.0.1']);
+    } finally {
+      await provider.disconnect();
+      await new Promise<void>((resolve) => server.server.close(() => resolve()));
     }
   }, 20_000);
 

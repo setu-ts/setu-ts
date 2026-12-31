@@ -177,6 +177,7 @@ readiness and takes the database out.
   on `/health`, where a `down` keeps it 503 and alerts firing; it is absent from the `/ready`
   report. `/live` is unchanged.
 
-Each check has a readiness membership. By default, the `mail` indicator is registered outside
-readiness, so an SMTP outage stays visible on `/health` without draining every replica (see the
+Each check has a readiness membership. By default, the `mail`, `notification` and `storage`
+indicators are registered outside readiness, so an outage of one stays visible on `/health` without
+draining every replica (see the
 [mail-plugin README](https://github.com/setu-ts/setu-ts/blob/main/packages/mail-plugin/README.md#health-indicator)).

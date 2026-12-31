@@ -33,7 +33,11 @@
  * const app = createApplication({
  *   plugins: [
  *     RuntimePlugin(),
- *     RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+ *     RealtimeBackplanePlugin({
+ *       transport: 'redis',
+ *       url: 'redis://localhost:6379',
+ *       topic: 'shop.realtime',
+ *     }),
  *     WebSocketPlugin(),
  *   ],
  * });

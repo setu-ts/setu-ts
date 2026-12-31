@@ -74,6 +74,90 @@ describe('toSendGridBody', () => {
     expect(p?.to).toEqual([{ email: 'solo@x.com' }]);
     expect(body.content).toEqual([]);
   });
+
+  it('splits every display name into { email, name }, leaving name out when absent', () => {
+    const body = toSendGridBody({
+      from: 'Shop <shop@x.com>',
+      to: ['"Doe, Jane" <jane@x.com>', 'plain@x.com'],
+      cc: ['CC <cc@x.com>'],
+      bcc: ['BCC <bcc@x.com>'],
+      subject: 'S',
+    });
+    const p = (body.personalizations as Array<Record<string, unknown>>)[0];
+    expect(body.from).toEqual({ email: 'shop@x.com', name: 'Shop' });
+    expect(p?.to).toEqual([{ email: 'jane@x.com', name: 'Doe, Jane' }, { email: 'plain@x.com' }]);
+    expect(p?.cc).toEqual([{ email: 'cc@x.com', name: 'CC' }]);
+    expect(p?.bcc).toEqual([{ email: 'bcc@x.com', name: 'BCC' }]);
+  });
+
+  it('puts one reply-to in reply_to and several in reply_to_list, never both', () => {
+    const one = toSendGridBody({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: 'Help <help@x.com>',
+    });
+    expect(one.reply_to).toEqual({ email: 'help@x.com', name: 'Help' });
+    expect(one).not.toHaveProperty('reply_to_list');
+
+    const several = toSendGridBody({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: ['r1@x.com', 'R2 <r2@x.com>'],
+    });
+    expect(several.reply_to_list).toEqual([
+      { email: 'r1@x.com' },
+      { email: 'r2@x.com', name: 'R2' },
+    ]);
+    expect(several).not.toHaveProperty('reply_to');
+
+    const absent = toSendGridBody({ from: 'me@x.com', to: 'a@x.com', subject: 'S' });
+    expect(absent).not.toHaveProperty('reply_to');
+    expect(absent).not.toHaveProperty('reply_to_list');
+  });
+
+  it('carries headers at the top level, and omits them when absent', () => {
+    const headers = { 'List-Unsubscribe': '<mailto:unsub@x.com>' };
+    const body = toSendGridBody({ from: 'me@x.com', to: 'a@x.com', subject: 'S', headers });
+    expect(body.headers).toEqual(headers);
+    expect(toSendGridBody({ from: 'me@x.com', to: 'a@x.com', subject: 'S' })).not.toHaveProperty(
+      'headers',
+    );
+  });
+
+  it('sends the bare attachment type, stripping a charset SendGrid refuses', () => {
+    const body = toSendGridBody({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      attachments: [
+        {
+          filename: 'a.txt',
+          content: new Uint8Array([1]),
+          contentType: 'text/plain; charset=utf-8',
+        },
+      ],
+    });
+    expect((body.attachments as Array<Record<string, unknown>>)[0]?.type).toBe('text/plain');
+  });
+
+  it('refuses a calendar method SendGrid cannot carry, naming SMTP and SES', () => {
+    expect(() =>
+      toSendGridBody({
+        from: 'me@x.com',
+        to: 'a@x.com',
+        subject: 'S',
+        attachments: [
+          {
+            filename: 'a.ics',
+            content: new Uint8Array([1]),
+            contentType: 'text/calendar; method=REQUEST',
+          },
+        ],
+      }),
+    ).toThrow(/SendGrid cannot carry a calendar method.*SMTP.*SES/s);
+  });
 });
 
 describe('SendGridProvider', () => {
@@ -97,6 +181,32 @@ describe('SendGridProvider', () => {
 
     await provider.disconnect();
     expect(provider.isReady()).toBe(false);
+  });
+
+  it('reports the x-message-id response header as the messageId, only when present', async () => {
+    const message: OutgoingMail = { from: 'me@x.com', to: 'a@x.com', subject: 'Hi' };
+    const withId = new SendGridProvider({
+      apiKey: 'k',
+      http: () =>
+        Promise.resolve(new Response(null, { status: 202, headers: { 'x-message-id': 'sg-123' } })),
+    });
+    await withId.connect();
+    expect(await withId.send(message)).toEqual({ rejected: [], messageId: 'sg-123' });
+
+    const withoutId = new SendGridProvider({
+      apiKey: 'k',
+      http: () => Promise.resolve(new Response(null, { status: 202 })),
+    });
+    await withoutId.connect();
+    expect(await withoutId.send(message)).toEqual({ rejected: [] });
+
+    const emptyId = new SendGridProvider({
+      apiKey: 'k',
+      http: () =>
+        Promise.resolve(new Response(null, { status: 202, headers: { 'x-message-id': '' } })),
+    });
+    await emptyId.connect();
+    expect(await emptyId.send(message)).toEqual({ rejected: [] });
   });
 
   it('uses a custom endpoint and throws on a non-2xx response', async () => {

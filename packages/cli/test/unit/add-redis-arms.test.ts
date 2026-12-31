@@ -50,7 +50,7 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', client: nodeRedisClient(${read}) } }`,
     );
-    const backplane = spec.backplaneArgs!(read);
+    const backplane = spec.backplaneArgs!(read, undefined, 'svc');
     expect(backplane).toContain(`client: nodeRedisClient(${read})`);
     expect(backplane).toContain(`subscriber: nodeRedisClient(${read})`);
     // The node-redis arm records the `redis` package, never `ioredis`.
@@ -322,7 +322,7 @@ describe('a different backend on re-run is reported', () => {
       h.errors.join('\n'),
     ).toBe(0);
     expect(h.logs.join('\n')).toContain(
-      "Set RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' }) in setu.config.ts; the existing call was preserved.",
+      "Set RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.svc.realtime' }) in setu.config.ts; the existing call was preserved.",
     );
     expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
   });
@@ -514,7 +514,7 @@ describe('a transport merges into an existing object literal', () => {
 
 describe('the messaging shapes of the arm flags', () => {
   const MESSAGING_BACKPLANE =
-    "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })";
+    "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.svc.realtime' })";
   // Whitespace and the trailing commas a wrapped literal carries removed.
   const flat = (text: string): string => text.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1');
 
@@ -555,7 +555,7 @@ describe('the messaging shapes of the arm flags', () => {
   });
 
   it('names the missing topic of an existing messaging backplane only on NATS', async () => {
-    const TOPIC_LINE = "add topic: 'app.realtime' beside transport: 'messaging'";
+    const TOPIC_LINE = "add topic: 'app.svc.realtime' beside transport: 'messaging'";
     for (const [broker, options, named] of [
       ['nats', "{ transport: 'messaging' }", true],
       ['nats', "{ transport: 'messaging', topic: 'app.rooms' }", false],

@@ -179,7 +179,7 @@ registered by default.
 ```typescript
 const app = createMicroserviceApp({
   di: {},
-  realtime: { sse: {}, websocket: {}, backplane: { transport: 'messaging' } },
+  realtime: { sse: {}, websocket: {}, backplane: { transport: 'messaging', topic: 'shop.realtime' } },
 });
 ```
 

@@ -411,7 +411,7 @@ describe('every documented flag is accepted', () => {
 
   it('accepts dir and config on the commands verb', async () => {
     const h = harness();
-    expect(await h.run(['commands', '--dir', '/work', '--config', 'other.ts'])).toBe(2);
+    expect(await h.run(['commands', '--dir', '/work', '--config', 'other.ts'])).toBe(1);
     expect(h.err.text()).toContain('No setu.config.ts');
     expect(h.err.text()).not.toContain('Unknown option');
   });
@@ -534,7 +534,7 @@ describe('named refusals keep precedence over the generic check', () => {
 
   it('generate app --runtime keeps its workspace-toolchain guidance', async () => {
     const h = harness(WORKSPACE_SEED);
-    expect(await h.run(['generate', 'app', 'billing', '--runtime', 'node'])).toBe(2);
+    expect(await h.run(['generate', 'app', 'billing', '--runtime', 'node'])).toBe(1);
     expect(h.err.text()).toContain('deno workspace');
     expect(h.err.text()).not.toContain('Unknown option');
   });

@@ -55,9 +55,11 @@ import type {
   IQueueMessage,
   IQueueMessageBatch,
   IQueueProducer,
+  QueueSendOptions,
 } from '../bindings/facades.ts';
-import { CloudflareUnsupportedError } from '../errors.ts';
+import { CloudflareRequestTimeoutError, CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from '../queues/bounded-map.ts';
+import { oversizedMessageError } from '../queues/message-size-limit.ts';
 import { chunkBatch, describeValueKind, optionChecks } from '@setu-ts/common';
 import type { PublishEnvelope, QueueEnvelope, RequestEnvelope } from './message-envelope.ts';
 import {
@@ -68,16 +70,17 @@ import {
   envelopeHeaders,
   envelopeTrace,
   isQueueEnvelope,
-  isReplyEnvelope,
   isRequestEnvelope,
 } from './message-envelope.ts';
 import { deliverReply } from './reply-delivery.ts';
-import type { ReplyInbox } from './reply-inbox.ts';
 import { openReplyInbox } from './reply-inbox.ts';
-import { DEFAULT_REQUEST_TIMEOUT_MS, RequestCorrelation } from './request-correlation.ts';
+import { createRequestCorrelation, DEFAULT_REQUEST_TIMEOUT_MS } from './request-correlation.ts';
 import { SubscriptionTable } from './subscription-table.ts';
 
 const checks = optionChecks('cloudflare-plugin');
+
+const DISCONNECTED = 'The Cloudflare message broker disconnected before a reply was received.';
+const INBOX_CLOSED = 'The Cloudflare reply inbox closed before a reply was received.';
 
 /** How many of one topic's handlers run at a time within a delivered batch. */
 const DISPATCH_CONCURRENCY = 10;
@@ -244,11 +247,16 @@ export class WorkersBroker implements IMessageBroker {
   readonly #responders = new SubscriptionTable<StoredResponder>();
   /** Batch subscriptions (M149 D8); a topic listed here is consumed in batch mode. */
   readonly #batchSubscribers = new SubscriptionTable<BatchSubscription>();
-  readonly #correlation: RequestCorrelation;
+  readonly #waiting = new Set<(reason: Error) => void>();
   readonly #telemetry: (() => ITelemetryService | undefined) | undefined;
+  /**
+   * Source of subscription ids: a plain counter, so registering a subscription
+   * needs no randomness. Module-scope `subscribe()`/`respond()` — the Worker's
+   * wiring, evaluated before any request — must be able to run on the Worker
+   * runtimes, where random generation is refused outside a request.
+   */
+  #subscriptionSeq = 0;
 
-  /** The stored inbox, once one request's open has finished; `null` before. */
-  #inbox: ReplyInbox | null = null;
   /** Bumped by `disconnect()`, so an open finishing afterwards is retired. */
   #generation = 0;
 
@@ -270,10 +278,6 @@ export class WorkersBroker implements IMessageBroker {
     checks.timerMs('replyInbox.defaultTimeoutMs', options.replyInbox?.defaultTimeoutMs);
     this.#replyInbox = options.replyInbox;
     this.#telemetry = options.telemetry;
-    this.#correlation = new RequestCorrelation({
-      setTimeout: (fn, ms) => runtime.setTimeout(fn, ms),
-      clearTimeout: (handle) => runtime.clearTimeout(handle),
-    });
   }
 
   /**
@@ -287,25 +291,20 @@ export class WorkersBroker implements IMessageBroker {
   }
 
   /**
-   * Closes the stored reply inbox, rejects every in-flight request, and drops
-   * every subscription. An open another request is still running closes its
-   * own inbox when it finishes, so this does not wait for it.
+   * Rejects in-flight requests and clears all subscriptions. Each caller
+   * releases its timer and inbox in its own invocation.
    *
-   * @returns Resolves once the stored inbox is closed
+   * @returns Resolves after shutdown is signaled to the waiting requests
    */
-  async disconnect(): Promise<void> {
+  disconnect(): Promise<void> {
     this.#generation += 1;
-    this.#correlation.rejectAll(
-      new Error('The Cloudflare message broker disconnected before a reply was received.'),
-    );
+    const reason = new Error(DISCONNECTED);
+    for (const reject of this.#waiting) reject(reason);
+    this.#waiting.clear();
     this.#subscribers.clear();
     this.#batchSubscribers.clear();
     this.#responders.clear();
-
-    const stored = this.#inbox;
-    this.#inbox = null;
-    if (stored === null) return;
-    await stored.close();
+    return Promise.resolve();
   }
 
   /**
@@ -333,14 +332,28 @@ export class WorkersBroker implements IMessageBroker {
         ...(propagation?.baggage === undefined ? {} : { baggage: propagation.baggage }),
       });
       if (delaySeconds === undefined) {
-        await this.#producer.send(envelope);
+        await this.#send(envelope);
         return;
       }
       // M149 D7: the delay is a SEND option — the platform holds the message
       // and delivers it no earlier than the scheduled instant. It never rides
       // the envelope: subscribers must not read it back.
-      await this.#producer.send(envelope, { delaySeconds });
+      await this.#send(envelope, { delaySeconds });
     });
+  }
+
+  /**
+   * Sends one body through the producer, naming a refusal the platform's size
+   * limit explains: a failed send whose JSON body is larger than the 128 KB a
+   * queue message takes is rethrown as `CloudflareUnsupportedError` with the
+   * original failure as its `cause`. Every other failure passes unchanged.
+   */
+  async #send(body: unknown, options?: QueueSendOptions): Promise<void> {
+    try {
+      await this.#producer.send(body, options);
+    } catch (error: unknown) {
+      throw oversizedMessageError(body, error) ?? error;
+    }
   }
 
   /**
@@ -501,7 +514,7 @@ export class WorkersBroker implements IMessageBroker {
   }
 
   /**
-   * Sends a request and awaits its single correlated reply.
+   * Opens an inbox, sends a request, and closes the inbox when the call settles.
    *
    * @typeParam TReq - The request payload type
    * @typeParam TRes - The reply payload type
@@ -521,41 +534,49 @@ export class WorkersBroker implements IMessageBroker {
     );
     const inboxBinding = this.#requireReplyInbox('request');
     const generation = this.#generation;
-    const inbox = await this.#openInbox(inboxBinding);
-
-    if (generation !== this.#generation) {
-      throw new Error('The Cloudflare message broker disconnected before a reply was received.');
-    }
-
     const correlationId = this.#runtime.uuid();
-    const timeoutMs = givenTimeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-
-    // Registered BEFORE the publish, so a reply that arrives while `send` is
-    // still settling finds its pending entry rather than being dropped as late.
-    const reply = this.#correlation.register<TRes>(correlationId, topic, timeoutMs);
+    const correlation = createRequestCorrelation<TRes>(correlationId);
+    const inbox = await openReplyInbox({
+      namespace: inboxBinding.namespace,
+      binding: inboxBinding.binding,
+      uuid: () => this.#runtime.uuid(),
+      onReply: correlation.onReply,
+      onClosed: () => correlation.reject(new Error(INBOX_CLOSED)),
+    });
 
     try {
-      await this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
-        await this.#producer.send(
-          encodeRequestEnvelope(
-            topic,
-            this.#runtime.uuid(),
-            correlationId,
-            inbox.address,
-            message,
-            propagation?.trace,
-            propagation?.baggage,
-          ),
-        );
-      });
-    } catch (error: unknown) {
-      // The caller receives this failure directly, so the pending entry would
-      // otherwise hold a timer for a request that never left.
-      this.#correlation.abandon(correlationId);
-      throw error;
-    }
+      if (generation !== this.#generation) throw new Error(DISCONNECTED);
 
-    return await reply;
+      const timeoutMs =
+        givenTimeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+      this.#waiting.add(correlation.reject);
+      const timer = this.#runtime.setTimeout(
+        () => correlation.reject(new CloudflareRequestTimeoutError(topic, timeoutMs)),
+        timeoutMs,
+      );
+
+      try {
+        void this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
+          await this.#send(
+            encodeRequestEnvelope(
+              topic,
+              this.#runtime.uuid(),
+              correlationId,
+              inbox.address,
+              message,
+              propagation?.trace,
+              propagation?.baggage,
+            ),
+          );
+        }).catch(correlation.reject);
+        return await correlation.reply;
+      } finally {
+        this.#runtime.clearTimeout(timer);
+      }
+    } finally {
+      this.#waiting.delete(correlation.reject);
+      await inbox.close();
+    }
   }
 
   /**
@@ -750,25 +771,6 @@ export class WorkersBroker implements IMessageBroker {
     }
   }
 
-  /**
-   * Routes one arriving reply into the request awaiting it.
-   *
-   * @param raw - The payload as the inbox socket delivered it
-   */
-  #onReply(raw: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      // A reply inbox is addressed by a UUID no other producer knows, so this
-      // is version skew rather than cross-talk. Dropping it lets the caller's
-      // timeout report a diagnosable failure.
-      return;
-    }
-    if (!isReplyEnvelope(parsed)) return;
-    this.#correlation.settle(parsed);
-  }
-
   /** Delivers one publish to every selected subscriber. */
   async #dispatchPublish(
     queue: string,
@@ -903,14 +905,21 @@ export class WorkersBroker implements IMessageBroker {
     };
   }
 
-  /** Adds one entry to a table and returns the subscription that removes it. */
+  /**
+   * Adds one entry to a table and returns the subscription that removes it.
+   *
+   * The id is an identity in the table alone, so it is a counter, not a
+   * random value: nothing on this path may need randomness, a timer or I/O —
+   * a Worker can register its subscriptions in module scope, before any
+   * request exists.
+   */
   #register<THandler>(
     table: SubscriptionTable<THandler>,
     topic: string,
     handler: THandler,
     options: SubscribeOptions | undefined,
   ): ISubscription {
-    const id = this.#runtime.uuid();
+    const id = `subscription-${(this.#subscriptionSeq += 1)}`;
     table.add({
       id,
       topic,
@@ -935,59 +944,6 @@ export class WorkersBroker implements IMessageBroker {
         '— bind a Durable Object namespace to a class delegating to ReplyInboxObjectCore, and ' +
         'set `max_batch_timeout = 0` on the queue consumer.',
     );
-  }
-
-  /**
-   * Returns the stored reply inbox, opening one for this request until
-   * another request's open has stored one.
-   *
-   * Each request runs its own open until one is stored, so a request never
-   * waits for another request's I/O. An open that finishes beside a stored
-   * inbox closes its own and answers with the stored one. An open that
-   * finishes after `disconnect()` ran closes its own and refuses its request.
-   *
-   * @param binding - The reply-inbox namespace, already narrowed
-   */
-  async #openInbox(binding: ReplyInboxBinding): Promise<ReplyInbox> {
-    const stored = this.#inbox;
-    if (stored !== null) return stored;
-    const generation = this.#generation;
-    // The open that `onClosed` below answers for: assigned once the inbox
-    // exists, so a drop that arrives later can be matched to it.
-    const opened: { inbox?: ReplyInbox } = {};
-    const inbox = await openReplyInbox({
-      namespace: binding.namespace,
-      binding: binding.binding,
-      uuid: () => this.#runtime.uuid(),
-      onReply: (raw) => {
-        this.#onReply(raw);
-      },
-      onClosed: () => {
-        // Only the STORED inbox carries replies; its socket is the only path a
-        // reply can take, so a drop dooms every in-flight request. An unused
-        // inbox closing changes nothing. Cleared before the stored one, so a
-        // closing inbox never rejects requests of its replacement.
-        const own = opened.inbox;
-        if (own === undefined || this.#inbox !== own) return;
-        this.#inbox = null;
-        this.#correlation.rejectAll(
-          new Error('The Cloudflare reply inbox closed before a reply was received.'),
-        );
-      },
-    });
-    opened.inbox = inbox;
-    const first = this.#inbox;
-    if (first !== null) {
-      // Another request's open stored one first: use it, and release this one.
-      await inbox.close();
-      return first;
-    }
-    if (generation !== this.#generation) {
-      await inbox.close();
-      throw new Error('The Cloudflare message broker disconnected before a reply was received.');
-    }
-    this.#inbox = inbox;
-    return inbox;
   }
 }
 

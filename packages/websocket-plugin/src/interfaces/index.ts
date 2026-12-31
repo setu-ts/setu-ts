@@ -56,20 +56,14 @@ export interface WebSocketPluginOptions {
    */
   readonly maxConnections?: number;
   /**
-   * Interval in milliseconds at which {@linkcode WebSocketPluginOptions.heartbeatPayload}
-   * is sent to every open connection: a number of milliseconds from `0` (the
-   * default, which disables the heartbeat entirely and creates no timer) to
-   * 2147483647 (the largest timer delay). A fractional value is accepted.
-   *
-   * The heartbeat is an application-level message, not an RFC 6455 ping frame:
-   * the web `WebSocket` API exposed by Deno and Cloudflare Workers has no
-   * `ping()`, so a protocol ping would silently no-op on half the supported
-   * runtimes.
+   * Heartbeat interval in milliseconds, from 0 (off, the default) to 2147483647.
+   * A fractional value is accepted.
    */
   readonly heartbeatMs?: number;
   /**
    * The text frame sent on each heartbeat tick: text with clean edges, or `''`.
-   * Defaults to `'ping'`. Read only when
+   * When omitted, Workers sends `'ping'` and transports that support protocol
+   * ping use it. Deno manages protocol pings on its own. Read only when
    * {@linkcode WebSocketPluginOptions.heartbeatMs} is above `0`.
    *
    * An inbound text frame exactly equal to it, on a route that takes part in
@@ -97,6 +91,12 @@ export interface WebSocketPluginOptions {
    * `onClose` then gets `1006`.
    */
   readonly maxMessageBytes?: number;
+  /**
+   * Maximum unsent bytes per connection, from 0 (unlimited) to 2147483647.
+   * Defaults to 16 MiB. A larger backlog after a send closes the connection.
+   * @since 0.15.0
+   */
+  readonly maxBufferedBytes?: number;
   /**
    * A boolean. Whether to log one `info` line at registration when no realtime
    * backplane is registered, stating that rooms broadcast in-process only.

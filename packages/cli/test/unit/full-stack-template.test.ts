@@ -42,7 +42,7 @@ import { brokerSpec } from '../../src/workspace/transport.ts';
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 
 it('V12-61 evaluates the rendered proxy switch for every accepted and refused value', async () => {
-  for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers'] as const) {
+  for (const runtime of ['node', 'deno', 'bun'] as const) {
     const args = FULL_STACK_TEMPLATE.appFactory!.args!({ runtime });
     const callback = args.slice(0, args.indexOf('\n    { env')).trim().replace(/,$/, '');
     const source = `const ssr = { serverBuild: {} }; export const configure = ${callback};`;
@@ -86,18 +86,30 @@ it('V12-61 evaluates the rendered proxy switch for every accepted and refused va
     expect(() => configure('true', '')).toThrow('TRUST_FORWARDED_HOST=true needs TRUSTED_PROXIES:');
     const files = projectFiles('proxy-shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime));
     {
-      expect(
-        files.find(
-          (file) => file.path === (runtime === 'cloudflare-workers' ? '.dev.vars' : '.env'),
-        )!.contents,
-      ).toContain('TRUST_FORWARDED_HOST=');
+      expect(files.find((file) => file.path === '.env')!.contents).toContain(
+        'TRUST_FORWARDED_HOST=',
+      );
     }
     expect(
       files
         .find((file) => file.path === 'README.md')!
         .contents.includes('TRUST_FORWARDED_HOST=true'),
-    ).toBe(runtime !== 'cloudflare-workers');
+    ).toBe(true);
   }
+});
+
+it('takes the client address from Cloudflare on Workers, with no proxy settings', () => {
+  const files = projectFiles(
+    'shop',
+    'cloudflare-workers',
+    resolveHost(FULL_STACK_TEMPLATE, 'cloudflare-workers'),
+  );
+  const contents = (path: string) => files.find((file) => file.path === path)!.contents;
+  expect(contents('setu.config.ts')).toContain(
+    "ipSecurity: { trustProxy: true, ipHeader: 'CF-Connecting-IP' }",
+  );
+  for (const path of ['setu.config.ts', '.dev.vars', 'README.md'])
+    expect(contents(path), path).not.toMatch(/TRUST_FORWARDED_HOST|TRUSTED_PROXIES/);
 });
 
 it('X87-2 renders member app and Vite ports from discovery and preserves standalone defaults', () => {
@@ -273,7 +285,7 @@ describe('full-stack template | the layering it emits', () => {
   it('registers the products service per request from the managed module index', () => {
     const index = contentsOf('src/modules/products/index.ts');
     expect(index).toContain('services.register(PRODUCTS, requestService(productsService));');
-    expect(index).toContain('registerProductsRoutes(router, services);');
+    expect(index).toContain('  registerProductsRoutes,\n');
     expect(contentsOf('src/modules/index.ts')).toContain(
       'registerProductsModule(router, services);',
     );

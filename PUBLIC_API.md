@@ -870,14 +870,39 @@ no errorHandler is installed.
 
 `IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
 gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
-or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes`
-when that was the bound. A request without a body gives an empty stream. The body can be taken once:
-a later `bodyStream()` throws and the other readers reject. After a buffered reader has read the
-body, `bodyStream()` streams those bytes, as often as asked. A `maxBytes` that is not a non-negative
-safe integer throws a `RangeError` and leaves the body unread; a chunk that is not a `Uint8Array`,
-which only an in-process request can hold, errors the stream with `RequestBodyReadError`. It is
-optional for a custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest`
-provide it. Bun's own server refuses a body over 128 MiB, whatever `maxBytes` says.
+or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes` or
+the route's `maxBodyBytes` when that was the bound. A request without a body gives an empty stream.
+The body can be taken once: a later `bodyStream()` throws and the other readers reject. After a
+buffered reader has read the body, `bodyStream()` streams those bytes, as often as asked. A
+`maxBytes` that is not a non-negative safe integer throws a `RangeError` and leaves the body unread;
+a chunk that is not a `Uint8Array`, which only an in-process request can hold, errors the stream
+with `RequestBodyReadError`. It is optional for a custom `IRequest`; the framework's own requests,
+`app.inject()` and `MockRequest` provide it. Bun's own server refuses a body over 128 MiB, whatever
+`maxBytes` says.
+
+<!-- version:history -->
+
+**One route's own limit** (since 0.15.0). `maxBodyBytes` on a route, or `@MaxBodyBytes(bytes)` on a
+controller method, takes the place of both limits for that route, up or down: `RuntimePlugin`'s
+`maxBodyBytes` and `requestSize.maxBodySize`.
+
+```typescript
+app.router.post('/videos', {
+  maxBodyBytes: 200 * 1024 * 1024,
+  handler: (ctx) => ctx.response.status(201).send(),
+});
+```
+
+- It is a whole number from 1; anything else is refused when the route is registered.
+- Anybody who can reach the route can send a body of that size before sign-in is checked, and
+  middleware such as a CSRF check may read it. Set it no larger than the route needs.
+- `bodyStream({ maxBytes })` still sets the bound of its one read.
+- Bun's server limit of 128 MiB stays. For Node, Deno and Workers, check the limit of your host.
+- Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without one
+  and for a gRPC call. A custom `IRequest` that bounds its reads should honour it.
+- The limit applies when the body is read. If middleware reads the body and then changes the version
+  the request asks for, `bytes()`, `text()`, `json()` and `formData()` use the bytes already read,
+  without a second check; `bodyStream()` without `maxBytes` applies the lower limit to them.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -2831,27 +2856,28 @@ same call may have run:
 
 - `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances
   such as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored
-  as. `undefined`, an array, a plain object, a `Map`, a `Set`, a promise, `NaN`, an infinite number
-  and an invalid `Date` are refused. Write a comparison as a `filter`; there is no portable equality
-  on a whole array or JSON object, so filter on a field inside it or use a native query. A
-  record-key member that is one of these, but `undefined`, is refused the same way. The key itself
-  is text, a finite number or a record of key columns; a boolean, a bigint, `null`, `undefined`, an
-  array, a `Date`, bytes, a `Map`, a `Set` and a promise are refused. To find a `NaN` or an infinite
-  number a PostgreSQL column stores, write the value in a native query, as in `score = 'NaN'`;
-  Prisma finds no row when it is a number parameter. `null` matches the rows whose field is null on
-  every backend (Drizzle emits `IS NULL`); a Prisma field that is required, or of type `Json?`,
-  refuses it with `InvalidFieldValueError` (400). An instance with a field that begins with `$` is
-  refused too, and Prisma takes only a `Date`, bytes, a decimal and an instance whose `toJSON()`
-  returns text, a finite number or a boolean, and refuses text that is not well-formed Unicode. In a
-  `filter`, Prisma also takes a `prisma.<model>.fields` reference with `gt`, `gte`, `lt` and `lte`,
-  and `Prisma.DbNull`, `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path inside a
-  JSON field. DynamoDB takes as instances only a `Date` with a declared encoding and a `Uint8Array`.
-  DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int` field refuses a number that is
-  not whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition;
-  in the data of a write, Prisma drops the fraction. A Prisma `Decimal` field takes at most 1,000
-  digits on either side of the point, in a condition, a key and the data of a write; more is refused
-  with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of
-  a write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
+  as, unless the table's `types` declares the column `'date'`. `undefined`, an array, a plain
+  object, a `Map`, a `Set`, a promise, `NaN`, an infinite number and an invalid `Date` are refused.
+  Write a comparison as a `filter`; there is no portable equality on a whole array or JSON object,
+  so filter on a field inside it or use a native query. A record-key member that is one of these,
+  but `undefined`, is refused the same way. The key itself is text, a finite number or a record of
+  key columns; a boolean, a bigint, `null`, `undefined`, an array, a `Date`, bytes, a `Map`, a `Set`
+  and a promise are refused. To find a `NaN` or an infinite number a PostgreSQL column stores, write
+  the value in a native query, as in `score = 'NaN'`; Prisma finds no row when it is a number
+  parameter. `null` matches the rows whose field is null on every backend (Drizzle emits `IS NULL`);
+  a Prisma field that is required, or of type `Json?`, refuses it with `InvalidFieldValueError`
+  (400). An instance with a field that begins with `$` is refused too, and Prisma takes only a
+  `Date`, bytes, a decimal and an instance whose `toJSON()` returns text, a finite number or a
+  boolean, and refuses text that is not well-formed Unicode. In a `filter`, Prisma also takes a
+  `prisma.<model>.fields` reference with `gt`, `gte`, `lt` and `lte`, and `Prisma.DbNull`,
+  `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path inside a JSON field. DynamoDB
+  takes as instances only a `Date` with a declared encoding and a `Uint8Array`. DynamoDB, D1, Cosmos
+  DB and Bigtable take no bigint. A Prisma `Int` field refuses a number that is not whole with
+  `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition; in the data of
+  a write, Prisma drops the fraction. A Prisma `Decimal` field takes at most 1,000 digits on either
+  side of the point, in a condition, a key and the data of a write; more is refused with
+  `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of a
+  write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
   `lt` and `lte` take text or a number; `null` and a boolean are refused with
   `InvalidFieldValueError` (400). One field in the data of a Prisma write nests at most 1,000
   objects and lists; more is refused with `InvalidFieldValueError` (400), and so are an object with
@@ -3529,7 +3555,8 @@ than a millisecond is refused with `UnsupportedQueryFeatureError`. The table of 
 
 `ORDER BY` on a `Date` column requires the `Date` arm of the ordered comparison, which is why that
 widening ships alongside. Cloudflare D1 refuses a `Date` by name: SQLite has no date type, so the
-adapter cannot know whether the column stores an ISO string or an epoch integer.
+adapter cannot know whether the column stores an ISO string or an epoch integer, unless the table's
+`types` declares it `'date'` (0.15.0).
 
 ### MongoDB backend (`'mongodb'` arm)
 
@@ -4485,10 +4512,11 @@ values including NaN. Zero omits ioredis's bound; an injected client keeps its o
 Configure a larger bound when necessary.
 
 Provides JWT and API-key authentication, local credential verification, RBAC authorization with role
-hierarchy, and short-circuiting route guards. All cryptography (HS256/RS256 JWT, PBKDF2-SHA256
-password hashing) runs through Web Crypto via `IRuntimeServices`, so **no npm package is involved in
-issuing or verifying a token, or in hashing a password**. The package declares one optional driver —
-`RedisRateLimitStore` lazy-loads `ioredis` — which nothing imports unless that store is constructed.
+hierarchy, and short-circuiting route guards. JWTs (HS256/RS256) run through Web Crypto via
+`IRuntimeServices` and password hashing uses the runtime's own scrypt or PBKDF2, so **no npm package
+is involved in issuing or verifying a token, or in hashing a password**. The package declares one
+optional driver — `RedisRateLimitStore` lazy-loads `ioredis` — which nothing imports unless that
+store is constructed.
 
 Registers the following capabilities: JWT only when configured, RBAC authorization only when RBAC is
 configured, and authentication, authorization diagnostics and authorization policies ALWAYS
@@ -4991,9 +5019,9 @@ Both are inert until configured, and neither changes an existing option.
 | `ProviderTokens`                    | `src/interfaces/index.ts`                     | The provider's token response, handed to `onTokens` and stored nowhere else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `RefreshPrincipal`                  | `src/interfaces/index.ts`                     | `signIn.refreshPrincipal`: per-request re-read of the stored principal; `null` or another `id` → anonymous, a throw → no user and `503` where one is needed. `RefreshTokenOptions.resolvePrincipal` (0.14.0): re-read at each token refresh; `null` refuses the refresh and revokes the token family                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `SessionStamp`                      | `src/interfaces/index.ts`                     | `signIn.sessionStamp`: reads the user's stamp; its digest is recorded at sign-in and compared per request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `PasswordHasher`                    | `src/services/password-hasher.ts`             | PBKDF2-SHA256 hash/verify utility; 600,000 iterations by default, `needsRehash` for upgrades; `verify(null, secret)` does the full work and answers `false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `PasswordHasher`                    | `src/services/password-hasher.ts`             | scrypt hash/verify utility, PBKDF2-SHA256 with `algorithm: 'pbkdf2'`; `needsRehash` for upgrades; `verify(null, secret)` does the full work and answers `false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `MalformedPasswordHashError`        | `src/services/password-hasher.ts`             | Thrown by `PasswordHasher.verify` when `stored` is not a well-formed hash                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `PasswordHasherOptions`             | `src/services/password-hasher.ts`             | `{ iterations? }` — the PBKDF2 count for new hashes, 100,000–10,000,000, default 600,000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `PasswordHasherOptions`             | `src/services/password-hasher.ts`             | `{ algorithm?, iterations? }` — `'scrypt'` (default) or `'pbkdf2'` for new hashes, and the PBKDF2 count, 100,000–10,000,000, default 600,000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `authMiddleware`                    | `src/middleware/auth-middleware.ts`           | Global middleware: authenticates and populates `ctx.request.user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `requireAuth`                       | `src/guards/index.ts`                         | Guard: require an authenticated principal (401); `{ signInPage }` redirects a browser navigation (302 with `returnTo`); `{ delegation }` refuses (403) or requires a delegated token; 0.13.0 `{ credentials: 'cookie' \| 'header' }` admits only that credential source (401 otherwise)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `RequireAuthOptions`                | `src/interfaces/index.ts`                     | `requireAuth` options: `signInPage?`, and `delegation?` — `'allow'` (default), `'forbid'` or `'require'`; 0.13.0 `credentials?` — `'any'` (default), `'cookie'` or `'header'`, matched against `CREDENTIAL_SOURCE_STATE_KEY`, a mismatch or unset source answered as unauthenticated; 0.14.0 `strategies?` — the names of the strategies whose principal the route accepts (built-in `jwt`, `issuers`, `api-key`, `session`, `auth-session`, or a caller-supplied strategy's `name`); unset means any, an empty list is refused when the guard is built, and an unlisted strategy's principal is answered `401` `authentication-required` beside the `credentials` check, with the list recorded so the Bearer challenge is withheld when it names neither `jwt` nor `issuers`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -5627,8 +5655,9 @@ app.router.get('/me', {
 ### Password Hashing
 
 `PasswordHasher` is an exported utility for provisioning passwords and verifying them inside a
-`local.verify` callback. It draws a random salt and derives a 32-byte key with PBKDF2-SHA256 via
-`runtime.subtle` / `runtime.randomBytes`.
+`local.verify` callback. It draws a random salt and derives a 32-byte key with scrypt
+(`node:crypto`, which a Worker has with the `nodejs_compat` flag), or with PBKDF2-SHA256 through
+`runtime.subtle`.
 
 ```typescript
 import { PasswordHasher } from '@setu-ts/auth-plugin';
@@ -5641,21 +5670,23 @@ if (ok && hasher.needsRehash(stored)) {
 }
 ```
 
-`new PasswordHasher(runtime, options?: PasswordHasherOptions)`: `options.iterations` sets the PBKDF2
-count for NEW hashes — an integer from 100,000 to 10,000,000, default **600,000**; anything else
-(including `NaN` and fractions) throws `TypeError` at construction naming the bounds, not the value.
-Since 0.15.0 a `runtime` without `randomBytes`, `subtle.importKey` or `subtle.deriveBits` throws
-`TypeError` too. `verify` ignores the option and reads the count stored in each hash, so every
-existing hash keeps verifying. `needsRehash(stored): boolean` is `true` when the stored count is
-below the configured one and `false` at or above it (lowering the configuration never downgrades a
-hash); it throws `MalformedPasswordHashError` on exactly the inputs `verify` refuses. A deployed
-Cloudflare Worker is reported to refuse PBKDF2 counts above 100,000 — unverified against a deployed
-Worker — so a Workers application passes `{ iterations: 100_000 }`.
+`new PasswordHasher(runtime, options?: PasswordHasherOptions)`: `options.algorithm` (since 0.15.0)
+is `'scrypt'` (default; `N` 16,384, `r` 8, `p` 5) or `'pbkdf2'` for NEW hashes. `options.iterations`
+sets the PBKDF2 count — an integer from 100,000 to 10,000,000, default **600,000** — and is refused
+without `algorithm: 'pbkdf2'`. Anything else (including `NaN` and fractions) throws `TypeError` at
+construction naming the bounds, not the value. A deployed Worker is reported to refuse counts above
+100,000: pass `iterations: 100_000` there. Since 0.15.0 a `runtime` without `randomBytes`,
+`subtle.importKey` or `subtle.deriveBits` throws `TypeError` too. `verify` reads the algorithm and
+its numbers from each stored hash (`scrypt$<N>$<r>$<p>$<salt>$<hash>` or
+`pbkdf2$<iterations>$<salt>$<hash>`), so every existing hash keeps verifying.
+`needsRehash(stored): boolean` is `true` when the stored hash is of the other algorithm or of a
+lower cost than configured, and `false` at or above it; it throws `MalformedPasswordHashError` on
+exactly the inputs `verify` refuses.
 
 `verify(stored, secret)` **throws** the exported `MalformedPasswordHashError` when `stored` is not a
-well-formed `pbkdf2$…` string, instead of returning `false`. The two parameters are both plain
-`string`s, so a reversed call — password in the `stored` position — used to fail closed and
-silently: every correct password answered `401 Invalid credentials` with nothing logged. The
+well-formed `scrypt$…` or `pbkdf2$…` string, instead of returning `false`. The two parameters are
+both plain `string`s, so a reversed call — password in the `stored` position — used to fail closed
+and silently: every correct password answered `401 Invalid credentials` with nothing logged. The
 malformed branch detects exactly that mistake and names both positions; a genuinely wrong password
 still returns `false`. A stored hash cut short throws `MalformedPasswordHashError` too.
 
@@ -5839,7 +5870,8 @@ through unbounded). Absent `Content-Length` (a chunked body) → pass through: t
 measure a body it has not read, so bound the read with `RuntimePlugin({ maxBodyBytes })`, set to the
 same value (a higher one admits an undeclared body larger than this limit). `maxBodySize` must be a
 non-negative integer; `NaN`, `Infinity`, a negative or a fraction throws `RangeError` when the
-middleware is built (since 0.13.0). The three starters set both (see `RestStarterOptions.runtime`).
+middleware is built (since 0.13.0). A route's own `maxBodyBytes` takes the place of `maxBodySize`
+(since 0.15.0). The three starters set both (see `RestStarterOptions.runtime`).
 
 #### IP Security (`ipSecurityMiddleware`)
 
@@ -6393,7 +6425,7 @@ app.register({
       await mailer.send({
         to: event.data.email,
         subject: 'Welcome!',
-        body: 'Thank you for joining.',
+        text: 'Thank you for joining.',
       });
     });
   },
@@ -6529,7 +6561,12 @@ Omitting `retryMs` sends no retry field.
   one `: ` line per piece, so it cannot start a field. On a closed connection it does nothing — no
   throw, nothing written.
 - `ISseConnection.close()` — close the connection (idempotent).
-- `ISseConnection.lastEventId` — the value of the `Last-Event-ID` request header (for resume logic).
+- `ISseConnection.lastEventId` — the value of the `Last-Event-ID` request header (for resume logic),
+  decoded from UTF-8 since 0.15.0.
+- `SseChannel.close()` (0.15.0) — closes every open member on this server, then on the other servers
+  through the backplane. `EventSource` reconnects by itself.
+- `SseChannel.members(): readonly ISseConnection[]` (0.15.0) — the open members on this server, as a
+  copy. Both are **required** members, so another implementation must supply them.
 - `SseChannel.publish(msg)` — broadcast to every open member, skipping closed ones. The message is
   checked once BEFORE delivering: a message that cannot be encoded (the refusals above, plus
   circular data or a `bigint` nested in data) throws `TypeError` from `publish`, and no member and
@@ -6593,6 +6630,16 @@ unlimited and an absent sink field preserves the transport default. Bun takes on
 whole server, so the plugin also passes the limit to `IHttpAdapter.setUpgradeRouter` (0.15.0). Deno
 checks it after buffering, below its own fixed ceiling of 64 MiB. The plugin defaults to 1 MiB.
 
+Since 0.15.0 these optional members carry unsent data and liveness between the plugin and a runtime.
+An own transport may leave them out.
+
+| Member                                                                        | Purpose                                                                      |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `IWebSocketTransport.bufferedAmount?`, `IWebSocketConnection.bufferedAmount?` | Bytes accepted by `send` and not yet written                                 |
+| `IWebSocketTransport.ping?()`                                                 | Sends a protocol ping; Node and Bun have it                                  |
+| `WebSocketEventSink.onPong?()`                                                | The runtime calls it for each protocol pong                                  |
+| `WebSocketEventSink.idleTimeoutMs?`                                           | Idle timeout for a runtime that sends protocol pings by itself, as Deno does |
+
 <!-- version:history -->
 
 Provides full-duplex, bidirectional real-time messaging, completing the real-time story that
@@ -6653,7 +6700,6 @@ app.register(
   WebSocketPlugin({
     maxConnections: 10_000,
     heartbeatMs: 30_000,
-    heartbeatPayload: 'ping',
     idleTimeoutMs: 90_000,
     maxMessageBytes: 1_048_576,
   }),
@@ -6664,19 +6710,20 @@ app.register(
 
 <!-- version:history -->
 
-| Option             | Type                                                                 | Default     | Behavior                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `allowedOrigins`   | `readonly string[]`                                                  | `[]`        | Browser origins, besides the app's public origin, allowed to open a WebSocket. Each entry an exact `http:`/`https:` origin (`new URL(o).origin === o`), no `*` wildcard; an invalid entry throws at construction, naming its index. Ships in 0.12.0                                                                                                                                                          |
-| `checkOrigin`      | `boolean`                                                            | `true`      | Whether every handshake's `Origin` is checked: one that is neither the public origin (`requestOriginOf`, honouring a trusted proxy) nor listed is refused `403` before route guards and before a connection slot; a missing `Origin` (non-browser client) is admitted. `false` admits any origin. Ships in 0.12.0                                                                                            |
-| `maxConnections`   | `number`                                                             | `0`         | Simultaneous open connections across all routes: a whole number from 0 to 2147483647; `0` is unlimited. At the limit, upgrades get HTTP 503.                                                                                                                                                                                                                                                                 |
-| `heartbeatMs`      | `number`                                                             | `0`         | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer. Anything else throws.                                                                                                                                                                                                                                                                                                      |
-| `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`. An inbound text frame exactly equal to it, on a route that takes part in heartbeats, is dropped before the route's behaviours and `onMessage` — it still counts as inbound activity for `idleTimeoutMs`. An empty payload turns the drop off.                                                                                               |
-| `idleTimeoutMs`    | `number`                                                             | `0`         | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option can never be silently inert.                                                                                                                                      |
-| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message: a whole number of bytes from 0 to 2147483647; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                                                                                               |
-| `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at registration when no realtime backplane is registered, stating that rooms broadcast in-process only. `false` silences the message; room delivery is unaffected.                                                                                                                                                                                                                      |
-| `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path `route()` registrations. An entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a `RegistryFactory` resolved at `onInit`.                                                                                                                                                                                                                                       |
-| `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around every route's `onMessage`. It sees `kind: 'websocket'`, the route path, and the frame; a configured chain returns a promise while preserving immediate execution for synchronous behaviours; a deferred `next()` delays the handler. No behaviours keep the direct synchronous invoke.                                                                                             |
-| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | opt-in: `{ enabled: true, alias }` counts connection opens and closes (a failed handshake and an abnormal or errored close as `failed`) and every frame `send` writes or refuses, and reads the live connection and room counts, for the diagnostics connector's `GET /v1/realtime`. Validated when `WebSocketPlugin(...)` is called. Absent, the plugin registers a `disabled` source and observes nothing. |
+| Option             | Type                                                                 | Default      | Behavior                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `allowedOrigins`   | `readonly string[]`                                                  | `[]`         | Browser origins, besides the app's public origin, allowed to open a WebSocket. Each entry an exact `http:`/`https:` origin (`new URL(o).origin === o`), no `*` wildcard; an invalid entry throws at construction, naming its index. Ships in 0.12.0                                                                                                                                                          |
+| `checkOrigin`      | `boolean`                                                            | `true`       | Whether every handshake's `Origin` is checked: one that is neither the public origin (`requestOriginOf`, honouring a trusted proxy) nor listed is refused `403` before route guards and before a connection slot; a missing `Origin` (non-browser client) is admitted. `false` admits any origin. Ships in 0.12.0                                                                                            |
+| `maxConnections`   | `number`                                                             | `0`          | Simultaneous open connections across all routes: a whole number from 0 to 2147483647; `0` is unlimited. At the limit, upgrades get HTTP 503.                                                                                                                                                                                                                                                                 |
+| `heartbeatMs`      | `number`                                                             | `0`          | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer. Anything else throws.                                                                                                                                                                                                                                                                                                      |
+| `heartbeatPayload` | `string`                                                             | none         | The text frame each tick sends in place of a protocol ping; on Workers, which has no protocol ping, the default is `'ping'`. An inbound text frame exactly equal to it, on a route that takes part in the heartbeat, counts as activity and is not passed to `onMessage` or ingress behaviours. An empty payload turns that match off.                                                                       |
+| `idleTimeoutMs`    | `number`                                                             | `0`          | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option is not silently inert. An own transport without `ping` also needs a `heartbeatPayload`.                                                                           |
+| `maxMessageBytes`  | `number`                                                             | `1_048_576`  | Largest inbound message: a whole number of bytes from 0 to 2147483647; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                                                                                               |
+| `maxBufferedBytes` | `number`                                                             | `16_777_216` | Bytes a connection may have accepted by `send` and not yet written: a whole number from 0 to 2147483647; `0` is unlimited. A connection above it after a `send` is closed with `1013` and logged once at `warn`.                                                                                                                                                                                             |
+| `scalingNotice`    | `boolean`                                                            | `true`       | Logs one `info` line at registration when no realtime backplane is registered, stating that rooms broadcast in-process only. `false` silences the message; room delivery is unaffected.                                                                                                                                                                                                                      |
+| `routes`           | `readonly WebSocketRouteEntry[]`                                     | —            | Declarative exact-path `route()` registrations. An entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a `RegistryFactory` resolved at `onInit`.                                                                                                                                                                                                                                       |
+| `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —            | Plugin-level chain around every route's `onMessage`. It sees `kind: 'websocket'`, the route path, and the frame; a configured chain returns a promise while preserving immediate execution for synchronous behaviours; a deferred `next()` delays the handler. No behaviours keep the direct synchronous invoke.                                                                                             |
+| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —            | opt-in: `{ enabled: true, alias }` counts connection opens and closes (a failed handshake and an abnormal or errored close as `failed`) and every frame `send` writes or refuses, and reads the live connection and room counts, for the diagnostics connector's `GET /v1/realtime`. Validated when `WebSocketPlugin(...)` is called. Absent, the plugin registers a `disabled` source and observes nothing. |
 
 `WebSocketRouteOptions.guards` is route-scoped: matching-route guards run before the handshake in
 declared order, and the first non-`true` decision refuses. It is distinct from plugin-level frame
@@ -6717,10 +6764,9 @@ ws.route(
 | `protocols` | `readonly string[]` | omitted | Subprotocol allow-list; the first client match is echoed back                                                                                                                                                                                                                                                                                      |
 | `heartbeat` | `boolean`           | `true`  | `false` excludes this route's connections from the shared heartbeat sweep — both the payload send AND the idle eviction. An inbound text frame exactly equal to `heartbeatPayload` is dropped before the route's behaviours and `onMessage` on routes that take part in heartbeats; `heartbeat: false` routes and an empty payload are not dropped |
 
-> Set `heartbeat: false` when the route speaks its own liveness protocol. The sweeper sends
-> `heartbeatPayload` as a raw text frame to every connection on every route, which a protocol client
-> (a `graphql-transport-ws` peer, for instance) must treat as an invalid message; and it evicts on
-> inbound silence, which is the normal state of a listen-only subscriber. The GraphQL plugin's
+> Set `heartbeat: false` when the route speaks its own liveness protocol. A `heartbeatPayload` is a
+> raw text frame sent to every connection on every route, which a protocol client (a
+> `graphql-transport-ws` peer, for instance) must treat as an invalid message. The GraphQL plugin's
 > WebSocket route claims this opt-out.
 
 ### Exports
@@ -6756,12 +6802,17 @@ ws.route(
 <!-- version:history -->
 
 - **Routes match on exact path.** Variable data travels in the query string and reaches `onOpen` via
-  `WebSocketConnectionContext.query`. Pattern parameters (`:id`) are deliberately not supported: the
-  kernel's matcher is internal to `@setu-ts/kernel` and hand-rolling a second one would duplicate
-  logic.
-- **The heartbeat is an application-level frame, not an RFC 6455 ping.** The web `WebSocket` API on
-  Deno and Cloudflare Workers exposes no `ping()`, so a protocol ping would silently no-op on half
-  the supported runtimes.
+  `WebSocketConnectionContext.query`. A path with a parameter, such as `/ws/:id`, is refused with a
+  `TypeError` (0.15.0).
+- **`WebSocketRoom.close(code?, reason?)`** closes the room's connections on this server and,
+  through the backplane, on the others, and **`members()`** returns the open ones on this server.
+  Both are required members since 0.15.0. `add` ignores a connection that is no longer open.
+- **An error reply to a named event** is `{ id, error: { status, title } }`. For a 4xx `HttpError`
+  it also carries `detail` (the message) and `details`. The text of any other error is only logged.
+- **The heartbeat depends on the runtime.** Without `heartbeatPayload`, Node and Bun send a protocol
+  ping, Deno pings by itself, and Workers sends the text frame `ping`. With it, every runtime sends
+  that text. While the plugin gives Deno no `idleTimeoutMs`, Deno's own limit applies: it closes a
+  client that has answered no ping for 30 seconds.
 - **Node requires `ws`.** It is an optional dependency, loaded lazily on the first accepted upgrade
   (AI_GUIDELINES §12.2) — a plain HTTP application never loads it. `loadWsModule` throws with the
   install command when it is absent. The other three runtimes need no dependency.
@@ -6844,7 +6895,11 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 const app = createApplication({
   plugins: [
     RuntimePlugin(),
-    RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+    RealtimeBackplanePlugin({
+      transport: 'redis',
+      url: 'redis://localhost:6379',
+      topic: 'shop.realtime',
+    }),
     WebSocketPlugin(),
     SsePlugin(),
   ],
@@ -6967,8 +7022,8 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
   default); a subscriber drops frames carrying its own. An arriving frame is delivered through the
   consumer's local-only path and never re-published, so a broadcast is delivered exactly once per
   replica.
-- **One topic carries both kinds.** `RealtimeFrame.kind` is `'ws-room'` or `'sse-channel'`, and each
-  consumer ignores the other — a room and a channel may legitimately share a name.
+- **One topic carries rooms and channels.** `RealtimeFrame.kind` tells them apart, and each consumer
+  ignores the other's kinds — a room and a channel may legitimately share a name.
 - **Redis needs two connections.** A Redis connection in subscriber mode refuses every command other
   than (un)subscribe, so one connection cannot both publish and subscribe. That is a property of the
   protocol, not of `ioredis`. Injecting a `client` without a `subscriber` throws at construction
@@ -6991,6 +7046,16 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
   `maxFrameAgeMs` above `0` warns once.
 - **A remote frame never creates a room or channel.** It is delivered only to one that already
   exists locally, so a cluster-wide namespace cannot grow a replica's maps without bound.
+- **`RealtimeFrameKind`** is `'ws-room'`, `'sse-channel'` and, since 0.15.0, `'ws-room-close'` and
+  `'sse-channel-close'`, which close a group's members on the receiving servers. A server of an
+  older version ignores them.
+- **`IRealtimeBackplane.onLinkChange?(handler): () => void`** (0.15.0) reports a
+  `RealtimeLinkChange` (`{ connected }`) when the transport's link to its backend is lost or back,
+  and returns the function that removes the handler. `'redis'` implements it; a transport that
+  cannot know its link leaves it out. The plugin logs each change. Frames sent while the link was
+  lost are gone.
+- **A missing `topic`** on `'redis'` or `'messaging'` logs one `warn` at startup (0.15.0): every
+  application on the default topic of one server shares its rooms and channels.
 - **Binary WebSocket frames are base64-encoded** for the wire (`encodeFrameData` /
   `decodeFrameData`, in `@setu-ts/common` because three packages need the identical shape). An
   `SseMessage` is already JSON-serializable and travels as its JSON encoding.
@@ -11174,7 +11239,7 @@ app.register({
         await sendEmail({
           to: job.data.email,
           subject: 'Welcome!',
-          body: 'Thank you for joining.',
+          text: 'Thank you for joining.',
         });
       },
       { concurrency: 3 },
@@ -12035,7 +12100,8 @@ app.register(
 
 The upload surface is a **free exported middleware factory** (`createUploadMiddleware`), NOT a
 method on `IStorage`. Parsed files are exposed through the committed per-request `ctx.state` bag
-plus a typed `getUploadedFile()` helper.
+plus typed `getUploadedFile()` and, since 0.15.0, `getUploadedFiles()` helpers; a field left empty
+is no upload.
 
 ```typescript
 const uploadMw = createUploadMiddleware({
@@ -12054,8 +12120,9 @@ app.router.post('/upload', {
     if (!file) return ctx.response.status(400).json({ error: 'No file' });
 
     const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
-    // `file.name` is the form field name; `file.filename` is the client's original file name.
-    const key = `uploads/${file.filename}`;
+    // `file.name` is the form field name; `file.filename` and `file.mimeType` are what the
+    // client sent, so choose your own key.
+    const key = `uploads/${crypto.randomUUID()}`;
     // Without `contentType` the object is stored as `application/octet-stream`
     // and the signed URL below downloads it instead of rendering it.
     await storage.put(key, file.data, { contentType: file.mimeType });
@@ -12136,10 +12203,11 @@ so an absent object is `null` and a refused credential or an outage found by tha
 before a response begins (a failure after the first chunk arrives mid-response and cannot), then
 reads the SDK stream on demand (not measured), each wait for a chunk bounded by `requestTimeoutMs`,
 while its `get()` buffers the whole object into one `Uint8Array`, so use `getStream` for a large GCS
-download; and `MemoryProvider` and `LocalStorageProvider` have no native `getStream` at all and take
-`StorageService`'s buffered fallback. The storage-plugin README carries the per-provider table. Note
-also that process RSS does not measure any of this — a large download raises the allocator
-high-water mark while retaining nothing, and importing the AWS SDK costs ~29 MiB by itself.
+download; `MemoryProvider` has no native `getStream` and takes `StorageService`'s buffered fallback;
+and `LocalStorageProvider` streams from disk (since 0.15.0, not measured). The storage-plugin README
+carries the per-provider table. Note also that process RSS does not measure any of this — a large
+download raises the allocator high-water mark while retaining nothing, and importing the AWS SDK
+costs ~29 MiB by itself.
 
 ### Providers
 
@@ -12159,13 +12227,15 @@ there.
 <!-- version:history -->
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
-disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 on
-`gcs` each later wait for a chunk too). A read that fails on the network, expires, or gets a
-`500`/`502`/`503`/`504` rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects
-with `BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
+disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 each
+later wait for a chunk too, though an injected S3 or B2 `client` bounds its own streams). A read
+that fails on the network, expires, or gets a `500`/`502`/`503`/`504` rejects with
+`BackendUnavailableError` (`503`); a `put`, `delete`, `copy` or `move` rejects with
+`BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
 attempt, and with `BackendOutcomeUnknownError` (`504`) when it may have been applied, including HTTP
 `500`/`502`/`504` and any refusal after the SDK retried, or from an injected client, whose attempts
-are unknown. Any other failure is an `Error` whose message starts
+are unknown. Once a `move` has copied the object, an outage while it removes the source is always
+`504`. Any other failure is an `Error` whose message starts
 `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code when it
 gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only when
 the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first, since
@@ -12177,9 +12247,10 @@ generic `HEAD` `404` is absence, as above (`false`); a named error such as `NoSu
 even with status `404`, and so does every other `HEAD` failure but the `403` above. A missing object
 read by `get`/`getStream` throws `StorageObjectNotFoundError` (`404`, `@setu-ts/common`). A directly
 constructed `GcsProvider` or `AzureBlobProvider` takes `now` as its second argument; without one
-`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs none). The GCS and Azure
-readiness probes (`bucket.exists()`, the container's `exists()`) read reachable when the backend
-answers below `500`; the storage indicator caches its probe for 5 s and bounds it at 2 s.
+`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs one only for a
+`downloadName`). The GCS and Azure readiness probes (`bucket.exists()`, the container's `exists()`)
+read reachable when the backend answers below `500`; the storage indicator caches its probe for 5 s
+and bounds it at 2 s.
 
 A connection lost while an object is read is `BackendUnavailableError` (`503`) on GCS and Azure,
 also in a stream already handed over; that stream then errors.
@@ -12221,14 +12292,19 @@ compiling; new code should use `IS3Backend`.
 
 | Method                                                                              | Description                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure and Cloudflare R2 record them on the object, while the memory and local providers accept and do not persist them.                                                                                                                                                                                                                                  |
+| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure, Cloudflare R2 and the memory provider record them on the object; the local provider accepts and does not persist them. Metadata that cannot travel in a header is refused with a `400` hint by every `StoragePlugin` provider (since 0.15.0).                                                                                                     |
 | `get(path: string): Promise<Uint8Array>`                                            | Retrieves an object. **Throws** if absent.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `delete(path: string): Promise<boolean>`                                            | Deletes an object. Returns `true` if present.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `exists(path: string): Promise<boolean>`                                            | Checks existence.                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                                                                    |
-| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure; Memory/Local fall back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                                                        |
+| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `downloadName` (since 0.15.0) names the saved file; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                |
+| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure/R2 and, since 0.15.0, on local storage; Memory falls back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                      |
 | `getSignedUploadUrl?(path, options: SignedUploadUrlOptions): Promise<SignedUpload>` | **Optional (since 0.14.0).** A time-limited browser upload sent straight to the backend. `options` carries `expiresIn` (seconds), an optional `contentType` (the only type the upload may carry) and an optional `maxBytes` (size bound). Returns `{ url, method, headers, fields? }`. `StorageService` always implements it and refuses per provider/option with `StorageOperationUnsupportedError`. Per-provider semantics below. |
-| `putStream?(path, body: ReadableStream<Uint8Array>, options?): Promise<void>`       | **Optional (since 0.14.0).** Stores an object from a stream without buffering it whole. `options` carries `contentType` and `metadata`, as for `put`. `StorageService` always implements it and refuses with `StorageOperationUnsupportedError` when the provider cannot stream. Per-provider semantics below.                                                                                                                      |
+| `putStream?(path, body: ReadableStream<Uint8Array>, options?): Promise<void>`       | **Optional (since 0.14.0).** Stores an object from a stream without buffering it whole. `options` carries `contentType` and `metadata`, as for `put`, and since 0.15.0 `contentLength`, the exact number of bytes, which R2 needs for a stream that does not state it. `StorageService` always implements it and refuses with `StorageOperationUnsupportedError` when the provider cannot stream. Per-provider semantics below.     |
+| `stat?(path): Promise<StorageObjectDetails>`                                        | **Optional (since 0.15.0).** Key, size, `lastModified`, `contentType` and `metadata` (names in lower case). On local storage the type is a guess from the name and the metadata is empty. Absent objects throw.                                                                                                                                                                                                                     |
+| `list?(options?: ListObjectsOptions): Promise<ListObjectsResult>`                   | **Optional (since 0.15.0).** One page of `StorageObjectSummary` in byte order of key: `prefix`, `limit` (1–1000, default 1000) and `cursor`. A changed cursor, or one of another prefix, rejects with a `400` hint.                                                                                                                                                                                                                 |
+| `getRange?(path, range: ByteRange): Promise<ReadableStream<Uint8Array>>`            | **Optional (since 0.15.0).** Streams `start` to `end`, both included; `end` past the object is cut, `start` at or past its size rejects with a `416` hint.                                                                                                                                                                                                                                                                          |
+| `copy?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies the object with its type and metadata and replaces the target. At most 5 GB on S3 and B2, 5 GiB on R2.                                                                                                                                                                                                                                                                                          |
+| `move?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies, then removes the source (a rename on local storage). When only the removal fails it rejects and both objects exist.                                                                                                                                                                                                                                                                            |
 
 ### Per-provider `getSignedUrl` behavior
 
@@ -12260,7 +12336,7 @@ containing `${filename}` throws a `RangeError` with a 400 status hint. `assertSt
 | `AzureBlobProvider`      | A create-and-write SAS (`permissions: 'cw'`) with `x-ms-blob-type: BlockBlob`. **Refuses `contentType`** (a SAS cannot bound the uploaded type) and **`maxBytes`**. Requires `accountKey`.                                                                                                                            | Stages 4 MiB blocks (`stageBlock`) and publishes their ordered list (`commitBlockList`); a failed upload leaves only uncommitted blocks, which Azure discards. A facade without either member refuses.                                                                                             |
 | `MemoryProvider`         | **Refuses** the whole method (no signer exists for a synthetic URL).                                                                                                                                                                                                                                                  | Buffers the stream (the provider has no native streaming put).                                                                                                                                                                                                                                     |
 | `LocalStorageProvider`   | **Refuses** the whole method.                                                                                                                                                                                                                                                                                         | Streams to a sibling temporary file through `IFileSystem.writeStream` and renames it into place through `IFileSystem.rename`; a runtime without either member refuses. Attributes are ignored, as for `put`, which also writes through a temporary file and `rename` and refuses without `rename`. |
-| R2 (`cloudflare-plugin`) | **Refuses** the whole method.                                                                                                                                                                                                                                                                                         | The binding's stream `put`; a body whose length the stream does not recognize refuses with `StorageOperationUnsupportedError('r2', 'putStream unknown length')` (the platform rejects pre-I/O).                                                                                                    |
+| R2 (`cloudflare-plugin`) | **Refuses** the whole method.                                                                                                                                                                                                                                                                                         | The binding's stream `put`; a stream without a known length needs `contentLength`, or it refuses with `StorageOperationUnsupportedError('r2', 'putStream unknown length')` before any I/O.                                                                                                         |
 
 For cloud providers, `requestTimeoutMs` bounds upload idle time. S3 and B2 count source chunks and
 completed SDK parts. Injected S3 backends count source reads. GCS counts source chunks, writes
@@ -12370,8 +12446,8 @@ app.router.post('/users', async (ctx) => {
     text: 'Welcome! Thank you for joining.',
   });
 
-  // Using templates — `subject` is required on the envelope (the committed
-  // IMailer.sendTemplate signature keeps it); the template supplies html/text.
+  // Using templates — the template supplies html/text, and the subject when the
+  // message gives none.
   await mailer.sendTemplate(
     'welcome',
     {
@@ -12395,11 +12471,12 @@ app.router.post('/users', async (ctx) => {
 | ----------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                                              | —                 | `'log'` (default), `'smtp'`, `'ses'`, `'sendgrid'`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `defaults.from`                                                         | all               | Sender applied when a message omits `from`; else `send` throws.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `templates`                                                             | all               | Named body templates for `sendTemplate`: `{ html?, text? }` strings, or `{ view, text? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config (ignored when `transport` injected).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `templates`                                                             | all               | Named templates for `sendTemplate`: `{ html?, text?, subject? }` strings, or `{ view, text?, subject? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config. `host` is required unless `transport` is given; TypeScript refuses both together. With `auth`, encryption is required except on `localhost`, `127.0.0.1` and `::1`.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `options.transport`                                                     | `smtp`            | Injected `ISmtpTransport` facade (bypasses the lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, passed only when set; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` is connected to as given.                                                                                                                                                  |
+| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, default `15000` each since 0.15.0; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `options.requireTls` / `tls`                                            | `smtp`            | Since 0.15.0. `requireTls` forces the encryption rule on or off; `tls` takes `ca`, `cert`, `key`, `servername`, `rejectUnauthorized` and `minVersion`. Refused with an injected `transport`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` and `localhost` are not looked up this way.                                                                                                                                |
 | `options.region` / `accessKeyId` / `secretAccessKey`                    | `ses`             | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are given together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `options.client`                                                        | `ses`             | Injected `ISesClient` facade (bypasses the lazy SDK import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.endpoint`                                                      | `ses`             | Since 0.14.0. SES v2 endpoint for the lazy client (default AWS).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -12411,7 +12488,7 @@ app.router.post('/users', async (ctx) => {
 
 SMTP DNS refreshes share one lookup per generation, honour the TTL after failed/empty attempts, and
 keep the last good transport; with no transport yet, a failed or timed-out lookup lets nodemailer
-resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 120000 ms).
+resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 15000 ms).
 Disconnect wins an in-flight connect; replaced transports close after active sends. SES injected
 health probes retain boolean results and return false on deadline or rejection.
 
@@ -12456,9 +12533,10 @@ health probes retain boolean results and return false on deadline or rejection.
 `@setu-ts/common`) takes `{ filename, content: Uint8Array | string, contentType?, contentId? }`;
 string content is UTF-8 text and a `contentId` makes the attachment inline. `MailService` validates
 every attachment for `send` and `sendTemplate` alike and refuses with a `TypeError` naming the index
-and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a parameter-free
-`type/subtype`, `contentId` 1–255 header-safe characters with no angle brackets. Providers then
-receive `OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
+and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a `type/subtype`
+(since 0.15.0 with `charset` on `text/*`, and `method` on `text/calendar`, which SendGrid refuses),
+`contentId` 1–255 header-safe characters with no angle brackets. Providers then receive
+`OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
 `encoding: 'base64'`, SES `Content.Simple.Attachments`, SendGrid `attachments`; `LogProvider` logs
 filename, type and byte count only.
 
@@ -12478,29 +12556,47 @@ filename, type and byte count only.
   past it to the provider, so the capability and the indicator cannot disagree. It exists on
   `IMailer` so a HOLDER of the capability can ask — `notification-plugin`'s email channel does, and
   AI_GUIDELINES §2.2 forbids it importing `mail-plugin` to find a probe.
-- `sendTemplate`'s envelope is `Omit<MailMessage, 'html' | 'text'>` — `subject` stays REQUIRED; the
-  template provides the `html`/`text` bodies only, never the subject.
+- `send` and `sendTemplate` resolve with a `MailSendResult` (since 0.15.0): `messageId`, when the
+  provider gives one, and `rejected`, the addresses the server refused while it took the message for
+  the others. Refused recipients are also logged as a warning, without the addresses, and listed on
+  the `sent` event. When the server refuses all of them, the send rejects. `IMailer` allows a mailer
+  that returns nothing: no result then means no information.
+- One address value is one address, alone or as `"Name" <address>` (since 0.15.0): in `to`, `cc`,
+  `bcc`, `from`, `replyTo` and `defaults.from`. Several people are a list. `parseMailAddress(value)`
+  in `@setu-ts/common` returns a `ParsedMailAddress`, or `undefined` for anything else.
+- `MailMessage.replyTo` and `MailMessage.headers` (since 0.15.0) set the reply address and extra
+  headers. The headers the message sets itself, and every `content-*`, are refused.
+- `MailPluginOptions` is a union over `provider` (since 0.15.0): `LogMailOptions`,
+  `SmtpMailOptions`, `SesMailOptions` and `SendGridMailOptions`, sharing `MailPluginSharedOptions`.
+  `MailPlugin(...)` throws for `smtp` without `host` or `transport` and for `sendgrid` without
+  `apiKey`.
+- SMTP connections the provider opens are reused (since 0.15.0): at most five at a time, up to 100
+  mails on each. An injected `transport` is used as it is.
+- `sendTemplate`'s envelope is a `MailMessage` without `html` and `text`, and with an optional
+  `subject` (since 0.15.0). The message's own subject wins and is never filled in; otherwise the
+  template's `subject` is, without HTML escaping. Neither present rejects. A template subject the
+  message replaces is not filled in, so `data` need not hold its values.
 - `MailTemplate` is a union of two arms that never mix in one template (a template carrying both
   `view` and `html` is a compile error). **String arm** (`MailStringTemplate`): in an HTML template,
   interpolated `data` values are HTML-escaped (`& < > " '`); text templates substitute raw. A
-  placeholder whose key is absent from `data`, or whose value is `undefined` or `null`, or an
-  unknown template name, rejects. **Component arm** (`MailComponentTemplate`, since 0.9.0): `view`
-  and the optional `text` are `Component`s rendered through the `IViewEngine` registered under
-  `CAPABILITIES.VIEW`, with `data` passed verbatim as each component's props — `view` into `html`,
-  `text` into `text` (verbatim; write it as a plain `(props) => string` function, since one written
-  with the `html` tag or JSX is HTML-escaped by its runtime and puts entities such as `&amp;` into a
-  plain-text body). Escaping is the rendering runtime's (an `html` tagged template and a JSX
-  component escape; a hand-written template literal does not). There is NO missing-key check on this
-  arm: an absent key renders as `undefined` rather than throwing, because the committed
-  `sendTemplate` types `data` as `Record<string, unknown>`; the compile-time route is
-  `engine.render(Component, props)` by hand, then `mailer.send`. `MailPlugin` declares
-  `CAPABILITIES.VIEW` in `optionalDependencies` and resolves the engine ONCE at `register()`; a
-  component template configured with no provider **fails at `register()`** naming both remedies
-  (register `ViewPlugin` or any other provider of the token, or remove the component templates) —
-  never on the first `sendTemplate`. Only the registry is consulted: a container-supplied engine
-  registered by `DecoratorPlugin` lands after this plugin has run. A rendering failure
-  (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and the provider is never
-  reached.
+  placeholder whose key is absent from `data`, or whose value is `undefined`, `null` or a function,
+  or an unknown template name, rejects. `{{ user.name }}` reads nested data (since 0.15.0).
+  **Component arm** (`MailComponentTemplate`, since 0.9.0): `view` and the optional `text` are
+  `Component`s rendered through the `IViewEngine` registered under `CAPABILITIES.VIEW`, with `data`
+  passed verbatim as each component's props — `view` into `html`, `text` into `text` (verbatim;
+  write it as a plain `(props) => string` function, since one written with the `html` tag or JSX is
+  HTML-escaped by its runtime and puts entities such as `&amp;` into a plain-text body). Escaping is
+  the rendering runtime's (an `html` tagged template and a JSX component escape; a hand-written
+  template literal does not). There is NO missing-key check on this arm: an absent key renders as
+  `undefined` rather than throwing, because the committed `sendTemplate` types `data` as
+  `Record<string, unknown>`; the compile-time route is `engine.render(Component, props)` by hand,
+  then `mailer.send`. `MailPlugin` declares `CAPABILITIES.VIEW` in `optionalDependencies` and
+  resolves the engine ONCE at `register()`; a component template configured with no provider **fails
+  at `register()`** naming both remedies (register `ViewPlugin` or any other provider of the token,
+  or remove the component templates) — never on the first `sendTemplate`. Only the registry is
+  consulted: a container-supplied engine registered by `DecoratorPlugin` lands after this plugin has
+  run. A rendering failure (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and
+  the provider is never reached.
 - `TemplateEngine.render(name, data)` returns `Promise<RenderedTemplate>` (asynchronous since 0.9.0,
   because `IViewEngine.render` may answer a promise); every refusal is a rejection.
 - `LogProvider` never sends real email — `.messages` retains the most recent 1,000 messages in send
@@ -12526,27 +12622,27 @@ filename, type and byte count only.
   `TypeError: Mail <field> entries must be strings; received <kind>`, a `from` that is not a string
   once the default is applied with `TypeError: Mail from must be a string; received <kind>`, and a
   present `subject` that is not a string with
-  `TypeError: Mail subject must be a string; received <kind>`; no refusal echoes the value. Each
-  list is copied once after the interceptors run, each attachment's fields are read once and the
-  checked `from` is the one sent; the provider message is built from those reads, and the `sending`,
-  `sent` and provider `failed` envelopes describe that message, one envelope shared by all three.
-  Attachment bytes (`Uint8Array` content) are passed through, not copied, so the envelope's `size`
-  is their length when the message is sent. `subscribe(listener)` returns the unsubscribe function.
-  A throwing listener is logged at `warn` and never changes a send's outcome. Since 0.15.0 each
-  listener has its own queue and gets one event at a time, in emission order; a listener subscribed
-  twice shares one queue. `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default
-  10,000 events waiting per listener; a whole number from 1), `listenerTimeoutMs` and
-  `drainTimeoutMs` (default 5000 ms each; whole numbers from 1 to 2147483647), else `RangeError`
-  when `MailPlugin(...)` is called. A call still running at `listenerTimeoutMs` is reported and only
-  its own listener's events wait for it. An event arriving at a full queue is dropped for that
-  listener. Both warnings repeat at most once a minute per listener, with a count. Where the runtime
-  has `waitUntil` (Workers), an event is given up 25 s after it was emitted: a waiting one is
-  dropped, a running call gives up its turn. Stop drains the source on `onStopping` and again on
-  `onShutdown`, after the kernel's request drain, each for at most `drainTimeoutMs`; what the second
-  leaves is discarded with one `warn` giving the count. `MailPluginOptions.interceptors` (the table
-  above) is the one hook that CAN change or stop a message: it runs after template rendering and
-  before defaults and attachment validation, in array order, and a cancelled send resolves without
-  sending.
+  `TypeError: Mail subject must be a string; received <kind>` (`html` and `text` likewise); no
+  refusal echoes the value. Each list is copied once after the interceptors run, each attachment's
+  fields are read once and the checked `from` is the one sent; the provider message is built from
+  those reads, and the `sending`, `sent` and provider `failed` envelopes describe that message, one
+  envelope shared by all three. Attachment bytes (`Uint8Array` content) are passed through, not
+  copied, so the envelope's `size` is their length when the message is sent. `subscribe(listener)`
+  returns the unsubscribe function. A throwing listener is logged at `warn` and never changes a
+  send's outcome. Since 0.15.0 each listener has its own queue and gets one event at a time, in
+  emission order; a listener subscribed twice shares one queue.
+  `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default 10,000 events waiting per
+  listener; a whole number from 1), `listenerTimeoutMs` and `drainTimeoutMs` (default 5000 ms each;
+  whole numbers from 1 to 2147483647), else `RangeError` when `MailPlugin(...)` is called. A call
+  still running at `listenerTimeoutMs` is reported and only its own listener's events wait for it.
+  An event arriving at a full queue is dropped for that listener. Both warnings repeat at most once
+  a minute per listener, with a count. Where the runtime has `waitUntil` (Workers), an event is
+  given up 25 s after it was emitted: a waiting one is dropped, a running call gives up its turn.
+  Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request
+  drain, each for at most `drainTimeoutMs`; what the second leaves is discarded with one `warn`
+  giving the count. `MailPluginOptions.interceptors` (the table above) is the one hook that CAN
+  change or stop a message: it runs after template rendering and before defaults and attachment
+  validation, in array order, and a cancelled send resolves without sending.
 
 ---
 
@@ -12702,11 +12798,11 @@ The `mail` arm takes no `options`: email transport is configured on MailPlugin a
   others. `channels` is a list of strings. `sendSettled` rejects when `channels` is not a list of
   strings; a failed channel is reported in its result. When any fail, `send` throws an
   `AggregateError` (message `'One or more notification channels failed'`) whose `errors` are always
-  `Error` instances, one per failed channel, including unknown channel names. Uncaught in a route,
-  it answers `503` when every channel failed with `BackendUnavailableError`, `504` when only outages
-  failed but a channel succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked
-  `500`, a database error in a `store` channel included. An empty `channels` array resolves without
-  dispatching.
+  `Error` instances, one per failed channel. A channel name that is not configured rejects before
+  any channel is called (since 0.15.0). Uncaught in a route, it answers `503` when every channel
+  failed with `BackendUnavailableError`, `504` when only outages failed but a channel succeeded or
+  failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`, a database error in a
+  `store` channel included. An empty `channels` array resolves without dispatching.
 - Each channel reads its own address key out of `to` and throws when it is absent: `to.email`
   (email), `to.phone` (sms), `to.token` (push). Slack's `to.channel` is optional — omitted, the
   webhook's default channel applies. `subject` becomes the mail subject (defaulting to
@@ -14786,9 +14882,9 @@ refused and never overwritten. See
 member into dist/main.js and a source map (none with `SETU_SOURCE_MAPS=off`), plus
 dist/src/migrations/run.js when present. It never boots the app. Libraries are inlined and npm
 packages remain external; runtime devDependency imports fail with the importing file named. Dry-run
-checks and reports without bundling or writing. Workspace roots and non-Node targets refuse with
-exit 2; build failures exit 1. Generated Node build scripts type-check before invoking this command;
-production start runs the bundle. Use start:dev and start:debug for development. See
+checks and reports without bundling or writing. Workspace roots, non-Node targets and build failures
+exit 1. Generated Node build scripts type-check before invoking this command; production start runs
+the bundle. Use start:dev and start:debug for development. See
 [CLI build](docs/cli-build.md#production-build-setu-build).
 
 Every socket-target scaffold includes `test/app.test.ts`: it starts the application's own
@@ -14837,6 +14933,7 @@ setu check --no-silence                        # ignore .setu-ts/check.json
 setu check --json                              # findings as one JSON document on stdout
 setu sync                                      # rewrite CLI-managed barrels and workspace files
 setu sync --dry-run                            # print the files it would write and the findings it would leave
+setu sync --check                              # write nothing; exit 1 when a managed file differs
 
 # Write or check this project's AGENTS.md brief
 setu agents                                    # standalone, workspace root or member
@@ -14889,11 +14986,11 @@ Any casing of the name produces identical output: `setu g controller user-profil
 | Option                                          | Commands                                                                                                                                                                                                         | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--runtime deno\|node\|bun\|cloudflare-workers` | `new`, `generate`                                                                                                                                                                                                | On `new`, selects the entry shape and manifest and defaults to `node`. On `generate`, passes `SchematicOptions.runtime` to the schematic (read by custom schematics) and otherwise detects the target from the existing project's manifest. An unknown value is a usage error (`2`) on both.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `--example <app>`                               | `new`                                                                                                                                                                                                            | Downloads a standalone Node example from the CLI release tag on GitHub. Dry-run lists paths without fetching. Refuses composition flags and non-Node runtimes; unknown or excluded examples exit 1 with alternatives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--example <app>`                               | `new`                                                                                                                                                                                                            | Downloads a standalone Node example from the CLI release tag on GitHub. Dry-run lists paths without fetching. Refuses composition flags and non-Node runtimes; unknown or excluded examples exit 2 with alternatives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `--workspace`                                   | `new`                                                                                                                                                                                                            | Creates a monorepo root instead of a project: a root manifest whose member globs are `apps/*` and `libs/*` (a `deno.json` `workspace` array, or a `package.json` `workspaces` one under `--runtime node\|bun`), plus a `setu.workspace.json`, with no member. Both globs are written once, so neither a service nor a library ever rewrites the root. Refuses `--template`, and `--runtime cloudflare-workers` — each Worker is its own deploy unit — rather than ignoring them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `--port <n>`                                    | `new --workspace`, `generate app`, `adopt`                                                                                                                                                                       | On `new --workspace`, the base port: the first member binds it and each later one takes the next free number above the highest in use. On `generate app`, the port THIS member binds instead of the allocated one — refused when another member already holds it. Defaults to `3000`. A usage error on a standalone `new`, or when it is not an integer 1–65535.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `--dotenv <path>`                               | `new`, `generate app`                                                                                                                                                                                            | ConfigPlugin-backed Deno, Node, and Bun templates emit that gitignored dotenv file plus a tracked `<path>.example`, and use it as `ConfigPlugin({ envFilePath, envFileOptional: true })`. The file is optional because it is gitignored: the project still starts on a fresh clone, in CI, and in a container, reading configuration from the environment. A template that needs a value names it in both files — `full-stack` emits `SESSION_SECRET`, with a random 64-hex secret in the ignored file and an empty one in the committed example. Refused by minimal templates, workspace roots, and Cloudflare Workers, which read request bindings rather than a filesystem. Plugin construction precedes ConfigPlugin registration, so construction-time values must come from this environment source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `--depends-on <member>`                         | `generate app`                                                                                                                                                                                                   | Repeat for each existing prerequisite. The member records the names in `setu.workspace.json`; the root dev runner starts prerequisites first and waits for `/ready`, and Compose adds a `depends_on` that waits for a prerequisite with health probes to be healthy (started, otherwise). Duplicate or missing names are usage errors, as is using it anywhere but `generate app`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `--depends-on <member>`                         | `generate app`                                                                                                                                                                                                   | Repeat for each existing prerequisite. The member records the names in `setu.workspace.json`; the root dev runner starts prerequisites first and waits for `/ready`, and Compose adds a `depends_on` that waits for a prerequisite with health probes to be healthy (started, otherwise). A duplicate name is a usage error (exit `2`), as is using it anywhere but `generate app`; a name that is not a member exits `1`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `--module <name>`                               | `generate`, `add view`                                                                                                                                                                                           | Place a `controller`, `route`, `service`, `sse` or `schema` (or `add view`'s controller) inside the named feature module. The name must be an admitted module, else the refusal lists them. The first four require it once the project has modules, and a flat project refuses it. The file lands in `src/modules/<name>/`; a function controller is registered by the module's CLI-owned `index.ts`, and a class controller or service is added to the `@Module` declaration's `controllers` or `providers` array when that is a plain array literal (otherwise the line to add is printed). A module-scoped controller mounts at `/<module>/<name>`, and a module-scoped service registers under the token `<module>.<name>-service`. Every other schematic is app-wide and refuses the flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `--adopt-controllers`                           | `generate module`                                                                                                                                                                                                | The first module only: move every file under `src/controllers/` and `src/services/` into it, keeping subfolders and URL paths, rewriting relative imports and switching `setu.config.ts`, all or nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `--page`                                        | `generate module`                                                                                                                                                                                                | Functional full-stack projects only: write `app/routes/_app/<name>._index.tsx`, guarded by `requireUser`, with a loader, action and CSRF form using `getService`. No controller unless `--api` is also passed. `--api` without `--page` is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -14914,7 +15011,7 @@ Any casing of the name produces identical output: `setu g controller user-profil
 | `--scope <scope>`                               | `generate library`                                                                                                                                                                                               | The import scope a shared library is named under, without the leading `@`. Defaults to the workspace directory name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--name <member>`                               | `adopt`                                                                                                                                                                                                          | The member name the converted project takes. Defaults to the project directory name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--agents`                                      | `new`                                                                                                                                                                                                            | Write the project's `AGENTS.md` agent brief after scaffolding, through the same writer `setu agents` uses. On `--workspace`, the brief is written for the new root. Opt-in: `setu new` writes no brief without it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `--check`                                       | `agents`                                                                                                                                                                                                         | Render every brief the command would write and compare it with the section on disk, writing nothing. Exit `0` when every file matches; exit `1` naming each file that is missing a section or whose section differs. Refused together with `--dry-run` (exit `2`). Card presence is not checked, so it does not depend on whether `install` has run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `--check`                                       | `agents`, `sync`                                                                                                                                                                                                 | Render every brief the command would write and compare it with the section on disk, writing nothing. Exit `0` when every file matches; exit `1` naming each file that is missing a section or whose section differs. Refused together with `--dry-run` (exit `2`). Card presence is not checked, so it does not depend on whether `install` has run. For `sync`: write nothing and exit `1` when a managed file differs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `--dir <path>`                                  | `new`, `generate`, `add`, `agents`                                                                                                                                                                               | Operate on this directory instead of the working directory. A relative path is resolved against the working directory.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `--dry-run`                                     | `new`, `generate` (`app` and `library` included), `add`, `adopt`, `sync`, `agents`, `workspace ports --reallocate`, `workspace broker`, `workspace rpc`, `devtool enable`, `client`, `types`, `credentials init` | Prints `would create <path>`, `would update <path>` or `unchanged <path>` per planned file, classified from the bytes the real run would write, and performs zero writes and zero directory creations; a plan that would overwrite a file the real run refuses to overwrite prints `WOULD REFUSE: <path> already exists` for each such file instead of its `would` lines (`generate` still prints its `would move` and `would remove` lines first) and exits `1`. `client` and `types` instead print the refusal the real run prints for a file they did not write, and exit `1`. On `add`, the same classification, followed by the guidance the real run would print. On `sync`, also the findings the sync would leave, exiting `1` if one is an error.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `--help`, `-h`                                  | both                                                                                                                                                                                                             | Prints usage and exits `0`. `setu generate --help` lists only the schematics available here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -14975,7 +15072,7 @@ needed on a release day, because the generated `deno.json` exempts only `npm:@se
 one-day dependency cooldown; every third-party package keeps it. No registry mapping is printed:
 every package resolves from the default npm registry.
 
-A **workspace root** is refused (exit `2`, nothing written) — recognised by `setu.workspace.json`, a
+A **workspace root** is refused (exit `1`, nothing written) — recognised by `setu.workspace.json`, a
 `deno.json` `workspace` key, or a `package.json` `workspaces` key. Framework packages are pinned in
 each member, because `setu generate` reads the member's manifest for plugin gating; run
 `setu add <plugin> --dir <member directory>` instead.
@@ -14990,8 +15087,9 @@ member-only behavior; JSONC or invalid/unreadable JSON is refused by the root fi
 writes. Deno workspaces and standalone projects are unchanged. See
 [Optional peers in a workspace](docs/plugins.md#optional-peers-in-a-workspace).
 
-Exit codes follow the table below: `0` on success, `1` when the directory holds no manifest or a
-manifest cannot be parsed, `2` for an unknown package name, a missing argument, or a workspace root.
+Exit codes follow the table below: `0` on success, `1` when the directory holds no manifest, is a
+workspace root, or a manifest cannot be parsed, `2` for an unknown package name or a missing
+argument.
 
 ### `setu agents`
 
@@ -15016,7 +15114,7 @@ written. Card presence is not part of the check, so a CI checkout can run it bef
 `--dry-run` classifies each planned brief from the bytes the real run would write —
 `would create <path>`, `would update <path>` or `unchanged <path>` — and is refused together with
 `--check`. A real write prints one line per file: `created`, `updated` or `unchanged`, then the
-path. Outside a Setu-TS project the command exits `2`; an unreadable manifest, a runtime marker
+path. Outside a Setu-TS project the command exits `1`; an unreadable manifest, a runtime marker
 whose metadata cannot be inspected, or a `setu.config.ts` that takes longer than 5 seconds to parse
 exits `1` naming the file.
 
@@ -15080,7 +15178,8 @@ still owes — runs under that claim. Commands with nothing to roll back — `bu
 is rewritten by the next run), `check`, `--help` and `--version` — never read the interrupt: the
 signal ends them at once with the same codes. SIGKILL (`kill -9`) and power loss end the command
 without rollback and can leave files behind, which the next run's overwrite refusal or `setu check`
-names. Re-running `setu adopt` converges.
+names. Once a killed `setu adopt` has moved `setu.config.ts`, the next run refuses, changes nothing
+and points to [the recovery steps](docs/cli-workspaces.md#after-a-killed-setu-adopt).
 
 For plugin commands, an already-aborted `CliDependencies.interrupt` prevents boot. Aborting during a
 handler stops awaiting its result and awaits `app.stop()` before returning the interrupted status —
@@ -15250,8 +15349,9 @@ Kubernetes DNS label.
 
 At a workspace root, `setu sync` regenerates every member's discovery and transport modules, the
 Dockerfile, Compose stack, `.dockerignore`, `k8s/members.yaml` and `k8s/README.md` from the
-manifest, which it reads and never writes. Node's `instrumentation.mjs` files are create-only.
-Member source and `main.dev.ts` stay developer-owned.
+manifest, which it reads and never writes. A root `docker/Dockerfile` or `.dockerignore` you edited
+is left as it is, and the command prints the lines it lacks. Node's `instrumentation.mjs` files are
+create-only. Member source and `main.dev.ts` stay developer-owned.
 
 #### Member deploy settings
 
@@ -15306,9 +15406,11 @@ files, and each member receives a distinct key.
 
 `WorkspaceMember.envFilePaths?: readonly string[]` records a member's custom dotenv paths when the
 generic `.env`/`.env.*` rules miss them. The parser holds each to the `--dotenv` grammar and refuses
-the member otherwise. `generate app`, adoption and `setu add auth|session` add to the list and never
-remove from it, and the managed root `.dockerignore` lists `apps/<member>/<path>` for each.
-`--dotenv` (and a configured `envFilePath`) is refused when it ends in `.example`.
+the member otherwise. `generate app`, adoption, `setu add` and `setu credentials init` add to the
+list and never remove from it, and the managed root `.dockerignore` lists `apps/<member>/<path>` for
+each. `WorkspaceMember.postgres?: true` records that the generated Compose stack runs a PostgreSQL
+server for the member; absent means no server. `--dotenv` (and a configured `envFilePath`) is
+refused when it ends in `.example`.
 
 `deno task dev` (or the Node/Bun equivalent) reads that dependency metadata at runtime. It starts a
 prerequisite first, waits until `http://127.0.0.1:<port>/ready` succeeds, then starts each
@@ -15360,7 +15462,7 @@ Ingress routes nothing.
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `generate app` outside a workspace                               | No `setu.workspace.json` in the target directory. Exits `1` naming `setu new <name> --workspace`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A member name already in use                                     | Exits `1` naming the directory it already has. The `managed` exemption covers regenerated modules only, never a member's own source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `--runtime cloudflare-workers`                                   | `deno`, `node` and `bun` all host a workspace; Workers does not, and that is a topology difference rather than a missing profile — each Worker is its own deploy unit with its own `wrangler.toml`, so several in one repository are several deployments, not members sharing a root manifest and a lockfile. Exits `2` naming `setu new <name> --runtime <target>` for a standalone project.                                                                                                                                                                                                                         |
+| `--runtime cloudflare-workers`                                   | `deno`, `node` and `bun` all host a workspace; Workers does not, and that is a topology difference rather than a missing profile — each Worker is its own deploy unit with its own `wrangler.toml`, so several in one repository are several deployments, not members sharing a root manifest and a lockfile. `generate app` exits `1` and `new --workspace` exits `2`, both naming `setu new <name> --runtime <target>` for a standalone project.                                                                                                                                                                    |
 | `--template full-stack` on a broker transport                    | That template composes its curated plugin set through a starter factory, so a broker's `MessagingPlugin` rewrite cannot be applied without silently leaving the starter default in place. The command refuses it rather than scaffolding a member that reaches nobody. `grpc` is supported: its `GrpcPlugin()` contribution is registered after the starter factory returns, with no `basePath`, and the generated form-CSRF policy exempts the member's proto package, health and reflection paths only. `http`, `grpc`, and `memory` are allowed; the root gains `nodeModulesDir` when the frontend member arrives. |
 | `generate app --port` on a taken port                            | Two members on one port cannot both bind, while every sibling's map names both — so one name would resolve to the other service. Exits `1` naming the member that holds it. A free port is honoured, and allocation still derives from the highest in use, so a hand-picked port moves the ceiling rather than being reused.                                                                                                                                                                                                                                                                                          |
 | `new --workspace --di`                                           | The independent DI switch is retired. Exits `2` directing the caller to `--style class-based` (with `--template rest` or `microservice`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -15544,7 +15646,7 @@ the two lines to change are printed instead of guessed at.
 | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | A directory that is already a workspace                                                                                     | `setu.workspace.json` exists. Exits `1` naming `generate app`.                                                                                                                             |
 | A directory with no `setu.config.ts`                                                                                        | Not a Setu project: there is no application factory to become the member's. Exits `1`.                                                                                                     |
-| A `--name` that cannot form an identifier                                                                                   | Exits `2`. The default comes from the directory name, so this is reachable without the flag.                                                                                               |
+| A `--name` that cannot form an identifier                                                                                   | Exits `2` for a `--name` you gave, and `1` when the directory name is the cause.                                                                                                           |
 | A file of yours at a path the workspace writes                                                                              | Refused before the first move, naming it, for example a hand-written `k8s/README.md`. Exits `1`.                                                                                           |
 | A `.dockerignore` rule with `!`, `..` or syntax that cannot be carried, such as `^` outside a set in a rule with a wildcard | Refused before the first move, naming the line: rendered at the workspace root it could let a kept-out file into an image. Exits `1`.                                                      |
 | A `.dockerignore` rule over 4,096 characters, or more than 64 KiB of rules for `libs/`                                      | Refused before the first move, naming the line or the file. Exits `1`.                                                                                                                     |
@@ -15700,7 +15802,7 @@ Functional (the default composition):
 
 ```
 src/modules/<name>/<name>.service.ts        in-memory `Map` store — replace with a repository
-src/modules/<name>/<name>.routes.ts         register<Name>Routes — GET /, GET /:id, POST / (201), PATCH /:id
+src/modules/<name>/<name>.routes.ts         register<Name>Routes — GET /, GET /:id, POST / (201), PATCH /:id, DELETE /:id (204)
 src/modules/<name>/<name>.schemas.ts        one Zod value and a `z.infer` type per shape (with `validation-plugin`)
 src/modules/<name>/index.ts                 CLI-owned while it starts with the marker line, regenerated — exports `register<Name>Module(router, services?)` and nothing else
 src/modules/<name>/<name>.test.ts           contract test (in process; on Workers, against the Worker)
@@ -15732,18 +15834,20 @@ src/modules/<name>/<name>.e2e.test.ts       real-HTTP contract test
 src/modules/index.ts                        the aggregate barrel  (managed — regenerated)
 ```
 
-The aggregate barrel exports `MODULE_CONTROLLERS` and `MODULE_SERVICES`, and the `class-based`
-template scaffolds a `setu.config.ts` that already imports both and passes them to
-`DecoratorPlugin`:
+The aggregate barrel exports `MODULES` and `registerModules`. A new class-based project has no
+barrel; its first `setu g module` writes it and changes `setu.config.ts` to import both. It also
+exports `MODULE_CONTROLLERS` and `MODULE_SERVICES` while a module has no `@Module` declaration.
+`MODULES` goes to `DecoratorPlugin`:
 
 ```typescript
-import { MODULE_CONTROLLERS, MODULE_SERVICES } from './src/modules/index.ts';
+import { MODULES } from './src/modules/index.ts';
 
-DecoratorPlugin({ controllers: [...MODULE_CONTROLLERS], services: [...MODULE_SERVICES] });
+DecoratorPlugin({ modules: [...MODULES] });
 ```
 
-So generating a module changes only files the CLI owns. Regenerating over an existing module still
-refuses on that module's own files; the barrel is rewritten either way and lists each module once.
+After that, generating a module changes only files the CLI owns. Regenerating over an existing
+module still refuses on that module's own files; the barrel is rewritten either way and lists each
+module once.
 
 A project scaffolded before this schematic existed has no barrel import: in class mode, add the two
 lines above to `setu.config.ts` once; in functional mode, `setu g module` prints the
@@ -15754,10 +15858,10 @@ already there, and `setu g module` adds request-bound modules beside it.
 `--module <name>` places a `service`, `route` (functional only), `controller` or `schema` inside an
 admitted module: in functional mode the file lands in `src/modules/<name>/` and the module's
 CLI-owned `index.ts` is regenerated to register it, with a module-scoped route or controller
-mounting at `/<module>/<name>`; in class-based mode the file is written and the
-`@Module({ providers | controllers })` line to add is printed — the declaration is never edited —
-and a module-scoped service registers under the token `<module>.<name>-service` (for example
-`billing.invoice-service`).
+mounting at `/<module>/<name>`; in class-based mode the class is added to the `@Module`
+declaration's `providers` or `controllers` array when that is a plain array literal, otherwise the
+line to add is printed, and a module-scoped service registers under the token
+`<module>.<name>-service` (for example `billing.invoice-service`).
 
 A host template declares `@std/testing` and `@std/expect` so the emitted test runs with no further
 setup — as a `deno.json` import on Deno. Node, Bun and Cloudflare Workers declare neither: their
@@ -16213,9 +16317,10 @@ exported `FullStackConfigUnavailableError` when the application was built by ano
 handler, never process-wide, so runtime services built before a request report an EMPTY environment
 there — the composition would see no configuration at all, and a resolver calling `getOrThrow` would
 fail on the first request and every request after it, because the boot promise is memoised. Pass the
-handler's `env` straight through; non-string values (KV, D1, R2 bindings) are ignored. Omit it on
-Node, Deno, and Bun, where the detected runtime reads the environment itself.
-`setu new --template full-stack` wires this for you on all four targets.
+handler's `env` straight through: text, numbers and booleans reach the configuration as text, and
+plain objects and lists as JSON; bindings (KV, D1, R2) do not. Omit it on Node, Deno, and Bun, where
+the detected runtime reads the environment itself. `setu new --template full-stack` wires this for
+you on all four targets.
 
 This is why **no plugin option carries a config-key shorthand** (`urlFromConfig`,
 `endpointFromConfig`): such a field would need its value at the same impossible moment.
@@ -17986,7 +18091,7 @@ empty string is allowed.
 | `cspNonceOf(ctx)`                                      | function  | (0.14.0) The request's CSP nonce, or `undefined` when none is published. Reading it calls `markPerVisitorResponse`, so a body that embeds a nonce is never cached; React Router's `cspNonceContext`, Swagger UI, GraphiQL and generated views read it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `isHiddenPath(relativePath)`                           | function  | (0.15.0) Whether a decoded path, relative to the served folder, has a segment starting with a dot. `.well-known` as the first segment does not count. The `dotfiles` option of `static-plugin` and `react-router-plugin` turns this check off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `sendStaticFile(ctx, options)`                         | function  | (0.14.0) The static-file responder `static-plugin` and `react-router-plugin` share: sidecar selection from `Accept-Encoding` (a sidecar must pass `options.contains` when one is given; without it every sidecar is accepted), `ETag`/`Last-Modified` and 304 on the selected representation, a single `Range` (206/416) on `GET` only, `Vary: Accept-Encoding`, a stream above `maxBufferBytes` when `fs.readStream` exists, no stream for `HEAD`, and `text/*`, JavaScript and `application/json` types sent with `charset=utf-8`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `SendStaticFileOptions`                                | interface | `{ fs, path, stat, requestPath, cacheControl?, etag?, ranges?, compressed?, maxBufferBytes?, contains? }` (0.14.0): `cacheControl` is a value, a per-path callback, or absent (`immutable` for a content-hashed name, else `public, max-age=0, must-revalidate`); defaults `true`, `true`, `true`, 1 MiB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SendStaticFileOptions`                                | interface | `{ fs, path, stat, requestPath, cacheControl?, etag?, ranges?, compressed?, maxBufferBytes?, contains?, contentTypes? }` (0.14.0; `contentTypes` 0.15.0): `cacheControl` is a value, a per-path callback, or absent (`public, max-age=0, must-revalidate`); defaults `true`, `true`, `true`, 1 MiB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `createStaticFileRoute(options)`                       | function  | Builds a route handler from `StaticFileRouteOptions<R>`: `(ctx: IRequestContext) => Promise<R \| HandlerResult>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `StaticFileRouteOptions`                               | interface | `{ fs: IFileSystem, logger?, create, missing, notFound, malformed }`: `create(fs, respond, contains)` returns a handler for a decoded path; `missing` answers a path that is missing or cannot be reached, `notFound` a path with control characters, `malformed` malformed URL encoding; a filesystem failure that is not a missing path answers 500 and writes a log line                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `assertStorageKey(path: string)`                       | function  | Throws an `Error` with a `400` status hint when a key is empty, only `/` or not a string, or has a `.` or `..` path segment                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -18054,7 +18159,7 @@ empty string is allowed.
 | Multi-tenancy              | `IMultiTenancyService`, `ITenantRepository`, `ITenantUnitOfWork` (since 0.13.0), `ITenantResolver` (optional `varyHeaders` since 0.15.0: the request headers its answer depends on), `ITenant`, `ITenantRegistry` (since 0.12.0; `IMultiTenancyService.lookupTenant` likewise)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | SSR                        | `ISsrService`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | SSE                        | `ISseService`, `ISseConnection`, `SseChannel`, `SseMessage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Realtime backplane         | `IRealtimeBackplane`, `RealtimeFrame`, `RealtimeFrameHandler`, `RealtimeFrameKind`, `EncodedPayload`, `REALTIME_FRAME_EXCEPT_IDS_LIMIT` (16, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Realtime backplane         | `IRealtimeBackplane`, `RealtimeFrame`, `RealtimeFrameHandler`, `RealtimeFrameKind`, `RealtimeLinkChange` (0.15.0), `EncodedPayload`, `REALTIME_FRAME_EXCEPT_IDS_LIMIT` (16, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | WebSocket                  | `IWebSocketService`, `IWebSocketConnection`, `IWebSocketTransport`, `WebSocketRoom`, `RoomBroadcastOptions`, `WebSocketHandlers`, `WebSocketRouteOptions`, `WebSocketConnectionContext`, `WebSocketCloseEvent`, `WebSocketReadyState`, `WebSocketEventSink`, `WebSocketUpgradeDecision`, `WebSocketUpgradeRouter`, `WebSocketUpgradeGuard`, `WebSocketGuardDecision`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Worker pool                | `IWorkerPool`, `WorkerRunOptions`, `TaskPoolStats`, `WorkerReadySignal`, `WorkerTaskRequest`, `WorkerTaskReply`, `WorkerErrorShape`; `WorkerRunOptions.transfer` and `assertTransferList(list, label)` — the one transfer-list rule both sides of the worker protocol call (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Session                    | `ISessionService`, `ISession`, `ISessionStore`, `SessionData`, `SessionView`, `CookieAttributes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -18583,7 +18688,7 @@ Contract notes:
   seam is no longer consulted. Added in 0.1.0-alpha.4.
 - `CAPABILITIES.CLOUDFLARE` (`'cloudflare'`) — the capability token under which `CloudflarePlugin`
   registers `ICloudflareBindings`: typed access to a Worker's KV, R2, D1, Queues, service and
-  Durable Object bindings, its string variables, and `waitUntil`. Added in 0.1.0-alpha.4.
+  Durable Object bindings, its variables, and `waitUntil`. Added in 0.1.0-alpha.4.
 - `CAPABILITIES.GRAPHQL` (`'graphql'`) — the capability token under which `GraphqlPlugin` registers
   the `IGraphqlService`. The service provides schema-first and code-first GraphQL execution over
   ordinary kernel routes with media-type negotiation. Added in 0.1.0-alpha.4.
@@ -19225,16 +19330,17 @@ Contract notes:
 - **The WebSocket plugin added a fifth, OPTIONAL member: `setUpgradeRouter?(router, options?)`.**
   Since 0.15.0 `options.maxMessageBytes` is the largest inbound message (`0` for unlimited), which
   the Bun adapter gives to `Bun.serve` at `listen` (16 MiB when absent); the other adapters ignore
-  it. It installs a `WebSocketUpgradeRouter` consulted for every inbound WebSocket upgrade
-  **before** the request is mapped to an `IRequest` and enters the middleware pipeline. That
-  ordering is a correctness requirement, not an optimization: the shared mapping pre-reads the body
-  via `arrayBuffer()`, and `Deno.upgradeWebSocket` fails once the request body has been disturbed.
-  The router answers accept (with the `WebSocketEventSink` the adapter binds its native socket
-  into), reject (with a status), or `null` to fall through — so installing a router never changes
-  the behavior of non-WebSocket traffic. Because the member is optional, adapters written before
-  this seam remain valid implementations; consumers must degrade gracefully when it is absent (see
-  `WebSocketPlugin`, which reports `available: false` and fails `route()` with a typed error). All
-  four first-party adapters implement it.
+  it. The Bun adapter also takes `maxBufferedBytes`, its limit for unsent data. The member installs
+  a `WebSocketUpgradeRouter` consulted for every inbound WebSocket upgrade **before** the request is
+  mapped to an `IRequest` and enters the middleware pipeline. That ordering is a correctness
+  requirement, not an optimization: the shared mapping pre-reads the body via `arrayBuffer()`, and
+  `Deno.upgradeWebSocket` fails once the request body has been disturbed. The router answers accept
+  (with the `WebSocketEventSink` the adapter binds its native socket into), reject (with a status),
+  or `null` to fall through — so installing a router never changes the behavior of non-WebSocket
+  traffic. Because the member is optional, adapters written before this seam remain valid
+  implementations; consumers must degrade gracefully when it is absent (see `WebSocketPlugin`, which
+  reports `available: false` and fails `route()` with a typed error). All four first-party adapters
+  implement it.
 - **The gRPC plugin added a sixth, OPTIONAL member: `setRpcHandler?(handler)`.** It installs an
   `RpcFetchHandler` consulted for every inbound request **after** the WebSocket upgrade
   short-circuit (where one exists) and **before** the request is mapped to an `IRequest`. The
@@ -19298,10 +19404,9 @@ Contract notes:
 
   `waitUntil` (0.14.0) becomes `runtime.waitUntil`; see Available Runtime Services.
 
-  Only the record's **string** entries populate `runtime.env`, which is contracted as
-  `Readonly<Record<string, string | undefined>>`; object bindings are filtered out by the pure
-  `splitWorkerEnv` in `common` and reached through `CAPABILITIES.CLOUDFLARE` instead. Passing them
-  through unfiltered would hand `ConfigPlugin` a `[object Object]` for every KV namespace. The
+  The record's text, number and boolean entries populate `runtime.env` as text, and a plain object
+  or array as its JSON (numbers, booleans and JSON since 0.15.0). Real bindings are filtered out by
+  the pure `splitWorkerEnv` in `common` and reached through `CAPABILITIES.CLOUDFLARE` instead. The
   option is ignored on Deno, Node, and Bun, which read their own ambient environment.
 
 ---
@@ -19565,13 +19670,14 @@ Contract notes:
 `IngressMetadata` includes `websocket-event`, `grpc-service`, and `grpc-method` entries for these
 bindings.
 
-| Export                                    | Behavior                                                                                                                                                                                                       |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RouteName(name)`                         | Names a single HTTP binding. Multiple bindings on the method repeat the name and refuse registration. If two decorators name the same method, the upper decorator wins.                                        |
-| `Version(version)`                        | Associates an API version with a controller. The kernel's strategy determines whether it becomes a path prefix.                                                                                                |
-| `OnMessage`, `OnMessage(event)`           | Registers one fallback and up to one handler per event name on a gateway. Duplicate names or fallbacks refuse startup.                                                                                         |
-| `GrpcService(definition)`, `GrpcMethod()` | Bind a class and method to gRPC registration. Pass the service descriptor to `GrpcService`; `GrpcMethod()` uses the method name unless a local (camelCase) method name is supplied.                            |
-| `Retryable(policy?)`                      | Wraps an async method with the resilience provider. An omitted argument selects `defaultRetry`. A partial policy is passed through for the provider to resolve. The decorator supplies no cancellation signal. |
+| Export                                    | Behavior                                                                                                                                                                                                                                             |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RouteName(name)`                         | Names a single HTTP binding. Multiple bindings on the method repeat the name and refuse registration. If two decorators name the same method, the upper decorator wins.                                                                              |
+| `Version(version)`                        | Associates an API version with a controller. The kernel's strategy determines whether it becomes a path prefix.                                                                                                                                      |
+| `MaxBodyBytes(bytes)`                     | (0.15.0) Sets the method's largest request body, in place of the application's limits; see `maxBodyBytes` on a route. A subclass that overrides the method keeps the limit unless it sets its own. A value that is not a whole number from 1 throws. |
+| `OnMessage`, `OnMessage(event)`           | Registers one fallback and up to one handler per event name on a gateway. Duplicate names or fallbacks refuse startup.                                                                                                                               |
+| `GrpcService(definition)`, `GrpcMethod()` | Bind a class and method to gRPC registration. Pass the service descriptor to `GrpcService`; `GrpcMethod()` uses the method name unless a local (camelCase) method name is supplied.                                                                  |
+| `Retryable(policy?)`                      | Wraps an async method with the resilience provider. An omitted argument selects `defaultRetry`. A partial policy is passed through for the provider to resolve. The decorator supplies no cancellation signal.                                       |
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
@@ -20277,10 +20383,10 @@ console.log(stream.text); // → "hello world"
 `request(event, data?, options?)` sends on an open client and resolves with the response data;
 called before the client is `'open'`, it rejects with `RealtimeDisconnectedError`.
 `RealtimeRequestOptions.timeoutMs` defaults to 10,000 ms. A timeout rejects with
-`RealtimeAckTimeoutError`, a server error acknowledgement with `RealtimeAckError` (status and
-title), and a disconnect with `RealtimeDisconnectedError`. Pending requests are dropped on
-disconnect and are never replayed. `on(event, handler)` subscribes to pushes and returns an
-unsubscribe function.
+`RealtimeAckTimeoutError`, a server error acknowledgement with `RealtimeAckError` (status and title,
+not the reply's `detail` or `details`), and a disconnect with `RealtimeDisconnectedError`. Pending
+requests are dropped on disconnect and are never replayed. `on(event, handler)` subscribes to pushes
+and returns an unsubscribe function.
 
 `ClientRetryPolicy` shares the capped and jittered backoff, with HTTP method and status eligibility
 controlled by the SDK. `maxRetryAfterMs` explicitly bounds the wait a `Retry-After` header asks for.
@@ -21305,46 +21411,48 @@ other runtime — and injection is what the platform docs recommend for testabil
 | `messaging.binding`              | `string`                                                      | —            | `WorkersBroker` — the producer binding serving `CAPABILITIES.MESSAGING`; validated at `register()`                                                                                                                                                                                                                            |
 | `messaging.name`                 | `string`                                                      | `'default'`  | Plugin factory — derives `messaging.<name>` when not `'default'`                                                                                                                                                                                                                                                              |
 | `messaging.rpc.binding`          | `string`                                                      | —            | `WorkersBroker` — the Durable Object namespace serving reply inboxes; absent, `request`/`respond` throw                                                                                                                                                                                                                       |
-| `messaging.rpc.defaultTimeoutMs` | `number`                                                      | `5000`       | `RequestCorrelation` — reply budget when `RequestOptions.timeoutMs` is omitted                                                                                                                                                                                                                                                |
+| `messaging.rpc.defaultTimeoutMs` | `number`                                                      | `5000`       | `WorkersBroker.request()` — reply budget when `RequestOptions.timeoutMs` is omitted                                                                                                                                                                                                                                           |
 | `durableObject.binding`          | `string`                                                      | —            | `DurableObjectBackplane` — the namespace serving `CAPABILITIES.REALTIME_BACKPLANE`; validated at `register()`                                                                                                                                                                                                                 |
 | `durableObject.name`             | `string`                                                      | `'default'`  | Plugin factory — derives `realtime-backplane.<name>` when not `'default'`                                                                                                                                                                                                                                                     |
 | `durableObject.topic`            | `string`                                                      | `'realtime'` | `DurableObjectBackplane` — the `idFromName` value every replica shares; two apps sharing a namespace must differ                                                                                                                                                                                                              |
 
 ### Exports
 
-| Export                                                                                                                                                                                                                                                                                                                                  | Kind          |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `CloudflarePlugin`                                                                                                                                                                                                                                                                                                                      | factory       |
-| `ICloudflareBindings`                                                                                                                                                                                                                                                                                                                   | interface     |
-| `CloudflarePluginOptions`, `KvCacheOptions`, `R2StorageArm`, `WorkersQueueArm`, `WorkersMessagingArm`, `WorkersMessagingRpcArm`, `DurableObjectArm`                                                                                                                                                                                     | types         |
-| `KvCacheStore`, `KvCacheStoreOptions`, `CacheClock`                                                                                                                                                                                                                                                                                     | class + types |
-| `KvSessionStore`, `KvSessionStoreOptions`                                                                                                                                                                                                                                                                                               | class + types |
-| `R2Storage`, `R2StorageOptions`                                                                                                                                                                                                                                                                                                         | class + types |
-| `D1Adapter`, `D1AdapterOptions`, `D1EntityMapping`                                                                                                                                                                                                                                                                                      | class + types |
-| `WaitUntilHost`, `LoggerSource`                                                                                                                                                                                                                                                                                                         | types         |
-| `WorkersQueue`, `WorkersQueueOptions`, `JobIdSource`, `RetryDelaySeconds`                                                                                                                                                                                                                                                               | class + types |
-| `createQueueHandler`, `QueueHandler`, `QueueHandlerOptions`                                                                                                                                                                                                                                                                             | fn + types    |
-| `WorkersBroker`, `WorkersBrokerOptions`, `ReplyInboxBinding`, `BrokerRuntime`                                                                                                                                                                                                                                                           | class + types |
-| `createMessagingHandler`, `MessagingHandler`, `MessagingHandlerOptions`                                                                                                                                                                                                                                                                 | fn + types    |
-| `ReplyInboxObjectCore`, `ReplyInboxObjectCoreOptions`                                                                                                                                                                                                                                                                                   | class + type  |
-| `WorkersCron`, `WorkersCronOptions`, `CronHandler`                                                                                                                                                                                                                                                                                      | class + types |
-| `createScheduledHandler`, `ScheduledHandler`                                                                                                                                                                                                                                                                                            | fn + type     |
-| `cacheApiMiddleware`, `CacheApiMiddlewareOptions`, `ICacheApi`, `cacheApiKey`, `CacheApiKeyInput`, `purgeCacheApi`, `PurgeCacheApiTarget`                                                                                                                                                                                               | fn + types    |
-| `assessCacheability`, `CacheabilityInput`, `CacheRefusal`                                                                                                                                                                                                                                                                               | fn + types    |
-| `RealtimeBackplaneObjectCore`, `RealtimeBackplaneObjectCoreOptions`                                                                                                                                                                                                                                                                     | class + type  |
-| `DistributedLockObjectCore`, `DistributedLockObjectCoreOptions`                                                                                                                                                                                                                                                                         | class + type  |
-| `DurableObjectBackplane`, `DurableObjectBackplaneOptions`                                                                                                                                                                                                                                                                               | class + type  |
-| `DurableObjectLock`, `DurableObjectLockOptions`                                                                                                                                                                                                                                                                                         | class + type  |
-| `IdempotencyObjectCore`, `IdempotencyObjectCoreOptions`                                                                                                                                                                                                                                                                                 | class + type  |
-| `DurableObjectIdempotencyStore`, `DurableObjectIdempotencyStoreOptions`                                                                                                                                                                                                                                                                 | class + type  |
-| `IIdempotencyObjectState`                                                                                                                                                                                                                                                                                                               | type          |
-| `asUpgradeResponse`, `DurableObjectUpgradeResponse`                                                                                                                                                                                                                                                                                     | fn + type     |
-| `createDefaultDurableObjectWebSocketHost`, `DurableObjectWebSocketHost`, `DurableObjectWebSocketPair`                                                                                                                                                                                                                                   | fn + types    |
-| `IDurableObjectState`, `IDurableObjectStorage`, `IDurableObjectWebSocket`, `IDurableObjectClientSocket`, `DurableObjectMessageEvent`                                                                                                                                                                                                    | types         |
-| `VectorizeVectorStore`, `VectorizeIndexLike`, `VectorizeVectorLike`, `VectorizeVectorStoreOptions`                                                                                                                                                                                                                                      | class + types |
-| `IKvNamespace`, `IR2Bucket`, `IR2Object`, `IR2ObjectBody`, `ID1Database`, `ID1PreparedStatement`, `D1Result`, `IQueueProducer`, `IQueueMessage`, `IQueueMessageBatch`, `IScheduledController`, `IServiceBinding`, `IDurableObjectNamespace`, `CloudflareWorkerEnv`, `KvPutOptions`, `KvListOptions`, `KvListResult`, `QueueSendOptions` | types         |
-| `isKvNamespace`, `isR2Bucket`, `isD1Database`, `isQueueProducer`, `isDurableObjectNamespace`, `isServiceBinding`                                                                                                                                                                                                                        | guards        |
-| `CloudflareBindingMissingError`, `CloudflareUnsupportedError`, `CloudflareRequestTimeoutError`, `CloudflareRemoteHandlerError`                                                                                                                                                                                                          | errors        |
+| Export                                                                                                                                                                                                                                                                                                                                  | Kind            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `CloudflarePlugin`                                                                                                                                                                                                                                                                                                                      | factory         |
+| `ICloudflareBindings`                                                                                                                                                                                                                                                                                                                   | interface       |
+| `CloudflarePluginOptions`, `KvCacheOptions`, `R2StorageArm`, `WorkersQueueArm`, `WorkersMessagingArm`, `WorkersMessagingRpcArm`, `DurableObjectArm`                                                                                                                                                                                     | types           |
+| `KvCacheStore`, `KvCacheStoreOptions`, `CacheClock`                                                                                                                                                                                                                                                                                     | class + types   |
+| `KvSessionStore`, `KvSessionStoreOptions`                                                                                                                                                                                                                                                                                               | class + types   |
+| `R2Storage`, `R2StorageOptions`                                                                                                                                                                                                                                                                                                         | class + types   |
+| `D1Adapter`, `D1AdapterOptions`, `D1EntityMapping`                                                                                                                                                                                                                                                                                      | class + types   |
+| `WaitUntilHost`, `LoggerSource`                                                                                                                                                                                                                                                                                                         | types           |
+| `WorkersQueue`, `WorkersQueueOptions`, `JobIdSource`, `RetryDelaySeconds`                                                                                                                                                                                                                                                               | class + types   |
+| `createQueueHandler`, `QueueHandler`, `QueueHandlerOptions`                                                                                                                                                                                                                                                                             | fn + types      |
+| `WorkersBroker`, `WorkersBrokerOptions`, `ReplyInboxBinding`, `BrokerRuntime`                                                                                                                                                                                                                                                           | class + types   |
+| `createMessagingHandler`, `MessagingHandler`, `MessagingHandlerOptions`                                                                                                                                                                                                                                                                 | fn + types      |
+| `ReplyInboxObjectCore`, `ReplyInboxObjectCoreOptions`                                                                                                                                                                                                                                                                                   | class + type    |
+| `WorkersCron`, `WorkersCronOptions`, `CronHandler`                                                                                                                                                                                                                                                                                      | class + types   |
+| `createScheduledHandler`, `ScheduledHandler`                                                                                                                                                                                                                                                                                            | fn + type       |
+| `cacheApiMiddleware`, `CacheApiMiddlewareOptions`, `ICacheApi`, `cacheApiKey`, `CacheApiKeyInput`, `purgeCacheApi`, `PurgeCacheApiTarget`                                                                                                                                                                                               | fn + types      |
+| `assessCacheability`, `CacheabilityInput`, `CacheRefusal`                                                                                                                                                                                                                                                                               | fn + types      |
+| `RealtimeBackplaneObjectCore`, `RealtimeBackplaneObjectCoreOptions`                                                                                                                                                                                                                                                                     | class + type    |
+| `DistributedLockObjectCore`, `DistributedLockObjectCoreOptions`                                                                                                                                                                                                                                                                         | class + type    |
+| `DurableObjectBackplane`, `DurableObjectBackplaneOptions`                                                                                                                                                                                                                                                                               | class + type    |
+| `DurableObjectLock`, `DurableObjectLockOptions`                                                                                                                                                                                                                                                                                         | class + type    |
+| `IdempotencyObjectCore`, `IdempotencyObjectCoreOptions`                                                                                                                                                                                                                                                                                 | class + type    |
+| `DurableObjectIdempotencyStore`, `DurableObjectIdempotencyStoreOptions`                                                                                                                                                                                                                                                                 | class + type    |
+| `SessionObjectCore`, `SessionObjectCoreOptions`, `DurableObjectSessionStore`, `DurableObjectSessionStoreOptions` (0.15.0)                                                                                                                                                                                                               | classes + types |
+| `RateLimitObjectCore`, `RateLimitObjectCoreOptions`, `DurableObjectRateLimitStore`, `DurableObjectRateLimitStoreOptions` (0.15.0)                                                                                                                                                                                                       | classes + types |
+| `IIdempotencyObjectState`                                                                                                                                                                                                                                                                                                               | type            |
+| `asUpgradeResponse`, `DurableObjectUpgradeResponse`                                                                                                                                                                                                                                                                                     | fn + type       |
+| `createDefaultDurableObjectWebSocketHost`, `DurableObjectWebSocketHost`, `DurableObjectWebSocketPair`                                                                                                                                                                                                                                   | fn + types      |
+| `IDurableObjectState`, `IDurableObjectStorage`, `IDurableObjectWebSocket`, `IDurableObjectClientSocket`, `DurableObjectMessageEvent`                                                                                                                                                                                                    | types           |
+| `VectorizeVectorStore`, `VectorizeIndexLike`, `VectorizeVectorLike`, `VectorizeVectorStoreOptions`                                                                                                                                                                                                                                      | class + types   |
+| `IKvNamespace`, `IR2Bucket`, `IR2Object`, `IR2ObjectBody`, `ID1Database`, `ID1PreparedStatement`, `D1Result`, `IQueueProducer`, `IQueueMessage`, `IQueueMessageBatch`, `IScheduledController`, `IServiceBinding`, `IDurableObjectNamespace`, `CloudflareWorkerEnv`, `KvPutOptions`, `KvListOptions`, `KvListResult`, `QueueSendOptions` | types           |
+| `isKvNamespace`, `isR2Bucket`, `isD1Database`, `isQueueProducer`, `isDurableObjectNamespace`, `isServiceBinding`                                                                                                                                                                                                                        | guards          |
+| `CloudflareBindingMissingError`, `CloudflareUnsupportedError`, `CloudflareRequestTimeoutError`, `CloudflareRemoteHandlerError`                                                                                                                                                                                                          | errors          |
 
 ### `D1Adapter` — D1 as a first-class database
 
@@ -21369,11 +21477,17 @@ app.register(
 );
 ```
 
-| Option                       | Default         | Behavior                                                                 |
-| ---------------------------- | --------------- | ------------------------------------------------------------------------ |
-| `tables`                     | `{}`            | Per-entity `{ table, primaryKey }` overrides                             |
-| `D1EntityMapping.table`      | the entity name | Physical table name (text); validated as a SQL identifier before quoting |
-| `D1EntityMapping.primaryKey` | `'id'`          | Key column used by `findById` / `update` / `delete`                      |
+| Option                       | Default         | Behavior                                                                                     |
+| ---------------------------- | --------------- | -------------------------------------------------------------------------------------------- |
+| `tables`                     | `{}`            | Per-entity `{ table, primaryKey }` overrides                                                 |
+| `D1EntityMapping.table`      | the entity name | Physical table name (text); validated as a SQL identifier before quoting                     |
+| `D1EntityMapping.primaryKey` | `'id'`          | Key column used by `findById` / `update` / `delete`                                          |
+| `D1EntityMapping.types`      | none            | `'boolean'`, `'date'` or `'json'` per column (0.15.0); converts writes, reads and conditions |
+
+**Column types (0.15.0).** `types: { active: 'boolean', joinedAt: 'date', tags: 'json' }` stores
+`1`/`0`, ISO text in UTC and JSON, and reads back a boolean, a `Date` and the value. Without it a
+boolean reads as a number, and a `Date` or an object is refused with a `400`. A key column takes no
+declared type. A field that is `undefined` is left out of a write.
 
 **Transactions.** D1 has **no interactive transaction** — `BEGIN TRANSACTION` is rejected by the
 platform — and `batch()` is its only unit of atomicity. `beginTransaction()` therefore **buffers**
@@ -21608,10 +21722,21 @@ validates its binding too, where the adapter is built.
   `CloudflareObjectNotFoundError` is removed.
 - **`R2Storage.getSignedUrl` rejects.** The R2 Workers binding exposes no presign operation at all.
   `getStream` is implemented, so serving through a route is a zero-copy alternative.
+- **`R2Storage` has `stat`, `list`, `getRange`, `copy` and `move` (0.15.0).** Keys in and out leave
+  `storage.prefix` off. The binding has no copy operation, so `copy` and `move` stream the object
+  through the Worker, at most 5 GiB each.
 - **`R2Storage.delete` heads first.** R2's `delete` returns void and reports nothing, so the
   committed `Promise<boolean>` costs one extra round trip rather than a constant `true`.
 - **`KvSessionStore` is constructed by the application**, not registered by the plugin:
   `SessionPluginOptions.store` is read at plugin construction, before any application exists.
+- **`KvSessionStore` tries a refused write once more** after 1.1 seconds, because KV takes one write
+  per second and key (0.15.0). A second refusal answers `503`.
+- **`DurableObjectSessionStore` and `DurableObjectRateLimitStore`** (0.15.0) keep one Durable Object
+  per session or rate-limit key. Each takes the namespace binding, a clock (`IRuntimeServices`) and
+  `{ namespace, keyPrefix?, binding?, timeoutMs? }`, and your class delegates `fetch` and `alarm` to
+  `SessionObjectCore` or `RateLimitObjectCore`. Pass the second to `rateLimitMiddleware({ store })`.
+- **Size limits are named** (0.15.0): a KV key above 512 bytes, prefix included, and a queue message
+  above 128 KB refuse with `CloudflareUnsupportedError`.
 - **No binding I/O at registration.** Cloudflare prohibits I/O outside a request context, so the
   plugin only captures and shape-checks bindings at `register()`. The `cloudflare` health indicator
   performs no binding I/O either — a KV read per probe interval is billable. It reports `degraded`
@@ -21919,14 +22044,14 @@ GraphqlPlugin({ schema });
 | `resolvers`          | `ResolverMap`                                     | -          | Resolver map (schema-first mode)                                                                                                                                                                                                                                                                                                                                                           |
 | `schema`             | `GraphqlSchemaLike`                               | -          | Pre-built schema (code-first mode)                                                                                                                                                                                                                                                                                                                                                         |
 | `path`               | `string`                                          | `/graphql` | Endpoint path                                                                                                                                                                                                                                                                                                                                                                              |
-| `graphiql`           | `boolean`                                         | `true`     | Enable GraphiQL UI                                                                                                                                                                                                                                                                                                                                                                         |
-| `introspection`      | `boolean`                                         | `true`     | Enable schema introspection                                                                                                                                                                                                                                                                                                                                                                |
+| `graphiql`           | `boolean`                                         | see text   | Enable GraphiQL UI. Off when the runtime's `NODE_ENV` is `production`, on otherwise                                                                                                                                                                                                                                                                                                        |
+| `introspection`      | `boolean`                                         | see text   | Enable schema introspection. Off when the runtime's `NODE_ENV` is `production`, on otherwise                                                                                                                                                                                                                                                                                               |
 | `maxDepth`           | `number`                                          | `10`       | Maximum query depth (0 to disable) — nesting counted through fragment spreads; only fields add a level; a value that is not a non-negative integer is refused at registration                                                                                                                                                                                                              |
 | `maxNodes`           | `number`                                          | `0`        | Maximum fields a document's **largest operation** may resolve, aliases counted separately and fragment spreads expanded at each site. `0` (the default) is unbounded                                                                                                                                                                                                                       |
 | `maxTokens`          | `number`                                          | `15000`    | Maximum lexical tokens in a document, checked by the parser before validation; over the limit is answered like a parse error (status 400 under `application/graphql-response+json`, 200 with `errors` under `application/json`, an error message over WebSocket and SSE); a value that is not a non-negative integer is refused at registration. `0` disables. Needs graphql 16.6 or newer |
 | `maxNestingDepth`    | `number`                                          | `200`      | Maximum nesting of `{` and `[` in a document, and of objects and arrays in `variables` (the variables object itself is level 1), checked before parsing; a deeper request is answered like a parse error; a value that is not a non-negative integer is refused at registration. `0` disables                                                                                              |
 | `validationRules`    | `unknown[]`                                       | omitted    | Extra rules, appended after the built-ins, assembled once at registration                                                                                                                                                                                                                                                                                                                  |
-| `maskInternalErrors` | `boolean`                                         | `true`     | Mask internal server errors                                                                                                                                                                                                                                                                                                                                                                |
+| `maskInternalErrors` | `boolean`                                         | `true`     | Mask internal server errors, and what a custom scalar threw; each masked error is logged at `error`                                                                                                                                                                                                                                                                                        |
 | `formatError`        | `(error: unknown) => unknown \| Promise<unknown>` | omitted    | Custom error formatter applied after masking; may be asynchronous. When it fails, the client gets `Internal server error` and the failure is logged.                                                                                                                                                                                                                                       |     |
 | `documentCacheSize`  | `number`                                          | `1000`     | Max cached documents (0 to disable)                                                                                                                                                                                                                                                                                                                                                        |
 | `buildContext`       | `(input: GraphqlContextInput) => unknown`         | omitted    | Custom context builder; receives `services`, plus `requestContext` and its `request` over HTTP and SSE, or `connection` over WebSocket                                                                                                                                                                                                                                                     |
@@ -21938,16 +22063,16 @@ GraphqlPlugin({ schema });
 
 #### `subscriptions`
 
-| Option                           | Type                                                    | Default                | Purpose                                        |
-| -------------------------------- | ------------------------------------------------------- | ---------------------- | ---------------------------------------------- |
-| `websocket`                      | `GraphqlWsTransportOptions \| false`                    | enabled                | `false` disables the WebSocket transport       |
-| `websocket.path`                 | `string`                                                | `` `${path}/ws` ``     | WebSocket endpoint                             |
-| `websocket.connectionInitWaitMs` | `number`                                                | `3000`                 | Close `4408` when no `connection_init` arrives |
-| `websocket.heartbeatMs`          | `number`                                                | `0`                    | Protocol `ping` interval; `0` disables         |
-| `websocket.onConnect`            | `(info) => boolean \| void \| Promise<boolean \| void>` | omitted                | Returning `false` closes `4403: Forbidden`     |
-| `sse`                            | `GraphqlSseTransportOptions \| false`                   | enabled                | `false` disables the SSE transport             |
-| `sse.path`                       | `string`                                                | `` `${path}/stream` `` | SSE endpoint                                   |
-| `sse.heartbeatMs`                | `number`                                                | `0`                    | `:keep-alive` comment interval; `0` disables   |
+| Option                           | Type                                                    | Default                | Purpose                                                                                                               |
+| -------------------------------- | ------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `websocket`                      | `GraphqlWsTransportOptions \| false`                    | enabled                | `false` disables the WebSocket transport                                                                              |
+| `websocket.path`                 | `string`                                                | `` `${path}/ws` ``     | WebSocket endpoint                                                                                                    |
+| `websocket.connectionInitWaitMs` | `number`                                                | `3000`                 | Close `4408` when no `connection_init` arrives                                                                        |
+| `websocket.heartbeatMs`          | `number`                                                | `0`                    | Protocol `ping` interval; a client silent for a whole interval after it is closed `1001` `Idle timeout`; `0` disables |
+| `websocket.onConnect`            | `(info) => boolean \| void \| Promise<boolean \| void>` | omitted                | Returning `false` closes `4403: Forbidden`                                                                            |
+| `sse`                            | `GraphqlSseTransportOptions \| false`                   | enabled                | `false` disables the SSE transport                                                                                    |
+| `sse.path`                       | `string`                                                | `` `${path}/stream` `` | SSE endpoint                                                                                                          |
+| `sse.heartbeatMs`                | `number`                                                | `0`                    | `:keep-alive` comment interval; `0` disables                                                                          |
 
 #### `apq`
 
@@ -22087,14 +22212,15 @@ GraphqlPlugin({ schema });
 - **Document caching.** Parse and validation results are cached together, keyed on the raw query
   string, and the operation guard reads the cached AST — so a repeated query is neither re-parsed
   nor re-validated. `documentCacheSize: 0` disables the cache.
-- **GraphiQL UI.** Enabled by default, served on `GET /graphql` when the request has no `query`
-  parameter and accepts `text/html`.
+- **GraphiQL UI.** On by default except when `NODE_ENV` is `production`, served on `GET /graphql`
+  when the request has no `query` parameter and accepts `text/html`.
 - **Platform notes.** The `graphql` package reads `process.env.NODE_ENV` at import time. Deno
   requires `--allow-env`; Cloudflare Workers requires `nodejs_compat`.
 - **Subscriptions are opt-in and never ride the HTTP endpoint.** Supply `subscriptions` to register
-  the transports; omit it and no transport route exists. `POST`/`GET /graphql` continues to refuse a
-  subscription operation with `400 SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`, unchanged — a
-  subscription is served only on `` `${path}/ws` `` and `` `${path}/stream` ``.
+  the transports; omit it and no transport route exists. `POST`/`GET /graphql` refuses a
+  subscription operation with `SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`: status `200` with
+  `application/json`, `400` with `application/graphql-response+json`. A subscription is served only
+  on `` `${path}/ws` `` and `` `${path}/stream` ``.
 - **Declaring a subscription (schema-first).** A `Subscription` field's resolver entry is a
   `SubscriptionResolver` — `{ subscribe, resolve? }` — not a bare function. `subscribe` returns the
   async iterable the field streams from and is attached to the schema field's own `subscribe` slot;
@@ -22194,7 +22320,8 @@ app.register(
 | `urlPrefix`      | `string`                                                 | `'/'`                                  | URL prefix for static routes                                                                                                                                                                                           |
 | `index`          | `string`                                                 | `'index.html'`                         | Index file for directories                                                                                                                                                                                             |
 | `fallback`       | `string`                                                 | `undefined`                            | SPA fallback file                                                                                                                                                                                                      |
-| `cacheControl`   | `string \| ((requestPath) => string \| Promise<string>)` | Hashed→immutable, else must-revalidate | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — for a directory `root`, never `'/'` (a directory delivers its resolved index path) — and may be asynchronous |
+| `cacheControl`   | `string \| ((requestPath) => string \| Promise<string>)` | `'public, max-age=0, must-revalidate'` | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — for a directory `root`, never `'/'` (a directory delivers its resolved index path) — and may be asynchronous |
+| `contentTypes`   | `Record<string, string>`                                 | `undefined`                            | Types by file extension, such as `{ md: 'text/markdown; charset=utf-8' }`. They come before the built-in table. Only the part after a name's last dot counts; a wrong key or value throws at start (0.15.0)            |
 | `etag`           | `boolean`                                                | `true`                                 | Enable ETag generation                                                                                                                                                                                                 |
 | `ranges`         | `boolean`                                                | `true`                                 | Enable Range requests                                                                                                                                                                                                  |
 | `compressed`     | `boolean`                                                | `true`                                 | Negotiate .br/.gz sidecars                                                                                                                                                                                             |
@@ -22230,8 +22357,12 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   (`Route 'GET /*' is already registered by plugin 'react-router'.`). An application serving SSR at
   the root therefore cannot also mount static files there: give the static files their own prefix
   (`urlPrefix: '/assets'`), which is the arrangement content-hashed assets want anyway
-- Conditional requests: `ETag`, `If-None-Match`, `If-Modified-Since` → `304`
-- Range requests: `206` with `Content-Range`, `416` for unsatisfiable
+- Conditional requests: `ETag`, `If-None-Match`, `If-Modified-Since` → `304`; a failed `If-Match`
+  (strong comparison) or `If-Unmodified-Since` → `412` before them (0.15.0)
+- (0.15.0) A folder requested without its closing slash redirects to the slash, the query string
+  kept
+- Range requests: `206` with `Content-Range`, `416` for unsatisfiable. A `412` or `416` is sent with
+  `Cache-Control: no-store`
 - The `ETag` is **strong** (`"<size>-<mtimeMs>"`) when the runtime reports an `mtime`; without one
   (0.14.0) no `ETag` or `Last-Modified` is sent and only `If-None-Match: *` is answered `304`.
   `size`+`mtime` is what nginx and Apache emit as strong for static files
@@ -22240,7 +22371,8 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   keeps it; otherwise the full file is sent. A Range on `HEAD` is ignored (RFC 9110 §14.2)
 - (0.14.0) `If-None-Match: *` on an existing file is answered `304` with or without an `mtime`,
   while `etag` is on
-- Precompressed sidecars: `.br` preferred over `.gz`, sent as `Content-Encoding: br` and
+- Precompressed sidecars: chosen by the `Accept-Encoding` weights, `.br` before `.gz` on equal ones,
+  the plain file when `identity` ranks above both; sent as `Content-Encoding: br` and
   `Content-Encoding: gzip` respectively; ETag and conditional evaluation use the selected sidecar
   stat rather than the uncompressed source representation
 - `Cache-Control` is resolved from the **full leading-slash request path, INCLUDING `urlPrefix`** —
@@ -22248,11 +22380,10 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   request against it, and `/index.html` under a root mount; for a `root` that is a directory — what
   `root` documents — the callback never receives the literal `'/'` (a directory is served by
   resolving its index), never the prefix-stripped server path, never the absolute filesystem path,
-  and never the `.br`/`.gz` sidecar path — so a content-hashed asset keeps its `immutable` policy
-  whichever encoding is negotiated. The leading slash is guaranteed for both a file and a resolved
-  index. The prefix inclusion is deliberate: a cache policy is about the URL the client caches
-  under, so the served path is the input, and stripping it would silently change what every existing
-  callback matches.
+  and never the `.br`/`.gz` sidecar path — so a file keeps its policy whichever encoding is
+  negotiated. The leading slash is guaranteed for both a file and a resolved index. The prefix
+  inclusion is deliberate: a cache policy is about the URL the client caches under, so the served
+  path is the input, and stripping it would silently change what every existing callback matches.
 - A `HEAD` opens no body stream, so it cannot leak a file descriptor on a file above
   `maxBufferBytes`
 - An explicit `Accept-Encoding` entry overrides the wildcard, so `br;q=0, *` refuses brotli

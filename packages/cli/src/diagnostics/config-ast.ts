@@ -180,6 +180,8 @@ export interface FactoryCallFact {
   readonly registered: boolean;
   readonly discarded: boolean;
   readonly name: PluginNameFact;
+  /** The backend the options name: `adapter`, `store`, `provider` or `transport`. */
+  readonly backend: PluginNameFact;
 }
 
 /** Whether a starter arm is present and enabled. */
@@ -901,9 +903,9 @@ export function findReexportedCreateApp(
   return found === undefined ? undefined : { specifier: found.specifier, line: found.line };
 }
 
-function nameFromObjectFact(object: ObjectFact | undefined): PluginNameFact {
+function optionFromObjectFact(object: ObjectFact | undefined, key: string): PluginNameFact {
   if (object === undefined || !object.complete) return { kind: 'opaque' };
-  const value = object.properties.get('name');
+  const value = object.properties.get(key);
   if (value === undefined) return { kind: 'absent' };
   const literal = stringValue(value);
   return literal === undefined ? { kind: 'opaque' } : { kind: 'literal', value: literal };
@@ -1235,9 +1237,24 @@ function starterArmFact(
     state: 'set',
     name:
       value.type === 'ObjectExpression'
-        ? nameFromObjectFact(state.objects.get(startOf(value)))
+        ? optionFromObjectFact(state.objects.get(startOf(value)), 'name')
         : { kind: 'opaque' },
   };
+}
+
+/** The options that name a plugin's backend; no plugin has two of them. */
+const BACKEND_OPTIONS = ['adapter', 'store', 'provider', 'transport'] as const;
+
+/** One statically visible option of a plugin call. */
+function callOption(
+  call: PendingFactoryCall,
+  keys: readonly string[],
+  state: WalkState,
+): PluginNameFact {
+  if (call.argument === undefined) return { kind: 'absent' };
+  if (call.argument.type !== 'ObjectExpression') return { kind: 'opaque' };
+  const object = state.objects.get(startOf(call.argument));
+  return optionFromObjectFact(object, keys.find((key) => object?.properties.has(key)) ?? keys[0]!);
 }
 
 function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
@@ -1250,12 +1267,8 @@ function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
       (call.binding !== undefined && state.registerIdentifiers.has(call.binding)),
     discarded:
       call.discarded || (call.binding !== undefined && !state.references.has(call.binding)),
-    name:
-      call.argument === undefined
-        ? { kind: 'absent' }
-        : call.argument.type === 'ObjectExpression'
-          ? nameFromObjectFact(state.objects.get(startOf(call.argument)))
-          : { kind: 'opaque' },
+    name: callOption(call, ['name'], state),
+    backend: callOption(call, BACKEND_OPTIONS, state),
   }));
 }
 

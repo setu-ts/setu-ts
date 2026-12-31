@@ -28,6 +28,7 @@ interface Wired {
   wsRoutes: Array<{ path: string; options: Record<string, unknown> }>;
   healthCallback: (() => Promise<{ status: string; data: unknown }>) | undefined;
   onCloseCallbacks: Array<() => void>;
+  onShutdownCallbacks: Array<() => void | Promise<void>>;
   servicesMap: Map<string, unknown>;
 }
 
@@ -43,6 +44,7 @@ function createWiredContext(
   const routes: Array<[string, RouteHandler]> = [];
   const wsRoutes: Array<{ path: string; options: Record<string, unknown> }> = [];
   const onCloseCallbacks: Array<() => void> = [];
+  const onShutdownCallbacks: Array<() => void | Promise<void>> = [];
   const servicesMap = new Map<string, unknown>();
 
   const wsService = {
@@ -57,6 +59,7 @@ function createWiredContext(
   if (opts.hasRuntime !== false) {
     servicesMap.set(CAPABILITIES.RUNTIME, {
       subtle: globalThis.crypto.subtle,
+      env: {},
     } as unknown as IRuntimeServices);
   }
   if (opts.hasCache) servicesMap.set(CAPABILITIES.CACHE, {} as unknown as ICacheStore);
@@ -67,6 +70,7 @@ function createWiredContext(
     wsRoutes,
     healthCallback: undefined as Wired['healthCallback'] | undefined,
     onCloseCallbacks,
+    onShutdownCallbacks,
     servicesMap,
   };
 
@@ -92,6 +96,7 @@ function createWiredContext(
       ? {
           lifecycle: {
             onClose: (cb: () => void) => onCloseCallbacks.push(cb),
+            onShutdown: (cb: () => void | Promise<void>) => onShutdownCallbacks.push(cb),
           } as unknown as ILifecycleApi,
         }
       : {}),
@@ -118,6 +123,8 @@ describe('GraphqlPlugin — subscriptions / APQ / lifecycle wiring', () => {
     // SSE registered at the derived path: POST + GET /graphql/stream.
     expect(wired.routes.map(([r]) => r)).toContain('POST /graphql/stream');
     expect(wired.routes.map(([r]) => r)).toContain('GET /graphql/stream');
+    // Subscriptions register the shutdown hook that ends live sources.
+    expect(wired.onShutdownCallbacks).toHaveLength(1);
   });
 
   it('derives transport paths from a custom endpoint (C7)', async () => {

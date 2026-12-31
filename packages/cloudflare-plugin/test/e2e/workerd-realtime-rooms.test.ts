@@ -391,6 +391,41 @@ describe.skipIf(skip)('rooms on workerd across two Workers (V13-195, V13-196, V1
     CASE_TIMEOUT_MS,
   );
 
+  it.each(['a member', 'a route'])(
+    'room.close() from %s closes every member on both Workers, after the last message',
+    async (by) => {
+      for (let round = 0; round < 10; round++) {
+        const room = `closing-${by.at(-1)}-${round}`;
+        const members: Client[] = [];
+        for (const w of ['a', 'a', 'b', 'b']) {
+          members.push(await client(`/${w}/chat?room=${room}`));
+        }
+        const other = await client('/b/chat?room=staying');
+        const closes = members.map(
+          (member) =>
+            new Promise<{ code: number; reason: string; got: string[] }>((resolve) => {
+              member.socket.addEventListener('close', ({ code, reason }) => {
+                resolve({ code, reason, got: [...member.got] });
+              });
+            }),
+        );
+        await sleep(300);
+        if (by === 'a member') members[0]?.socket.send('close-room');
+        else
+          expect((await text(`/a/close-room?room=${room}`, { method: 'POST' })).status).toBe(204);
+
+        const results = await Promise.race([
+          Promise.all(closes),
+          sleep(5000).then(() => `not every member closed: ${output.slice(-1500)}`),
+        ]);
+        expect(results).toEqual(members.map(() => ({ code: 4000, reason: 'done', got: ['last'] })));
+        expect(other.socket.readyState).toBe(WebSocket.OPEN);
+        other.socket.close(1000);
+      }
+    },
+    CASE_TIMEOUT_MS,
+  );
+
   it(
     "runs every fixture at the scaffold's compatibility date, read the way wrangler reads it",
     async () => {

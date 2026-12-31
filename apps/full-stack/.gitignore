@@ -1,8 +1,8 @@
 node_modules/
-coverage/
+/coverage/
 .env
 .env.*
 !.env.example
-dist/
-build/
+/dist/
+/build/
 .react-router/

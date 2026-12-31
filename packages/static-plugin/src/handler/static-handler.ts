@@ -17,6 +17,7 @@ import {
   acceptsMediaType,
   appendVary,
   createStaticFileRoute,
+  describeValueKind,
   isHiddenPath,
   isLexicallyContained,
   isUnreachablePathError,
@@ -24,6 +25,105 @@ import {
   callbackAnswers,
   respondWithError,
 } from '@setu-ts/common';
+
+/** A backslash or control character a browser may read as another host or a new header line. */
+const UNSAFE_LOCATION_CHARACTER = /\\|\p{Cc}/u;
+
+/** The tokens of a Content-Type value: type and subtype, RFC 9110 §5.6.4. */
+const TYPE_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** The cache policy of a folder redirect: re-request the folder with its slash. */
+const REDIRECT_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+
+/**
+ * Builds the target of a folder redirect from the request line: the requested
+ * path, still percent-encoded as it arrived, with one trailing slash, and the
+ * query string kept exactly. Leading slashes collapse to one and a backslash
+ * or control character refuses the redirect, so the value can never name
+ * another host.
+ *
+ * @param requestPath - The raw request path, as the client sent it
+ * @param requestUrl - The full request URL, read for the search string
+ * @returns The redirect target, or undefined when no safe target can be built
+ * @since 0.15.0
+ */
+export function redirectTargetFor(requestPath: string, requestUrl: string): string | undefined {
+  const path = requestPath.replace(/^\/+/, '/');
+  if (path === '' || path === '/' || UNSAFE_LOCATION_CHARACTER.test(path)) {
+    return undefined;
+  }
+  const queryStart = requestUrl.indexOf('?');
+  return queryStart === -1 ? `${path}/` : `${path}/${requestUrl.slice(queryStart)}`;
+}
+
+/**
+ * Checks and normalizes the `contentTypes` option: keys become lower-cased
+ * extensions without their leading dot, values must be a type/subtype with
+ * optional parameters, no control character and none above U+00FF. Only the record's own keys
+ * are read, so a `constructor` extension reaches here only when the caller
+ * listed it.
+ *
+ * @param value - The option value
+ * @returns The normalized map, or undefined when the option is absent
+ * @throws {TypeError} When the value is not a plain record, a key is not
+ *   one extension without `/` or an inner dot, or a value is not a Content-Type value
+ * @since 0.15.0
+ */
+export function readContentTypes(
+  value: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const record = checks.record('contentTypes', value);
+  if (record === undefined) {
+    return undefined;
+  }
+  const normalized: Record<string, string> = {};
+  for (const key of Object.getOwnPropertyNames(record)) {
+    let extension = key.toLowerCase();
+    if (extension.startsWith('.')) {
+      extension = extension.slice(1);
+    }
+    if (extension === '' || /[./]/.test(extension)) {
+      throw new TypeError(
+        `static-plugin: 'contentTypes' keys must be one file extension each, such as 'md' or '.md'; only the part after a name's last dot is read.`,
+      );
+    }
+    const contentType = record[key];
+    if (typeof contentType !== 'string' || !isContentTypeValue(contentType)) {
+      throw new TypeError(
+        `static-plugin: 'contentTypes' values must be a type/subtype with optional parameters, no control character and none above U+00FF; received ${describeValueKind(contentType)}. Give values like 'text/plain; charset=utf-8'.`,
+      );
+    }
+    normalized[extension] = contentType;
+  }
+  return normalized;
+}
+
+/** Whether a `contentTypes` value is a type/subtype with optional parameters. */
+function isContentTypeValue(value: string): boolean {
+  // A header carries only characters up to U+00FF.
+  if (UNSAFE_LOCATION_CHARACTER.test(value) || /[^\0-\xFF]/.test(value)) {
+    return false;
+  }
+  const trimmed = value.trim();
+  const parametersStart = trimmed.indexOf(';');
+  const typePart = parametersStart === -1 ? trimmed : trimmed.slice(0, parametersStart).trim();
+  const slash = typePart.indexOf('/');
+  if (
+    slash === -1 ||
+    !TYPE_TOKEN.test(typePart.slice(0, slash)) ||
+    !TYPE_TOKEN.test(typePart.slice(slash + 1))
+  ) {
+    return false;
+  }
+  if (parametersStart !== -1) {
+    for (const parameter of trimmed.slice(parametersStart + 1).split(';')) {
+      if (parameter.trim() === '') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 /**
  * Options for creating a static handler.
@@ -46,6 +146,14 @@ export type StaticHandlerOptions = {
    * request path INCLUDING `urlPrefix` — see `CacheControlOptions`.
    */
   cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
+  /**
+   * The caller's own extension map, consulted before the built-in content-type
+   * table. Keys are file extensions with or without the leading dot, any case;
+   * values are Content-Type values. Checked and normalized when the handler is
+   * created — see {@linkcode readContentTypes}.
+   * @since 0.15.0
+   */
+  contentTypes?: Readonly<Record<string, string>> | undefined;
   /** Whether to generate ETags (default: true) */
   etag?: boolean | undefined;
   /** Whether to handle Range requests (default: true) */
@@ -114,6 +222,7 @@ export function readStaticOptions(
       callback === undefined
         ? cacheControl
         : async (path) => answers.text(await callback.call(options, path)),
+    contentTypes: readContentTypes(options.contentTypes),
     etag: checks.boolean('etag', options.etag) ?? true,
     ranges: checks.boolean('ranges', options.ranges) ?? true,
     compressed: checks.boolean('compressed', options.compressed) ?? true,
@@ -150,6 +259,7 @@ export function buildStaticHandler(
     index,
     fallback,
     cacheControl,
+    contentTypes,
     etag,
     ranges,
     compressed,
@@ -220,8 +330,8 @@ export function buildStaticHandler(
         // `callbackPath` above prepends the URL prefix before this reaches
         // `resolveCacheControl`, so a user-supplied callback sees the full request
         // path (`/assets/app.js`) rather than the server's directory layout or an
-        // absolute filesystem path, and a hashed asset keeps its `immutable`
-        // policy whichever encoding is negotiated.
+        // absolute filesystem path, and a per-path policy follows the URL the
+        // client caches under whichever encoding is negotiated.
         const rootRelative = normalizedPath === '/' ? '/' : `/${normalizedPath}`;
 
         // Stat the file
@@ -248,6 +358,7 @@ export function buildStaticHandler(
                     stat: fallbackStat,
                     contains,
                     cacheControl,
+                    contentTypes,
                     requestPath: callbackPath(`/${fallback}`),
                     etag,
                     ranges,
@@ -271,14 +382,33 @@ export function buildStaticHandler(
               const indexStat = await fs.stat(indexPath);
               // As for the fallback: a symlinked index leaving `root` is not served.
               if (indexStat.isFile && (await contains(indexPath))) {
+                // A folder named without its trailing slash redirects to the
+                // slashed form, so relative links inside the index resolve
+                // against the folder. Every rule above — containment, the
+                // dotfile rule, the real-path boundary — has already run, so
+                // a folder that may not be served never reveals itself by a
+                // redirect, and a folder without an index stays a 404. Only
+                // GET and HEAD redirect; another method keeps the index answer.
+                if (
+                  (ctx.request.method === 'GET' || ctx.request.method === 'HEAD') &&
+                  !decodedPath.endsWith('/')
+                ) {
+                  const target = redirectTargetFor(ctx.request.path, ctx.request.url);
+                  if (target !== undefined) {
+                    ctx.response.header('Cache-Control', REDIRECT_CACHE_CONTROL);
+                    return ctx.response.redirect(target, 301);
+                  }
+                }
                 return respond(ctx, {
                   path: indexPath,
                   stat: indexStat,
                   contains,
                   cacheControl,
-                  requestPath: callbackPath(
-                    rootRelative === '/' ? `/${index}` : `${rootRelative}/${index}`,
-                  ),
+                  contentTypes,
+                  // A slashed directory request leaves `rootRelative` ending in
+                  // '/', so strip it before appending the index — the callback
+                  // receives `/docs/index.html`, never `/docs//index.html`.
+                  requestPath: callbackPath(`${rootRelative.replace(/\/$/, '')}/${index}`),
                   etag,
                   ranges,
                   maxBufferBytes,
@@ -298,6 +428,7 @@ export function buildStaticHandler(
           stat: stat,
           contains,
           cacheControl,
+          contentTypes,
           requestPath: callbackPath(rootRelative),
           etag,
           ranges,

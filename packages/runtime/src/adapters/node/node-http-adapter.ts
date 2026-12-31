@@ -27,7 +27,6 @@ import type {
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
 import {
-  isPromiseLike,
   isWebSocketUpgradeRequest,
   OptionalDependencyUnavailableError,
   serializeError,
@@ -51,7 +50,11 @@ import { refuseNodeHost } from '../shared/host-header.ts';
 import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
 import type { DrainedBody } from '../shared/drain-connection.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
-import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
+import {
+  finishUpgradeRequest,
+  refuseWebSocket,
+  trackWebSocketUpgrade,
+} from '../shared/websocket-upgrade.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
 import {
   asUpgradeEmitter,
@@ -779,7 +782,11 @@ export class NodeHttpServerHandle {
       return;
     }
 
-    const frameworkResponse = await this.#handler(frameworkRequest);
+    const frameworkResponse = await finishUpgradeRequest(
+      frameworkRequest,
+      this.#handler,
+      (response) => response,
+    );
 
     // Check for UPGRADE_INTENT written by the kernel terminal handler on the
     // IRequest.
@@ -793,17 +800,14 @@ export class NodeHttpServerHandle {
     }
 
     // Upgrade intent found — perform the handshake.
+    const upgrade = trackWebSocketUpgrade(intent.sink);
     try {
-      await this.#coordinator.handshake(incoming, socket, head, intent.sink, intent.protocol);
+      await this.#coordinator.handshake(incoming, socket, head, upgrade.events, intent.protocol);
     } catch (cause) {
       // The kernel already accepted, so release whatever the consumer reserved
       // for this socket before refusing on the wire.
       this.#reportHandshakeFailure(cause);
-      intent.sink.onClose({
-        code: ABNORMAL_CLOSURE,
-        reason: cause instanceof Error ? cause.message : 'Handshake failed',
-      });
-      rejectRawUpgrade(socket, 500);
+      if (upgrade.refuse('Handshake failed')) rejectRawUpgrade(socket, 500);
     }
   }
 
@@ -934,13 +938,9 @@ export class NodeHttpServerHandle {
       // callback returns something that is not a promise, so making the
       // callback `async` foreclosed that path on EVERY request, including the
       // ones the kernel can now answer without ever yielding.
-      const frameworkResponse = this.#handler(frameworkRequest);
-      if (isPromiseLike(frameworkResponse)) {
-        return Promise.resolve(frameworkResponse).then((resolved) =>
-          this.#finishFetch(request, frameworkRequest, resolved, env),
-        );
-      }
-      return this.#finishFetch(request, frameworkRequest, frameworkResponse, env);
+      return finishUpgradeRequest(frameworkRequest, this.#handler, (response) =>
+        this.#finishFetch(request, frameworkRequest, response, env),
+      );
     };
   }
 
@@ -1074,7 +1074,7 @@ export class NodeHttpServerHandle {
     // On Node, upgrades normally arrive through the raw `upgrade` event,
     // not the fetch path. If one does reach here, we cannot perform a
     // real handshake (no native socket available), so refuse honestly.
-    intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: 'Upgrade unsupported on fetch path' });
+    refuseWebSocket(intent.sink, 'Upgrade unsupported on fetch path');
     return new Response(null, { status: 501 });
   }
 }

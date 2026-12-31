@@ -12,6 +12,7 @@
  * @module
  */
 
+import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
@@ -71,7 +72,8 @@ import {
   renderDiscoveryModule,
   SERVICE_PORT_EXPORT,
 } from '../workspace/discovery-module.ts';
-import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import { imagesLeaveOutSecretFile } from '../utils/env-planning.ts';
+import { logContainerOutcomes, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
@@ -82,7 +84,12 @@ import {
 import type { PortProbe } from '../workspace/port-probe.ts';
 import { withWorkspaceMember } from '../workspace/member-host.ts';
 import { planRootNodeModulesDir, ROOT_MANIFEST } from '../workspace/root-manifest.ts';
-import { BROKERS, type BrokerSpec, brokerSpec } from '../workspace/transport.ts';
+import {
+  BROKERS,
+  type BrokerSpec,
+  brokerSpec,
+  memberServiceClash,
+} from '../workspace/transport.ts';
 import {
   RPC_ALIASES,
   RPC_STYLES,
@@ -268,7 +275,10 @@ function reportNoWorkspace(
         String(problem.version),
       )}, ` + `and this CLI understands version ${WORKSPACE_VERSION}.`,
     );
-    error('Upgrade the CLI, or check the file into version control and roll it back.');
+    error(
+      manifestProblemDetail(problem) ??
+        'Upgrade the CLI, or check the file into version control and roll it back.',
+    );
     return EXIT_ERROR;
   }
   if (problem.kind === 'invalid-port') {
@@ -352,6 +362,8 @@ function planMember(
   | {
       readonly ok: false;
       readonly message: string;
+      /** Whether the workspace is what refuses, rather than the command line. */
+      readonly workspace?: true;
     } {
   const envFile = readDotenvFlag(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
@@ -370,7 +382,7 @@ function planMember(
     // advice that would change nothing if followed.
     if (profile.manifestKind === 'deno') {
       const plan = planRootNodeModulesDir(rootManifest, name, rootGitignore);
-      if (plan.kind === 'refused') return { ok: false, message: plan.message };
+      if (plan.kind === 'refused') return { ok: false, message: plan.message, workspace: true };
       if (plan.kind === 'update') extra.push(plan.file, ...(plan.extra ?? []));
     }
   }
@@ -616,6 +628,16 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     return EXIT_ERROR;
   }
 
+  const newer = await newerCliRefusal(
+    deps.fs,
+    read.manifest.members.map((member) => joinPath(deps.dir, MEMBERS_DIR, member.name)),
+    `generate ${APP_VERB}`,
+  );
+  if (newer !== undefined) {
+    for (const line of newer) deps.error(line);
+    return EXIT_ERROR;
+  }
+
   // A member's runtime is the WORKSPACE's. The flag is accepted when it agrees
   // and refused when it does not, rather than silently scaffolding a member the
   // root's toolchain cannot install: members share one root manifest and one
@@ -643,13 +665,22 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : `Create a separate workspace for it: ` +
             `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
     );
-    return EXIT_USAGE;
+    return isTargetRuntime(runtimeFlag) ? EXIT_ERROR : EXIT_USAGE;
   }
 
   const name = names.kebab;
   if (read.manifest.members.some((member) => member.name === name)) {
     deps.error(`Workspace member "${name}" already exists in ${joinPath(MEMBERS_DIR, name)}.`);
     deps.error('Choose a different name, or remove that member from the workspace first.');
+    return EXIT_ERROR;
+  }
+  const clash = memberServiceClash(
+    name,
+    brokerSpec(read.manifest.broker, read.manifest.redisClient),
+    read.manifest.members,
+  );
+  if (clash !== undefined) {
+    deps.error(`${clash} Choose another one.`);
     return EXIT_ERROR;
   }
 
@@ -671,7 +702,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   const missing = dependsOn.find((dependency) => !existingNames.has(dependency));
   if (missing !== undefined) {
     deps.error(`--depends-on "${escapeName(missing)}" is not an existing workspace member.`);
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   // `--devtool-port` requires `--devtool`, and its value is read through the
@@ -755,7 +786,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     const runtimeRefusal = devtoolRuntimeRefusal(read.manifest.runtime, 'scaffold');
     if (runtimeRefusal !== undefined) {
       deps.error(runtimeRefusal);
-      return EXIT_USAGE;
+      return EXIT_ERROR;
     }
     const runner = devtoolDevRunner(read.manifest.runtime);
     let existingRunner: string | undefined;
@@ -906,6 +937,13 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     return EXIT_ERROR;
   }
 
+  if (
+    generatedSecrets.length > 0 &&
+    envFilePath !== undefined &&
+    !(await imagesLeaveOutSecretFile(deps, deps.dir, name, envFilePath))
+  )
+    return EXIT_ERROR;
+
   for (const field of (portHost.manifest?.npmBuild?.devEntry !== undefined
     ? ['inspectPort', 'vitePort']
     : ['inspectPort']) as readonly ('inspectPort' | 'vitePort')[]) {
@@ -976,7 +1014,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   );
   if (!plan.ok) {
     deps.error(plan.message);
-    return EXIT_USAGE;
+    return plan.workspace === true ? EXIT_ERROR : EXIT_USAGE;
   }
   // The alias notice, logged once, before the file list — informational, never
   // an error: the alias is byte-identical and stays.
@@ -1097,7 +1135,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : { root: deps.dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    logPreloadCreated(deps.log, outcomes, deps.dir);
+    logContainerOutcomes(deps.log, outcomes, deps.dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {

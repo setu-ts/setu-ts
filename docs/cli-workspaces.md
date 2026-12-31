@@ -121,6 +121,25 @@ workspace allocated. `.git`, CI configuration and the lockfile stay at the root.
 listing what else it left there, and the lines to add to `setu.config.ts` so the member takes its
 broker and discovery from the workspace.
 
+### After a killed `setu adopt`
+
+Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. Delete
+`.setu-ts/write.lock/`, then run the same `setu adopt` command again. If it finishes, or says
+`this IS a workspace`, you are done. If not, start again in this order:
+
+1. Copy the project folder to a safe place.
+2. Move your own work back from `apps/<member>/`: ignored files such as `.env`, and every file you
+   added or changed since your last commit.
+   - If a file is at both places, keep the complete one with your content.
+   - `adopt` may have moved fields such as `overrides` from your `package.json` to the root one.
+     Copy them into yours before you replace that file.
+3. Run `git ls-files --deleted | git checkout-index --stdin`. It restores the files that are missing
+   and replaces none. Delete again what you had deleted or renamed.
+4. Run `git status -uall`. Restore each changed file that holds no work of yours with
+   `git restore <file>`. Delete `apps/<member>/` and the untracked files `adopt` added, for example
+   in `docker/`, `k8s/` and `scripts/`. Keep your own files in those folders.
+5. Run the same command again. Keep the copy until you have checked your work.
+
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 
 ```bash
@@ -176,6 +195,13 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 
 ### Member names and the workspace name
 
+- `cliVersion` names the CLI that last wrote the manifest. A CLI newer than the workspace's packages
+  stops `generate app`, `workspace broker`, `workspace rpc` and `add`, and prints the command that
+  runs the matching version.
+- `postgres: true` on a member gives it a `<member>-postgres` service in the root Compose file.
+  `setu add database` and `setu adopt` set it when the member uses the local PostgreSQL address the
+  CLI wrote.
+- Two members with one port are allowed, but `check`, `sync` and `generate app` warn about them.
 - `WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives
   the name from the root directory's basename, and the next write records it. Slugging lower-cases
   the basename, drops characters outside lower-case ASCII letters, digits, `_` and `-`, drops
@@ -286,10 +312,19 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 - `--transport` and `--transport-url`, the 0.11.0 flags, no longer exist; both are refused with a
   pointer to these flags.
 
+### Your own Dockerfile
+
+The root `docker/Dockerfile` and `.dockerignore` start with a `setu:generated` line. After you edit
+one, `setu sync` and `setu workspace broker` leave it as it is and print the lines it lacks. A
+command that writes a member's custom dotenv file, such as `setu add auth`, stops until an edited
+`.dockerignore` lists that file, and names the line to add.
+
 ### Adopting
 
 A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
 
+- After Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run
+  `setu check`.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`

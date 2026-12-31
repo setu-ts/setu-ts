@@ -168,9 +168,7 @@ export class WorkersCron {
 
     const failures = results
       .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-      .map((result) =>
-        result.reason instanceof Error ? result.reason : new Error(String(result.reason)),
-      );
+      .map((result) => toError(result.reason));
 
     if (failures.length > 0) {
       // With no logger this message is the only output the platform shows, so
@@ -196,9 +194,18 @@ export class WorkersCron {
       this.#logger?.error('cloudflare-cron: handler failed', {
         cron: controller.cron,
         scheduledTime: controller.scheduledTime,
-        error: error instanceof Error ? error.message : String(error),
+        error: toError(error).message,
       });
       throw error;
     }
+  }
+}
+
+/** The thrown value as an `Error`. A value that cannot become text is described. */
+function toError(thrown: unknown): Error {
+  try {
+    return thrown instanceof Error ? thrown : new Error(String(thrown));
+  } catch {
+    return new Error(describeError(thrown));
   }
 }

@@ -185,6 +185,8 @@ export interface AppFactoryRenderContext {
   readonly logger?: 'console' | 'pino';
   /** Asset mode supplied by a runtime swap to a starter composition. */
   readonly swaggerAssets?: 'cdn';
+  /** Title of the API document: the project's name. @since 0.15.0 */
+  readonly apiTitle?: string;
   /** The runtime target selected for the generated project. */
   readonly runtime: TargetRuntime;
   /** Identifier naming the workspace member's generated discovery options, when any. */

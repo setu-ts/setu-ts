@@ -474,7 +474,7 @@ carry no parameter type information).
 - API key authentication
 - RBAC with role hierarchy
 - Local strategy for login flows
-- Password hashing (PBKDF2-SHA256)
+- Password hashing (scrypt, or PBKDF2-SHA256)
 - Tokens from an outside issuer, verified against its published key set (`issuers`)
 - Sign-in with an outside provider: OpenID Connect, OAuth 2.0 and SAML 2.0 (`signIn`)
 - Multi-factor authentication: TOTP with recovery codes, and passkeys (WebAuthn)

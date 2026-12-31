@@ -359,7 +359,12 @@ function envExampleContents(envFilePath: string, variables: readonly EnvVariable
  * @returns The manifest without them
  */
 function withoutWorkersFilesystemNeeds(manifest: TemplateManifest): TemplateManifest {
-  const { envFilePath: _envFilePath, npmDependencies, ...without } = manifest;
+  const { envFilePath: _envFilePath, npmDependencies, envVariables, ...rest } = manifest;
+  // Cloudflare is the only proxy in front of a Worker, and its header is read directly.
+  const variables = envVariables?.filter(
+    ({ name }) => name !== 'TRUSTED_PROXIES' && name !== 'TRUST_FORWARDED_HOST',
+  );
+  const without = variables === undefined ? rest : { ...rest, envVariables: variables };
   if (npmDependencies === undefined) return without;
   const { [SWAGGER_ASSET_PACKAGE]: _assets, ...kept } = npmDependencies;
   return Object.keys(kept).length === 0 ? without : { ...without, npmDependencies: kept };
@@ -423,6 +428,28 @@ function applyRuntimeSwap(plugins: readonly Wiring[], swap: RuntimeSwap): readon
 /** Picks the entry module that starts the application for this runtime. */
 function entryModule(runtime: TargetRuntime): string {
   return runtime === 'cloudflare-workers' ? 'src/index.ts' : 'main.ts';
+}
+
+/**
+ * The host with the project's name as the title of its API document.
+ *
+ * @param host - The resolved template host
+ * @param title - The project's name
+ * @returns The host whose OpenAPI registration, or starter option, carries it
+ */
+function withApiTitle(host: ResolvedHost, title: string): ResolvedHost {
+  return {
+    ...host,
+    appFactoryContext: { ...host.appFactoryContext, apiTitle: title },
+    plugins: host.plugins.map((wiring) => {
+      if (wiring.pkg !== 'openapi-plugin') return wiring;
+      const own = (wiring.args ?? '{}').replace(/^\{\s*|,?\s*\}$/g, '');
+      const args = `{ title: '${title}'${own === '' ? '' : `, ${own}`} }`;
+      // Six columns: where the configuration places a plugin list entry.
+      const call = renderPluginCall(wiring.symbol, args, 6);
+      return { ...wiring, args: call.slice(wiring.symbol.length + 1, -1) };
+    }),
+  };
 }
 
 /**
@@ -1725,6 +1752,27 @@ function signingSecretNames(manifest?: TemplateManifest): readonly string[] {
     .map((variable) => variable.name);
 }
 
+/** The README heading over what a fresh clone needs. */
+export const AFTER_CLONING_HEADING = '## After cloning';
+
+/**
+ * What a README's "After cloning" section says about the dotenv file and the
+ * secrets it must hold, wrapped as `deno fmt` lays markdown out.
+ *
+ * @param envFile - The dotenv file the project loads
+ * @param secrets - The secrets a clone must set, in order
+ * @returns One or two paragraphs
+ * @since 0.15.0
+ */
+export function cloneEnvText(envFile: string, secrets: readonly string[]): string {
+  const copy = wrapProse(
+    `Copy \`${envFile}.example\` to \`${envFile}\` and fill in your local values.`,
+  );
+  if (secrets.length === 0) return copy;
+  const names = secrets.map((name) => `\`${name}\``).join(', ');
+  return `${copy}\n\n${wrapProse(`Set ${names} in \`${envFile}\` to a random value of at least 32 characters. Run \`openssl rand -hex 32\` to generate each value. The test scripts load their own values from the tracked \`.env.test\`.`)}`;
+}
+
 /**
  * Renders only the runtime's dotenv fragment, shared by local start and test scripts.
  *
@@ -2355,21 +2403,20 @@ export function projectFiles(
       : undefined);
   const install =
     runtime === 'deno' ? 'deno install' : runtime === 'bun' ? 'bun install' : 'npm install';
-  const envSetup =
+  const cloneSetup =
     localEnv === undefined
       ? ''
-      : `\n\n${wrapProse(`Copy \`${localEnv}.example\` to \`${localEnv}\` and fill in your local values.`)}`;
-  const secretSetup =
-    generatedVariables.length === 0 || localEnv === undefined
-      ? ''
-      : `\n\n${wrapProse(`Set ${generatedVariables.map(({ name }) => '`' + name + '`').join(', ')} in \`${localEnv}\` to a random value of at least 32 characters. Run \`openssl rand -hex 32\` to generate each value. The test scripts load their own values from the tracked \`.env.test\`.`)}`;
+      : `\n\n${cloneEnvText(
+          localEnv,
+          generatedVariables.map(({ name }) => name),
+        )}`;
   const readme = `# ${projectName}
 
 A [Setu-TS](${siteUrl('')}) project targeting \`${runtime}\`.
 
-## After cloning
+${AFTER_CLONING_HEADING}
 
-Run \`${install}\` to install dependencies.${envSetup}${secretSetup}
+Run \`${install}\` to install dependencies.${cloneSetup}
 ${
   hasBrokerServices
     ? // Wrapped exactly as `deno fmt` reflows markdown at the emitted
@@ -2445,15 +2492,16 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
 
   // Deno's nodeModulesDir: 'auto' creates node_modules for standalone projects too.
   const testSecrets = signingSecretNames(manifest);
-  const gitignore = `node_modules/\ncoverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
+  // Output folders are anchored: a feature module named `coverage` or `dist` is source.
+  const gitignore = `node_modules/\n/coverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
     testSecrets.length === 0 ? '' : `${ENV_TEST_IGNORE_LINE}\n`
-  }${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
+  }${runtime === 'node' ? '/dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
     // A frontend build's output and its typegen directory are generated, so
     // they are ignored like any other build artifact — the generated file used
     // to list only `coverage/` and the env file, which left a minified bundle
     // tracked (D2) and a `.react-router/` typegen directory committed.
     generatedOutputDirs(manifest)
-      .map((dir) => `${dir}/\n`)
+      .map((dir) => `/${dir}/\n`)
       .join('')
   }${manifest?.envFilePath === undefined || manifest.envFilePath === '.env' ? '' : `${manifest.envFilePath}\n!${manifest.envFilePath}.example\n`}${
     // M113d §3.10: on Workers the local variables live in `.dev.vars` (the file
@@ -2673,7 +2721,7 @@ describe('application composition', () => {
 
   files.push({
     path: CONFIG_MODULE,
-    contents: configModule(runtime, host),
+    contents: configModule(runtime, withApiTitle(host, projectName)),
   });
   if (host.devtoolPort !== undefined) {
     files.push(

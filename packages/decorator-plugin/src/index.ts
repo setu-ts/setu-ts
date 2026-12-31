@@ -28,7 +28,17 @@ export type { ParameterMetadata, ParameterType } from './metadata/metadata-store
 export { Controller, Version } from './decorators/controller.ts';
 
 // --- HTTP method decorators ---
-export { Delete, Get, Head, Options, Patch, Post, Put, RouteName } from './decorators/http.ts';
+export {
+  Delete,
+  Get,
+  Head,
+  MaxBodyBytes,
+  Options,
+  Patch,
+  Post,
+  Put,
+  RouteName,
+} from './decorators/http.ts';
 export type { HttpMethodDecorator } from './decorators/http.ts';
 
 // --- Non-HTTP ingress decorators ---

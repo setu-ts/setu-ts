@@ -143,7 +143,7 @@ describe('add view planner', () => {
         expect(after.get('setu.config.ts')).toContain(
           "StaticPlugin({ root: './build/assets', urlPrefix: '/assets' })",
         );
-        expect(after.get('.gitignore')).toMatch(/^build\/$/m);
+        expect(after.get('.gitignore')).toMatch(/^\/build\/$/m);
       }
       const again = plan(after, runtime, false);
       expect([...again.files, ...again.manifestEdits, ...again.configEdits]).toEqual([]);
@@ -243,7 +243,7 @@ describe('add view planner', () => {
   it('appends build after an unterminated ignore line', () => {
     const existing = fresh('node');
     existing.set('.gitignore', 'node_modules/');
-    expect(apply(existing, plan(existing)).get('.gitignore')).toBe('node_modules/\nbuild/\n');
+    expect(apply(existing, plan(existing)).get('.gitignore')).toBe('node_modules/\n/build/\n');
   });
   it('writes the controller into a module, importing the views from there', () => {
     const result = plan(fresh('node', true), 'node', true, 'src/modules/shop');

@@ -24,6 +24,11 @@ export interface WebSocketLike {
   /** Numeric ready state, per the web WebSocket API. */
   readonly readyState: number;
   /**
+   * Bytes waiting to be written.
+   * @since 0.15.0
+   */
+  readonly bufferedAmount?: number;
+  /**
    * Sends a text or binary frame.
    *
    * @param data - The frame payload
@@ -128,7 +133,7 @@ export function toTransportError(value: unknown): Error {
  * @since 0.2.0
  */
 export function createWebSocketTransport(socket: WebSocketLike): IWebSocketTransport {
-  return {
+  const transport: IWebSocketTransport = {
     // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return toReadyState(socket.readyState);
@@ -137,7 +142,49 @@ export function createWebSocketTransport(socket: WebSocketLike): IWebSocketTrans
       socket.send(data);
     },
     close(code?: number, reason?: string): void {
-      socket.close(code, reason);
+      closeWebSocket(socket, code, reason);
     },
   };
+  exposeBufferedAmount(transport, socket);
+  return transport;
+}
+
+const closeReasonEncoder = new TextEncoder();
+const closeReasonDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/** Closes a socket with a sendable code and a reason of at most 123 UTF-8 bytes. */
+export function closeWebSocket(socket: WebSocketLike, code = 1000, reason?: string): void {
+  const sendable =
+    Number.isInteger(code) &&
+    ((code >= 1000 && code <= 1003) ||
+      (code >= 1007 && code <= 1014) ||
+      (code >= 3000 && code <= 4999));
+  const closeCode = sendable ? code : 1000;
+  if (reason !== undefined && reason.length > 41) {
+    const bytes = new Uint8Array(123);
+    const { written } = closeReasonEncoder.encodeInto(reason, bytes);
+    reason = closeReasonDecoder.decode(bytes.subarray(0, written));
+  }
+  try {
+    socket.close(closeCode, reason);
+  } catch (error) {
+    if (
+      closeCode === 1000 ||
+      !(error instanceof DOMException) ||
+      error.name !== 'InvalidAccessError'
+    ) {
+      throw error;
+    }
+    socket.close(1000, reason);
+  }
+}
+
+/** Exposes the live native byte count when the socket provides it. */
+export function exposeBufferedAmount(
+  transport: IWebSocketTransport,
+  socket: Pick<WebSocketLike, 'bufferedAmount'>,
+): void {
+  if ('bufferedAmount' in socket) {
+    Object.defineProperty(transport, 'bufferedAmount', { get: () => socket.bufferedAmount });
+  }
 }

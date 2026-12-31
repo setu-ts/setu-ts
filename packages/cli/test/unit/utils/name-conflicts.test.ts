@@ -56,6 +56,24 @@ describe('one controller family name conflicts', () => {
     }
   }
 
+  it('refuses a path an installed plugin serves, for a controller and a module', () => {
+    const plugins = new Set(['health-plugin', 'metrics-plugin', 'openapi-plugin']);
+    for (const name of ['health', 'live', 'ready', 'metrics', 'docs'])
+      for (const schematic of ['controller', 'module']) {
+        const conflict = findNameConflict(schematic, name, plugins, {}, []);
+        expect(conflict, `${schematic} ${name}`).toMatchObject({
+          resource: `the HTTP path /${name}`,
+          remedy: 'give the plugin another path and write the route by hand',
+        });
+        expect(findNameConflict(schematic, name, new Set(), {}, [])).toBeUndefined();
+      }
+  });
+
+  it('allows the name on a full-stack module, whose route is under /api', () => {
+    const plugins = new Set(['health-plugin', 'react-router-plugin']);
+    expect(findNameConflict('module', 'health', plugins, {}, [])).toBeUndefined();
+  });
+
   it('keeps injection-token collisions specific to class-based services', () => {
     for (const name of ['orders', 'invoices']) {
       const decorated = new Set(['decorator-plugin']);

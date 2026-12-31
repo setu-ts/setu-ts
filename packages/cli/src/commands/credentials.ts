@@ -4,7 +4,7 @@ import { failureMessage } from '../utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
 import type { ParsedArgs } from '../args.ts';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, relative } from 'node:path';
 import { stringFlag } from '../args.ts';
 import { CONFIG_MODULE, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { detectProject } from '../utils/project-detector.ts';
@@ -13,6 +13,7 @@ import {
   assertInsideProject,
   type GeneratedFile,
   joinPath,
+  keptFileLines,
   preflightWrites,
   readExistingText,
   reportDryRunPlan,
@@ -184,7 +185,8 @@ export async function runCredentialsCommand(
     await assertInsideProject(deps.fs, dir, target);
   } catch (cause) {
     deps.error(cause instanceof Error ? cause.message : String(cause));
-    return EXIT_USAGE;
+    // A path typed outside the project is a mistake in the command; a link is the project's own.
+    return /^\.\.(?:[\\/]|$)/.test(relative(dir, target)) ? EXIT_USAGE : EXIT_ERROR;
   }
   // The dry run stays outside the lock, as `sync` and `generate` keep theirs out
   // of it; every usage refusal above has already returned, so a held lock cannot
@@ -354,7 +356,7 @@ async function credentialsUnlocked(
     const contents = await sealCredentials(crypto.subtle, key, {}, randomBytes);
     throwIfInterrupted(deps.interrupt);
     const edits: GeneratedFile[] = [];
-    const notices = guards?.notices ?? [];
+    const notices = [...(guards?.notices ?? [])];
     let workspaceEdits: readonly GeneratedFile[] = [];
     if (envFile !== undefined) {
       const planned = await planEnvVariableAt(deps, dir, envFile, edits, keyVariable(keyName), key);
@@ -400,7 +402,9 @@ async function credentialsUnlocked(
         // dotenv file would open nothing.
         if (sealed.outcome !== 'created') return false;
         if (edits.length > 0) await writeFiles(fs, edits, writeOptions);
-        if (workspaceEdits.length > 0) await writeFiles(fs, workspaceEdits, workspaceWriteOptions);
+        if (workspaceEdits.length > 0)
+          for (const outcome of await writeFiles(fs, workspaceEdits, workspaceWriteOptions))
+            notices.push(...keptFileLines(outcome));
         return true;
       },
       deps.interrupt,

@@ -36,7 +36,7 @@ export function messagingOptions(): MessagingPluginOptions {
 }
 
 /**
- * The `QueuePlugin` options: in memory, since the queue has no memory arm.
+ * The `QueuePlugin` options: in memory.
  *
  * @returns The options, rendered from setu.workspace.json
  */

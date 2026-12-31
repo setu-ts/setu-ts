@@ -115,9 +115,9 @@ function newTrace(): RootTrace {
       sent,
       send: (message: MailMessage) => {
         sent.push(String(message.to));
-        return Promise.resolve();
+        return Promise.resolve({ rejected: [] });
       },
-      sendTemplate: () => Promise.resolve(),
+      sendTemplate: () => Promise.resolve({ rejected: [] }),
     },
   };
 }
@@ -164,9 +164,9 @@ describe('overrideCapability against an eagerly-capturing consumer', () => {
           sent: fakeSent,
           send: (message: MailMessage) => {
             fakeSent.push(String(message.to));
-            return Promise.resolve();
+            return Promise.resolve({ rejected: [] });
           },
-          sendTemplate: () => Promise.resolve(),
+          sendTemplate: () => Promise.resolve({ rejected: [] }),
         } satisfies Mailer),
       ],
     });
@@ -187,8 +187,8 @@ describe('overrideCapability against an eagerly-capturing consumer', () => {
       overrides: [
         overrideCapability(CAPABILITIES.MAIL, {
           sent: [],
-          send: () => Promise.resolve(),
-          sendTemplate: () => Promise.resolve(),
+          send: () => Promise.resolve({ rejected: [] }),
+          sendTemplate: () => Promise.resolve({ rejected: [] }),
         } satisfies Mailer),
       ],
     });
@@ -215,9 +215,9 @@ describe('overrideCapability against an eagerly-capturing consumer', () => {
             sent: fakeSent,
             send: (message: MailMessage) => {
               fakeSent.push(String(message.to));
-              return Promise.resolve();
+              return Promise.resolve({ rejected: [] });
             },
-            sendTemplate: () => Promise.resolve(),
+            sendTemplate: () => Promise.resolve({ rejected: [] }),
           } satisfies Mailer,
         }),
       ],
@@ -262,9 +262,9 @@ describe('createTestApp against a real composition root', () => {
           sent: fakeSent,
           send: (message: MailMessage) => {
             fakeSent.push(String(message.to));
-            return Promise.resolve();
+            return Promise.resolve({ rejected: [] });
           },
-          sendTemplate: () => Promise.resolve(),
+          sendTemplate: () => Promise.resolve({ rejected: [] }),
         } satisfies Mailer),
       ],
     });
@@ -289,9 +289,9 @@ describe('createTestApp against a real composition root', () => {
           sent: fakeSent,
           send: (message: MailMessage) => {
             fakeSent.push(String(message.to));
-            return Promise.resolve();
+            return Promise.resolve({ rejected: [] });
           },
-          sendTemplate: () => Promise.resolve(),
+          sendTemplate: () => Promise.resolve({ rejected: [] }),
         } satisfies Mailer),
       ],
     });

@@ -258,7 +258,7 @@ describe('a suggested command never carries an unvalidated value', () => {
       [WORKSPACE],
       ['generate', 'app', 'orders', '--dir', '/work/acme', '--runtime', 'node'],
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(text).toContain(
       `\`deno run -A --no-lock npm:@setu-ts/cli@${VERSION} new <name> --workspace --runtime node\``,
     );

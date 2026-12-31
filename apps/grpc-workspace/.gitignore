@@ -1,7 +1,9 @@
 node_modules/
 apps/*/node_modules/
 libs/*/node_modules/
-coverage/
+/coverage/
+apps/*/coverage/
+libs/*/coverage/
 .setu-ts/write.lock/
 apps/*/dist/
 apps/*/build/

@@ -4,10 +4,11 @@
  * @module
  */
 
-import type { IMailer, MailMessage } from '@setu-ts/common';
+import type { IMailer, MailMessage, MailSendResult } from '@setu-ts/common';
 
 /**
- * Creates a fake `IMailer` that records sent messages.
+ * Creates a fake `IMailer` that records sent messages. Every send resolves
+ * with an empty refusal list.
  *
  * @returns The fake mailer
  * @since 0.1.0
@@ -18,13 +19,15 @@ export function createFakeMailer(): IMailer & {
 } {
   let lastMessage: MailMessage | undefined;
 
+  const delivered = (): MailSendResult => ({ rejected: [] });
+
   return {
-    send(message: MailMessage): Promise<void> {
+    send(message: MailMessage): Promise<MailSendResult> {
       lastMessage = message;
-      return Promise.resolve();
+      return Promise.resolve(delivered());
     },
-    sendTemplate(): Promise<void> {
-      return Promise.resolve();
+    sendTemplate(): Promise<MailSendResult> {
+      return Promise.resolve(delivered());
     },
     getLastMessage(): typeof lastMessage {
       return lastMessage;

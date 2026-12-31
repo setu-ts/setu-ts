@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import type { IRequest, IResponse, WebSocketEventSink } from '@setu-ts/common';
+import { describe, expect, it, vi } from 'vitest';
+import type { IWebSocketTransport, IRequest, IResponse, WebSocketEventSink } from '@setu-ts/common';
 import { UPGRADE_INTENT } from '@setu-ts/common';
 import {
   type BunServerWebSocket,
   type BunSocketData,
+  type BunWebSocketHandlers,
   createBunWebSocketHandlers,
 } from '../../src/adapters/bun/bun-ws-upgrader.ts';
 import {
@@ -173,7 +174,9 @@ describe('BunHttpAdapter WebSocket upgrade (post-M70a)', () => {
 
     expect(result).toBeUndefined();
     expect(upgradeCalls).toHaveLength(1);
-    expect(upgradeCalls[0]?.data.sink).toBe(sink);
+    const socket = fakeBunSocket(upgradeCalls[0]!.data);
+    serveOptions().websocket?.open(socket);
+    expect(sink.events).toEqual(['open:open']);
     expect(calls()).toBe(1);
   });
 
@@ -312,4 +315,74 @@ describe('BunHttpAdapter WebSocket upgrade (post-M70a)', () => {
     expect(result.status).toBe(200);
     expect(await result.text()).toBe('http');
   });
+});
+
+it.each([0, 16])('passes Bun the write limit %s', async (maxBufferedBytes) => {
+  let handlers: BunWebSocketHandlers | undefined;
+  const adapter = new BunHttpAdapter({
+    serve(options) {
+      handlers = options.websocket;
+      return { stop() {} };
+    },
+  });
+  adapter.setUpgradeRouter(() => Promise.resolve(null), { maxBufferedBytes });
+  await adapter.listen(3000);
+  expect(handlers?.backpressureLimit).toBe(maxBufferedBytes);
+});
+
+it('uses Bun send status, buffers and protocol pongs', async () => {
+  let transport!: IWebSocketTransport;
+  const onPong = vi.fn();
+  const sink: WebSocketEventSink = {
+    ...recordingSink(),
+    onOpen: (opened) => {
+      transport = opened;
+    },
+    onPong,
+  };
+  let bytes = 0;
+  const socket = {
+    ...fakeBunSocket({ sink }),
+    send: vi
+      .fn<(data: string | Uint8Array) => number>()
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(-1)
+      .mockReturnValueOnce(0),
+    close: vi.fn(),
+    ping: vi.fn(() => 0),
+    getBufferedAmount: () => bytes,
+  };
+  const handlers = createBunWebSocketHandlers(32, 16);
+  handlers.open(socket);
+  transport.send('');
+  transport.ping?.();
+  handlers.pong?.(socket);
+  expect(socket.ping).toHaveBeenCalledOnce();
+  expect(onPong).toHaveBeenCalledOnce();
+  transport.send('queued');
+  expect(socket.close).not.toHaveBeenCalled();
+  bytes = 17;
+  expect(transport.bufferedAmount).toBe(17);
+  transport.send('dropped');
+  await Promise.resolve();
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(1013, 'Client too slow');
+});
+
+it('gives the caller a chance to close an over-limit Bun socket before the drop fallback', async () => {
+  const handled = vi.fn((transport: IWebSocketTransport) => {
+    transport.send(new Uint8Array());
+    expect(transport.bufferedAmount).toBe(17);
+    transport.close(1013, 'Client too slow');
+  });
+  const socket = {
+    ...fakeBunSocket({ sink: { ...recordingSink(), onOpen: handled } }),
+    getBufferedAmount: () => 17,
+    send: () => 0,
+    close: vi.fn(() => {
+      socket.readyState = 3;
+    }),
+  };
+  createBunWebSocketHandlers(32, 16).open(socket);
+  await Promise.resolve();
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(1013, 'Client too slow');
 });

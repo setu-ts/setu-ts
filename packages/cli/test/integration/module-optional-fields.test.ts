@@ -48,7 +48,10 @@ const toRow = (row: Record<string, unknown>): Row =>
 const column = (value: unknown) =>
   (value === undefined ? null : typeof value === 'boolean' ? Number(value) : value) as string | number | null;
 export const table = {
-  list: (): Row[] => db.prepare('SELECT * FROM bookmarks').all().map(toRow),
+  list: (): { items: Row[]; total: number } => {
+    const items = db.prepare('SELECT * FROM bookmarks').all().map(toRow);
+    return { items, total: items.length };
+  },
   get: (id: string): Row | undefined => {
     const row = db.prepare('SELECT * FROM bookmarks WHERE id = ?').get(id);
     return row === undefined ? undefined : toRow(row);
@@ -66,27 +69,30 @@ export const table = {
     }
     return table.get(id);
   },
+  delete: (id: string): boolean => db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id).changes > 0,
 };
 `;
 
 const SQL_SERVICE = {
-  functional: `import type { BookmarksResponse, CreateBookmarksBody, UpdateBookmarksBody } from './bookmarks.schemas.ts';
+  functional: `import type { BookmarkListResponse, BookmarkResponse, CreateBookmarkBody, UpdateBookmarkBody } from './bookmarks.schemas.ts';
 import { table } from './table.ts';
-export const listBookmarks = (): readonly BookmarksResponse[] => table.list();
-export const getBookmarks = (id: string): BookmarksResponse | undefined => table.get(id);
-export const createBookmarks = (body: CreateBookmarksBody): BookmarksResponse => table.create(body);
-export const updateBookmarks = (id: string, body: UpdateBookmarksBody): BookmarksResponse | undefined =>
+export const listBookmarks = async (): Promise<BookmarkListResponse> => table.list();
+export const getBookmark = async (id: string): Promise<BookmarkResponse | undefined> => table.get(id);
+export const createBookmark = async (body: CreateBookmarkBody): Promise<BookmarkResponse> => table.create(body);
+export const updateBookmark = async (id: string, body: UpdateBookmarkBody): Promise<BookmarkResponse | undefined> =>
   table.update(id, body);
+export const deleteBookmark = async (id: string): Promise<boolean> => table.delete(id);
 `,
   'class-based': `import { Injectable } from '@setu-ts/decorator-plugin';
-import type { BookmarksResponse, CreateBookmarksBody, UpdateBookmarksBody } from './bookmarks.schemas.ts';
+import type { BookmarkListResponse, BookmarkResponse, CreateBookmarkBody, UpdateBookmarkBody } from './bookmarks.schemas.ts';
 import { table } from './table.ts';
 @Injectable({ token: 'bookmarks-service' })
 export class BookmarksService {
-  list(): readonly BookmarksResponse[] { return table.list(); }
-  get(id: string): BookmarksResponse | undefined { return table.get(id); }
-  create(body: CreateBookmarksBody): BookmarksResponse { return table.create(body); }
-  update(id: string, body: UpdateBookmarksBody): BookmarksResponse | undefined { return table.update(id, body); }
+  async list(): Promise<BookmarkListResponse> { return table.list(); }
+  async get(id: string): Promise<BookmarkResponse | undefined> { return table.get(id); }
+  async create(body: CreateBookmarkBody): Promise<BookmarkResponse> { return table.create(body); }
+  async update(id: string, body: UpdateBookmarkBody): Promise<BookmarkResponse | undefined> { return table.update(id, body); }
+  async delete(id: string): Promise<boolean> { return table.delete(id); }
 }
 `,
 } as const;

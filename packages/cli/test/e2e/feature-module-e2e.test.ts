@@ -25,22 +25,30 @@ afterAll(async () => {
 
 // A non-empty repository with real filtering and CRUD replaces the generated store.
 // The seed is intentional: a restored "list is []" spec fails after this replacement.
-const IMPLEMENTED_SERVICE = `import type { CreateInvoicesBody, UpdateInvoicesBody, ListInvoicesQuery, InvoicesResponse } from './invoices.schemas.ts';
-const ledger: InvoicesResponse[] = [{ id: 'opening', name: 'Opening balance' }];
-export function listInvoices(query: ListInvoicesQuery = { limit: 20, offset: 0 }): readonly InvoicesResponse[] {
-  return ledger.slice(query.offset, query.offset + query.limit);
+const IMPLEMENTED_SERVICE = `import type { CreateInvoiceBody, UpdateInvoiceBody, ListInvoicesQuery, InvoiceListResponse, InvoiceResponse } from './invoices.schemas.ts';
+const ledger: InvoiceResponse[] = [{ id: 'opening', name: 'Opening balance' }];
+export function listInvoices(query: ListInvoicesQuery = { limit: 20, offset: 0 }): Promise<InvoiceListResponse> {
+  return Promise.resolve({ items: ledger.slice(query.offset, query.offset + query.limit), total: ledger.length });
 }
-export function getInvoices(id: string): InvoicesResponse | undefined { return ledger.find((row) => row.id === id); }
-export function createInvoices(body: CreateInvoicesBody): InvoicesResponse {
+export function getInvoice(id: string): Promise<InvoiceResponse | undefined> {
+  return Promise.resolve(ledger.find((row) => row.id === id));
+}
+export function createInvoice(body: CreateInvoiceBody): Promise<InvoiceResponse> {
   const row = { id: crypto.randomUUID(), name: body.name };
   ledger.push(row);
-  return row;
+  return Promise.resolve(row);
 }
-export function updateInvoices(id: string, body: UpdateInvoicesBody): InvoicesResponse | undefined {
-  const row = getInvoices(id);
+export async function updateInvoice(id: string, body: UpdateInvoiceBody): Promise<InvoiceResponse | undefined> {
+  const row = await getInvoice(id);
   if (row === undefined) return undefined;
   if (body.name !== undefined) row.name = body.name;
   return row;
+}
+export function deleteInvoice(id: string): Promise<boolean> {
+  const at = ledger.findIndex((row) => row.id === id);
+  if (at === -1) return Promise.resolve(false);
+  ledger.splice(at, 1);
+  return Promise.resolve(true);
 }
 `;
 
@@ -138,7 +146,7 @@ describe('feature module generated tasks', () => {
             expect(await missing.json(), method).toMatchObject({
               status: 404,
               title: 'Not Found',
-              detail: 'Invoices not found.',
+              detail: 'Invoice not found.',
             });
           }
           // A hostile id must not be reflected into the Problem Details body:
@@ -152,7 +160,7 @@ describe('feature module generated tasks', () => {
           expect(JSON.parse(echoedBody)).toMatchObject({
             status: 404,
             title: 'Not Found',
-            detail: 'Invoices not found.',
+            detail: 'Invoice not found.',
           });
           const summary = await fetch(`${origin}/invoices/summary`);
           expect(summary.status).toBe(200);
@@ -179,7 +187,7 @@ describe('feature module generated tasks', () => {
         const afterDelete = async (origin: string): Promise<void> => {
           const response = await fetch(`${origin}/other`);
           expect(response.status).toBe(200);
-          expect(await response.json()).toEqual({ items: [] });
+          expect(await response.json()).toEqual({ items: [], total: 0 });
           // The greeting example was adopted into the deleted module, so it went
           // with it.
           const greeting = await fetch(`${origin}/greetings/Setu`);

@@ -127,6 +127,7 @@ const pluginOptions = {
   heartbeatPayload: optional('text', 'beat', ['empty text']),
   idleTimeoutMs: optional('number', 5_000, ['fraction']),
   maxMessageBytes: optional('timerMs', 64, ['zero']),
+  maxBufferedBytes: optional('timerMs', 64, ['zero']),
   scalingNotice: optional('boolean', false),
   routes: {
     skip: 'a list of route definitions or factories; each definition is checked below, and list-ness in a named test',

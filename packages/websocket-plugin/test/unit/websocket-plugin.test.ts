@@ -26,17 +26,20 @@ import {
 function createUpgradableAdapter(): IHttpAdapter & {
   router: WebSocketUpgradeRouter | null;
   limit: number | undefined;
+  bufferLimit: number | undefined;
 } {
   return {
     router: null,
     limit: undefined,
+    bufferLimit: undefined,
     setHandler(_handler: (request: IRequest) => Promise<IResponse>): void {},
     setUpgradeRouter(
       router: WebSocketUpgradeRouter,
-      options?: { readonly maxMessageBytes?: number },
+      options?: { readonly maxMessageBytes?: number; readonly maxBufferedBytes?: number },
     ): void {
       this.router = router;
       this.limit = options?.maxMessageBytes;
+      this.bufferLimit = options?.maxBufferedBytes;
     },
     fetch: () => Promise.resolve(new Response(null)),
     listen: () => Promise.resolve({} as ServerHandle),
@@ -170,6 +173,17 @@ describe('WebSocketPlugin', () => {
     );
     expect(adapter.limit).toBe(expected);
   });
+
+  it.each([undefined, 0, 1024])(
+    'hands the adapter the write backlog limit %s',
+    async (maxBufferedBytes) => {
+      const adapter = createUpgradableAdapter();
+      await WebSocketPlugin(maxBufferedBytes === undefined ? {} : { maxBufferedBytes }).register(
+        createContext(adapter).ctx,
+      );
+      expect(adapter.bufferLimit).toBe(maxBufferedBytes ?? 16 * 1024 * 1024);
+    },
+  );
 
   it('still registers on a legacy adapter but reports unavailable and fails route()', async () => {
     const harness = createContext(createLegacyAdapter());

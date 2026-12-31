@@ -2172,6 +2172,13 @@ describe('unsatisfied consumed-capability startup diagnostic', () => {
     await app.stop();
   });
 
+  it('fetch() says that the application is not started', async () => {
+    const app = createApplication({ plugins: [runtimePlugin({})] });
+    await expect(app.fetch(new Request('http://localhost/'))).rejects.toThrow(
+      'The application is not started. Await app.start() before app.fetch().',
+    );
+  });
+
   it('fetch() rejects rather than throwing synchronously with no adapter', async () => {
     const app = createApplication({ plugins: [runtimePlugin({})] });
     await app.start();

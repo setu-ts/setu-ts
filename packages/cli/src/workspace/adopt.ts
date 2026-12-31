@@ -55,7 +55,7 @@ import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
 import { LIBS_DIR } from './library.ts';
 import { cannotBeCarried, leavesNothing, rulesInsideLibs } from './libs-ignore.ts';
-import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
+import { MEMBERS_DIR, dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
  * The files and directories a conversion relocates into the member.
@@ -184,6 +184,62 @@ export function probeSupport(installed: ReadonlySet<string>): {
   };
 }
 
+/**
+ * Finds what a conversion that was killed before it finished moved under `apps/`.
+ *
+ * `setu.workspace.json` is written last, so a member's configuration without it is the sign, and so
+ * is a manifest under another name while the project has none. The caller has checked that the
+ * workspace manifest is absent. A project can keep services of its own under `apps/`, so there can
+ * be more than one answer.
+ *
+ * @param fs - The filesystem to look through
+ * @param project - The project directory (absolute)
+ * @param planned - The member name this run would use
+ * @returns The files found, relative to the project
+ */
+export async function stoppedConversion(
+  fs: IFileSystem,
+  project: string,
+  planned: string,
+): Promise<readonly string[]> {
+  const kindOf = async (path: string): Promise<'file' | 'folder' | undefined> => {
+    try {
+      return (await fs.stat(joinPath(project, path))).isDirectory ? 'folder' : 'file';
+    } catch (cause) {
+      if (isMissingPath(cause)) return undefined;
+      throw cause;
+    }
+  };
+  const manifestIn = async (folder: string): Promise<string | undefined> => {
+    for (const name of ['package.json', 'deno.json', 'deno.jsonc']) {
+      const path = folder === '' ? name : joinPath(folder, name);
+      if ((await kindOf(path)) !== undefined) return path;
+    }
+    return undefined;
+  };
+  if ((await kindOf(MEMBERS_DIR)) !== 'folder') return [];
+  const folders: string[] = [];
+  for (const name of [...(await fs.readdir(joinPath(project, MEMBERS_DIR)))].sort()) {
+    const folder = joinPath(MEMBERS_DIR, name);
+    if ((await kindOf(folder)) === 'folder') folders.push(folder);
+  }
+  const own = joinPath(MEMBERS_DIR, planned);
+  const configMoved = (await kindOf(CONFIG_MODULE)) === undefined;
+  const configs: string[] = [];
+  // While the project's own configuration is at the root, another service under `apps/` is not one
+  // this run would write into.
+  for (const folder of configMoved ? folders : folders.filter((path) => path === own)) {
+    const path = joinPath(folder, CONFIG_MODULE);
+    if ((await kindOf(path)) !== undefined) configs.push(path);
+  }
+  if (configMoved || configs.length > 0) return configs;
+  // The manifest moves before the configuration. This run picks it up under the name it moved to,
+  // and under another name would leave it behind.
+  if ((await manifestIn('')) !== undefined || (await manifestIn(own)) !== undefined) return [];
+  const manifests = await Promise.all(folders.map(manifestIn));
+  return manifests.filter((path) => path !== undefined);
+}
+
 /** One entry a conversion will relocate. */
 export interface AdoptedFile {
   /** Path relative to the project root, e.g. `src/routes/index.ts`. */
@@ -216,6 +272,8 @@ export type AdoptPlan =
        * it, recorded on the member so the managed root `.dockerignore` lists it.
        */
       readonly envFilePath?: string;
+      /** The dotenv files the configuration loads, in order; `.env` when it names none. */
+      readonly envPaths: readonly string[];
       /** What the configuration registers, read before it moves. */
       readonly config: AdoptedConfig;
       /** Whether it still registers the microservice template's empty static map. */
@@ -515,7 +573,9 @@ export async function planAdoption(
     );
   // In an ignore file the last match decides: the conversion's own rules come last,
   // and of a repeated rule the last copy is the one kept.
-  const memberRules = [...new Set([...carried.lines, ...ignoreRules].reverse())].reverse();
+  const memberRules = [
+    ...new Set([...carried.folders, ...carried.lines, ...ignoreRules].reverse()),
+  ].reverse();
   if (memberRules.length > 0) {
     const gitignore = await memberGitignore(fs, project, memberRoot, memberRules);
     if (!gitignore.ok) return { ok: false, message: gitignore.message };
@@ -593,6 +653,7 @@ export async function planAdoption(
     emptyStaticDiscovery,
     dockerignore: ignored.lines,
     libsDockerignore,
+    envPaths: declaration.kind === 'paths' ? declaration.paths : ['.env'],
     ...(credentials.path?.includes('/') === true
       ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
       : {}),
@@ -607,6 +668,8 @@ type IgnoreLines =
   | {
       readonly ok: true;
       readonly lines: readonly string[];
+      /** Rules like `/dist/`: a folder the member writes later, at its own top level. */
+      readonly folders: readonly string[];
       /** The root rule that ignores the member's folder, when one does. */
       readonly hidesMembers?: string;
     }
@@ -656,6 +719,7 @@ async function carriedIgnoreRules(
   return {
     ok: true,
     lines: reachesAMove ? lines : [],
+    folders: lines.filter((line) => /^\/[^/*?[\\]+\/$/.test(line.trimEnd())),
     ...(hides === undefined ? {} : { hidesMembers: hides }),
   };
 }
@@ -674,6 +738,16 @@ const MAX_MEMBER_GITIGNORE_BYTES = 64 * 1024;
 type MemberGitignorePlan =
   | { readonly ok: true; readonly file: AdoptCreatedFile }
   | { readonly ok: false; readonly message: string };
+
+/**
+ * Where a member's own ignore rules are.
+ *
+ * @param memberRoot - The member, relative to the workspace root
+ * @returns The path of its `.gitignore`
+ */
+function memberIgnorePath(memberRoot: string): string {
+  return joinPath(memberRoot, '.gitignore');
+}
 
 /**
  * Plans the member's own `.gitignore` for the ignored files the conversion moves.
@@ -704,7 +778,7 @@ async function memberGitignore(
   memberRoot: string,
   rules: readonly string[],
 ): Promise<MemberGitignorePlan> {
-  const path = joinPath(memberRoot, '.gitignore');
+  const path = memberIgnorePath(memberRoot);
   const target = joinPath(project, path);
   let existing = '';
   let metadata: StatResult | undefined;
@@ -879,11 +953,13 @@ async function projectDockerignoreLines(
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
   // Every release rendered these rules; only the comments between them changed.
-  const generated = new Set(
-    [renderDockerignore('standalone'), renderDockerignore('workspace')].flatMap((rendered) =>
-      rendered.split('\n'),
-    ),
-  );
+  const generated = new Set([
+    ...renderDockerignore('standalone').split('\n'),
+    ...renderDockerignore('workspace').split('\n'),
+    // Releases before 0.15.0 left these out at every depth.
+    '**/dist',
+    '**/build',
+  ]);
   const lines: string[] = [];
   let leavesOutExample = false;
   for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {

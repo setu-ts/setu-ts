@@ -62,13 +62,14 @@ export interface ICloudflareBindings {
    */
   names(): readonly string[];
   /**
-   * The Worker's string variables and secrets.
+   * The Worker's variables and secrets, as text: numbers, booleans and JSON
+   * variables are written as text too.
    *
    * The same values reach `runtime.env` when the application passes `env` to
    * `RuntimePlugin`; this accessor exists so a consumer holding only the
    * bindings service does not need the runtime as well.
    *
-   * @returns The string entries of the Worker's `env`
+   * @returns The variables of the Worker's `env`
    */
   vars(): Readonly<Record<string, string>>;
   /**
@@ -162,7 +163,7 @@ export class BindingRegistry implements ICloudflareBindings {
 
   /**
    * @param bindings - The object entries of the Worker's `env`
-   * @param vars - The string entries of the Worker's `env`
+   * @param vars - The variables of the Worker's `env`, as text
    * @param waitUntil - The resolved background-work sink
    */
   constructor(

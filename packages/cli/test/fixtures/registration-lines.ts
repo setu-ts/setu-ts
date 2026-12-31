@@ -19,6 +19,7 @@ import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 import { SessionPlugin } from '@setu-ts/session-plugin';
 import { StaticPlugin } from '@setu-ts/static-plugin';
+import { StoragePlugin } from '@setu-ts/storage-plugin';
 import { MemoryVectorStore, VectorStorePlugin } from '@setu-ts/vector-store-plugin';
 import type { IVectorStoreAdapter } from '@setu-ts/common';
 import { MailPlugin } from '@setu-ts/mail-plugin';
@@ -60,6 +61,16 @@ export const PRINTED_REGISTRATIONS = [
   MailPlugin({ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
   // prettier-ignore
   MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
+  // prettier-ignore
+  StoragePlugin({ provider: 'local', options: { rootDir: './uploads' } }),
+  // prettier-ignore
+  StoragePlugin({ provider: 's3', options: { bucket: process.env.STORAGE_BUCKET || '', region: process.env.STORAGE_REGION || '' } }),
+  // prettier-ignore
+  StoragePlugin({ provider: 'b2', options: { bucket: process.env.STORAGE_BUCKET || '', region: process.env.STORAGE_REGION || '' } }),
+  // prettier-ignore
+  StoragePlugin({ provider: 'gcs', options: { bucket: process.env.STORAGE_BUCKET || '' } }),
+  // prettier-ignore
+  StoragePlugin({ provider: 'azure', options: { containerName: process.env.STORAGE_CONTAINER || '', connectionString: process.env.AZURE_STORAGE_CONNECTION_STRING || '' } }),
   DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }),
   DatabasePlugin({ type: 'prisma', options: { prismaClient } }),
   DatabasePlugin({ type: 'mongodb', options: { url: databaseUrl, collections: {} } }),

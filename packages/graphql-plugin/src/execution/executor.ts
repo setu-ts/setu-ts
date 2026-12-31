@@ -15,6 +15,7 @@ import type {
   GraphqlRuntime,
   GraphqlSchemaLike,
 } from '../interfaces/graphql-runtime.ts';
+import { describeError } from '@setu-ts/common';
 import type { DocumentCache } from './document-cache.ts';
 import { exceedsNesting, variablesExceedNesting } from '../security/nesting-limit.ts';
 
@@ -75,10 +76,24 @@ export function codedError(message: string, code: string): GraphqlGraphQLErrorLi
 }
 
 /**
+ * The `extensions.code` carried by every parse failure the executor reports —
+ * a syntax error, a document or variable nesting over the limit, or a document
+ * too complex for the engine.
+ */
+export const PARSE_ERROR_CODE = 'GRAPHQL_PARSE_FAILED';
+
+/**
+ * The `extensions.code` given to a validation error that has none of its own.
+ * The depth limit's and an application rule's codes stay.
+ */
+export const VALIDATION_ERROR_CODE = 'GRAPHQL_VALIDATION_FAILED';
+
+/**
  * Normalize a thrown parse failure into an error the wire can carry.
  *
  * A real `graphql` syntax error is already a `GraphQLError` with `locations`
- * and no `originalError`, so it passes through untouched.
+ * and no `originalError`, so it passes through untouched. The copy carries the
+ * parse code on every transport.
  */
 export function toParseError(thrown: unknown): GraphqlGraphQLErrorLike {
   const err = thrown as Partial<GraphqlGraphQLErrorLike> & { message?: string };
@@ -88,8 +103,13 @@ export function toParseError(thrown: unknown): GraphqlGraphQLErrorLike {
   return {
     message,
     ...(locations && { locations }),
+    extensions: { code: PARSE_ERROR_CODE },
     toJSON() {
-      return { message, ...(locations && { locations }) };
+      return {
+        message,
+        ...(locations && { locations }),
+        extensions: { code: PARSE_ERROR_CODE },
+      };
     },
   };
 }
@@ -113,6 +133,41 @@ function isStackOverflow(thrown: unknown): boolean {
   // An injected parser may throw a RangeError whose `message` is not a string.
   const message: unknown = thrown.message;
   return typeof message === 'string' && message.startsWith('Maximum call stack size exceeded');
+}
+
+/**
+ * Copy a validation error, giving it `extensions.code` when it has none.
+ *
+ * The validated document and its errors are CACHED: the copy answers the
+ * request while the cached original keeps its own `extensions` untouched, so
+ * a repeat request builds its answer from an unmutated error.
+ *
+ * An error that already carries a code — the depth limit's, an application
+ * rule's — is returned as is.
+ *
+ * @param error - A validation error from the cache or from `validate`
+ * @returns The error to put on the wire
+ */
+export function withValidationCode(error: GraphqlGraphQLErrorLike): GraphqlGraphQLErrorLike {
+  if (error.extensions?.code !== undefined) return error;
+  const { message, locations, path, originalError } = error;
+  const coded: GraphqlGraphQLErrorLike = {
+    message,
+    ...(locations !== undefined ? { locations: [...locations] } : {}),
+    ...(path !== undefined ? { path: [...path] } : {}),
+    extensions: { ...error.extensions, code: VALIDATION_ERROR_CODE },
+    ...(originalError !== undefined ? { originalError } : {}),
+    toJSON() {
+      return {
+        message,
+        ...(locations !== undefined ? { locations } : {}),
+        ...(path !== undefined ? { path } : {}),
+        extensions: { ...error.extensions, code: VALIDATION_ERROR_CODE },
+      };
+    },
+  };
+  // The tag is how masking tells graphql's own errors from application errors.
+  return Object.assign(coded, { [Symbol.toStringTag]: 'GraphQLError' });
 }
 
 /**
@@ -341,7 +396,13 @@ export function prepareDocument(
   if (validationErrors && validationErrors.length > 0) {
     return {
       ok: false,
-      outcome: { status: 400, executed: false, result: { errors: validationErrors } },
+      outcome: {
+        status: 400,
+        executed: false,
+        // Coded copies: the cached originals are answered verbatim elsewhere
+        // and must stay untouched.
+        result: { errors: validationErrors.map(withValidationCode) },
+      },
     };
   }
 
@@ -356,8 +417,15 @@ export function prepareDocument(
  * internal error rather than reaching the client verbatim.
  */
 export function toInternalError(thrown: unknown): GraphqlGraphQLErrorLike {
-  const original = thrown instanceof Error ? thrown : new Error(String(thrown));
-  const message = original.message.length > 0 ? original.message : 'Internal server error';
+  const original = toError(thrown);
+  let message = 'Internal server error';
+  try {
+    if (typeof original.message === 'string' && original.message.length > 0) {
+      message = original.message;
+    }
+  } catch {
+    // An error whose message cannot be read keeps the general text.
+  }
   return {
     message,
     originalError: original,
@@ -412,7 +480,25 @@ export async function executeGraphql(
 
   const result = await runtime.execute(execArgs);
 
+  // A value the schema refused — a variable or argument graphql could not
+  // coerce — is reported with no `data` at all and is a REQUEST error, not a
+  // field error: it answers 400 under strict negotiation, like a parse or
+  // validation failure. `data: null` (every field nulled) is still execution,
+  // so it stays 200.
+  if (result.data === undefined && result.errors !== undefined && result.errors.length > 0) {
+    return { status: 400, executed: false, result };
+  }
+
   // The operation ran. Field errors — including one that nulls `data` — are not
   // request errors, so this is a 200 even under strict negotiation.
   return { status: 200, executed: true, result };
+}
+
+/** The thrown value as an `Error`. A value that cannot become text is described. */
+function toError(thrown: unknown): Error {
+  try {
+    return thrown instanceof Error ? thrown : new Error(String(thrown));
+  } catch {
+    return new Error(describeError(thrown));
+  }
 }

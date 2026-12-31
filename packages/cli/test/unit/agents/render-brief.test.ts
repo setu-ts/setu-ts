@@ -330,7 +330,7 @@ describe('corrections and the index sentence', () => {
     const text = renderBrief(fullStack);
     expect(correctionsOf(text).split('\n')).toEqual([
       "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };`",
-      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
       '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
       "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
     ]);
@@ -343,7 +343,7 @@ describe('corrections and the index sentence', () => {
     const text = renderBrief(server);
     expect(correctionsOf(text).split('\n')).toEqual([
       '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
-      "- Wrong: hand-written size and type checks on a form file. Right: `const upload: RouteDefinition = { middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };`",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const upload: RouteDefinition = { maxBodyBytes: 6 * 1024 * 1024, middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };`",
       '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
     ]);
     expect(text).not.toContain('pagePolicies');
@@ -355,7 +355,7 @@ describe('corrections and the index sentence', () => {
     const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
     expect(correctionsOf(text).split('\n')).toEqual([
       "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };` Run `setu add auth` first.",
-      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };` Run `setu add storage` first.",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };` Run `setu add storage` first.",
       '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
       "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
     ]);
@@ -389,7 +389,7 @@ describe('corrections and the index sentence', () => {
     const text = renderBrief(facts);
     expect(correctionsOf(text).split('\n')).toHaveLength(4);
     expect(correctionsOf(text)).toContain('rateLimitMiddleware({ windowMs: 60_000, max: 5 })');
-    expect(correctionsOf(text)).toContain('createUploadMiddleware({ maxSize: 5 * 1024 * 1024');
+    expect(correctionsOf(text)).toContain('createUploadMiddleware({ maxSize: 900 * 1024');
     expect(correctionsOf(text)).toContain('ctx.services.get<ICacheStore>(CAPABILITIES.CACHE)');
     expect(correctionsOf(text)).toContain('getService(context, TOKEN).invite()');
     expect(text).not.toContain('`setu add cache`');

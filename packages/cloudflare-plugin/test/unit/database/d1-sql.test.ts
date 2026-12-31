@@ -491,6 +491,19 @@ describe('buildCount', () => {
 });
 
 describe('only a write the caller shaped is branded with a 400', () => {
+  it('refuses an empty patch with a 400 and a caller-safe detail, like an empty row', () => {
+    const error = refusalOf(() => buildUpdate(TARGET, 'u1', {}));
+    expect(error).toBeInstanceOf(CloudflareUnsupportedError);
+    // The class and the message (which names the table) stay for the log.
+    expect((error as Error).message).toContain("'users'");
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write has no fields.',
+    });
+    expect(JSON.stringify(httpStatusHintOf(error))).not.toContain('users');
+  });
+
   it('leaves a read that is too wide, and an invalid identifier, without a status hint', () => {
     const keys = Array.from({ length: D1_MAX_BOUND_PARAMS + 1 }, (_, i) => `c${i}`);
     const refusals = [
@@ -500,7 +513,6 @@ describe('only a write the caller shaped is branded with a 400', () => {
         buildSelectById({ entity: 'x', table: 'x', primaryKey: keys }, columns(keys.length)),
       ),
       refusalOf(() => quoteIdentifier('1bad', 'filter column')),
-      refusalOf(() => buildUpdate(TARGET, 'u1', {})),
     ];
     for (const error of refusals) {
       expect(error).toBeInstanceOf(Error);

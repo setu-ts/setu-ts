@@ -34,19 +34,21 @@ import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
   dockerignoreLineProblem,
+  MEMBERS_DIR,
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
-import { brokerSpec } from '../workspace/transport.ts';
+import { brokerSpec, memberPostgresService } from '../workspace/transport.ts';
 import {
   assertInsideProject,
   type GeneratedFile,
   joinPath,
   readExistingText,
 } from './file-writer.ts';
+import { isEditedFile } from './edited-file.ts';
 import { assignedEnvValue } from './env-assignment.ts';
 import { escapeName } from './names.ts';
 import { decidingRule, ignoreRulesOf, ruleHidingFolder } from './git-ignore.ts';
@@ -108,6 +110,40 @@ export function withEnvVariable(
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   const separator = text === '' || text.endsWith('\n') ? '' : newline;
   return `${text}${separator}${newline}# ${variable.description}${newline}${variable.name}=${value}${newline}`;
+}
+
+/** A line that assigns the variable nothing: `NAME=`, `NAME=""` or `export NAME=''`. */
+function emptyAssignment(name: string): RegExp {
+  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=)[ \\t]*(?:""|'')?[ \\t]*$`);
+}
+
+/**
+ * The dotenv text with a secret written into its one empty assignment, as a
+ * copied `.env.example` has it.
+ *
+ * @param text - The dotenv file's contents
+ * @param name - The variable
+ * @param value - The secret to write
+ * @returns The filled text, or `undefined` when no line assigns the variable
+ *   nothing, or another line assigns it too
+ * @since 0.15.0
+ */
+export function withFilledSecret(text: string, name: string, value: string): string | undefined {
+  const lines = text.split('\n');
+  const assigning = lines.filter(
+    (line) => !line.trimStart().startsWith('#') && assignedEnvValue(line, name) !== undefined,
+  );
+  const at = lines.findIndex((line) => emptyAssignment(name).test(line.replace(/\r$/, '')));
+  if (at < 0 || assigning.length !== 1) return undefined;
+  const line = lines[at]!;
+  lines[at] = `${line.slice(0, line.indexOf('=') + 1)}${value}${line.endsWith('\r') ? '\r' : ''}`;
+  const filled = lines.join('\n');
+  try {
+    // A line inside another variable's quoted value assigns nothing.
+    return parseEnv(filled)[name] === value ? filled : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -174,6 +210,41 @@ export function dotenvDestination(
       : undefined;
 }
 
+/**
+ * Whether a dotenv file has a line that sets a variable.
+ *
+ * @param text - The file's contents, or `undefined` when it is absent
+ * @param name - The variable
+ * @returns Whether a line assigns it, to any value
+ */
+export function assignsEnv(text: string | undefined, name: string): boolean {
+  return text !== undefined && new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`, 'm').test(text);
+}
+
+/**
+ * Whether an application that loads these dotenv files reads one given value.
+ *
+ * The first file that assigns the variable wins, and in one file its last line does, as in
+ * `ConfigPlugin`.
+ *
+ * @param texts - The files' contents in the order they are loaded; `undefined` for an absent one
+ * @param name - The variable
+ * @param value - The value to look for
+ * @returns `false` too when the deciding file cannot be parsed
+ */
+export function loadsEnvValue(
+  texts: readonly (string | undefined)[],
+  name: string,
+  value: string,
+): boolean {
+  const deciding = texts.find((text) => assignsEnv(text, name));
+  try {
+    return deciding !== undefined && parseEnv(deciding)[name] === value;
+  } catch {
+    return false;
+  }
+}
+
 type EnvVariablePlan =
   | {
       readonly ok: true;
@@ -223,7 +294,11 @@ export async function planEnvVariableAt(
     const pending = edits.findIndex((edit) => edit.path === path);
     const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
     if (file === envFile) localText = base;
-    const contents = withEnvVariable(base, [variable], localValue);
+    const contents =
+      withEnvVariable(base, [variable], localValue) ??
+      (file === envFile && variable.generated === 'secret'
+        ? withFilledSecret(base, variable.name, localValue)
+        : undefined);
     // The local file holds the value, so it is created owner-only (M140c); the
     // committed example is not.
     if (contents !== undefined) {
@@ -437,7 +512,7 @@ async function planDotenvIgnore(
 
 /**
  * The safeguards `setu add` and `setu credentials init` owe a dotenv file they
- * write a secret into: the `.gitignore` entry, the line saying it was added,
+ * write a secret or a custom path's value into: the `.gitignore` entry, the line saying it was added,
  * the `git rm --cached` hint when the file existed before the run (listed in
  * `.gitignore` or not, and not when a nested rule blocks it), and the
  * `.dockerignore` row keeping an image from copying it. Recording a custom
@@ -482,8 +557,10 @@ export async function planSecretEnvFileGuards(
   // .dockerignore (when it has one) must list the file too. The generated
   // one already excludes `.env` and `.env.*` through its `**/` rules.
   const dockerPath = joinPath(dir, '.dockerignore');
-  const docker = await readProjectText(deps, dockerPath, '.dockerignore');
-  if (docker === null) return { ok: false, notices };
+  const dockerRead = await readProjectText(deps, dockerPath, '.dockerignore');
+  if (dockerRead === null) return { ok: false, notices };
+  const pending = edits.find((edit) => edit.path === dockerPath);
+  const docker = pending?.contents ?? dockerRead;
   const covering =
     envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
   if (
@@ -491,7 +568,9 @@ export async function planSecretEnvFileGuards(
     !listedLast(docker, [envFile, `/${envFile}`, ...covering], '.dockerignore')
   ) {
     const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
-    edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
+    const edit = { path: dockerPath, contents: `${base}${envFile}\n` };
+    if (pending === undefined) edits.push(edit);
+    else edits.splice(edits.indexOf(pending), 1, edit);
     notices.push(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
   }
   return {
@@ -563,11 +642,48 @@ async function planRenderedContainerFiles(
     const current = pending?.contents ?? (await readProjectText(deps, path, file.path));
     if (current === null) return false;
     if (current === file.contents) continue;
-    const edit = { path, contents: file.contents };
+    const edit = {
+      path,
+      contents: file.contents,
+      ...(file.keepEdited === true ? { keepEdited: true } : {}),
+    };
     if (pending === undefined) edits.push(edit);
     else edits.splice(edits.indexOf(pending), 1, edit);
   }
   return true;
+}
+
+/**
+ * Whether the workspace's `.dockerignore` keeps a member's dotenv file out of images, or will once
+ * this run regenerates it. An edited file is not regenerated, so it has to list the path already.
+ *
+ * @param deps - The filesystem and error sink
+ * @param root - The workspace root
+ * @param member - The member's name
+ * @param envFile - The dotenv path relative to the member, which the generated rules do not cover
+ * @returns `false` after reporting the line to add, or a file that cannot be read
+ */
+export async function imagesLeaveOutSecretFile(
+  deps: IEnvPlanningDependencies,
+  root: string,
+  member: string,
+  envFile: string,
+): Promise<boolean> {
+  const name = `the workspace's ${DOCKERIGNORE}`;
+  const text = await readProjectText(deps, joinPath(root, DOCKERIGNORE), name);
+  if (text === null) return false;
+  const line = `${MEMBERS_DIR}/${member}/${envFile}`;
+  if (
+    text === undefined ||
+    !isEditedFile(text) ||
+    listedLast(text, [line, `/${line}`], '.dockerignore')
+  )
+    return true;
+  deps.error(
+    `Add ${escapeName(line)} as the last line of ${name}, then run this again: ` +
+      'you edited that file, so setu leaves it alone, and images must not copy the secret. Nothing was written.',
+  );
+  return false;
 }
 
 /**
@@ -591,7 +707,8 @@ async function planRenderedContainerFiles(
  *   when the generated rules already cover the file (the container files are
  *   still regenerated)
  * @param manifest - The manifest to record into; defaults to the one in `workspace`
- * @returns The plan, or `ok: false` after reporting an unreadable container file
+ * @returns The plan, or `ok: false` after reporting an unreadable container file or an edited
+ *   `.dockerignore` that does not list `envFile`
  */
 export async function planMemberEnvFileRecord(
   deps: IEnvPlanningDependencies,
@@ -618,9 +735,14 @@ export async function planMemberEnvFileRecord(
         contents: renderWorkspaceManifest(next),
       }
     : undefined;
+  const refused = { ok: false, manifest: next, recorded, files: [] };
+  if (
+    envFile !== undefined &&
+    !(await imagesLeaveOutSecretFile(deps, workspace.root, workspace.member.name, envFile))
+  )
+    return refused;
   const files: GeneratedFile[] = [];
-  if (!(await planRenderedContainerFiles(deps, workspace.root, next, files)))
-    return { ok: false, manifest: next, recorded, files: [] };
+  if (!(await planRenderedContainerFiles(deps, workspace.root, next, files))) return refused;
   return {
     ok: true,
     manifest: next,
@@ -702,6 +824,114 @@ function isManifestRecord(value: unknown): value is WorkspaceManifest {
 }
 
 /**
+ * The workspace manifest this run will leave: the one it already plans to write, else the one on
+ * disk.
+ *
+ * @returns The manifest, or `undefined` after reporting planned text that is not one
+ */
+function plannedManifest(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  edits: readonly GeneratedFile[],
+): WorkspaceManifest | undefined {
+  const pending = edits.find((edit) => edit.path === joinPath(workspace.root, WORKSPACE_MANIFEST));
+  if (pending === undefined) return workspace.manifest;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(pending.contents);
+  } catch {
+    deps.error(
+      `Cannot record the ignored files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
+    );
+    return undefined;
+  }
+  if (isManifestRecord(parsed)) return parsed;
+  deps.error(
+    `Cannot record the ignored files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
+  );
+  return undefined;
+}
+
+/** Plans the workspace manifest, replacing an edit this run already holds for it. */
+function planManifest(
+  workspace: IWorkspaceEnvFileMember,
+  manifest: WorkspaceManifest,
+  edits: GeneratedFile[],
+): void {
+  const path = joinPath(workspace.root, WORKSPACE_MANIFEST);
+  const pending = edits.find((edit) => edit.path === path);
+  const edit = { path, contents: renderWorkspaceManifest(manifest) };
+  if (pending === undefined) edits.push(edit);
+  else edits.splice(edits.indexOf(pending), 1, edit);
+}
+
+/**
+ * Keeps a member's custom dotenv file out of its image, among the edits a run already holds.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param envFile - The dotenv path relative to the member, which the generated rules do not cover
+ * @param edits - The run's planned files
+ * @returns `false` after reporting why it cannot, so the run must stop before anything is written
+ */
+export async function planMemberEnvFile(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  envFile: string,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const { name } = workspace.member;
+  if (!(await imagesLeaveOutSecretFile(deps, workspace.root, name, envFile))) return false;
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
+  const paths = manifest.members.find((member) => member.name === name)?.envFilePaths ?? [];
+  if (paths.includes(envFile)) return true;
+  const next: WorkspaceManifest = {
+    ...manifest,
+    members: manifest.members.map((member) =>
+      member.name === name ? { ...member, envFilePaths: [...paths, envFile] } : member,
+    ),
+  };
+  planManifest(workspace, next, edits);
+  return await planRenderedContainerFiles(deps, workspace.root, next, edits);
+}
+
+/**
+ * Gives a member a PostgreSQL server in the workspace's local stack, and records it so every later
+ * render keeps it.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param edits - The run's planned files
+ * @returns `false` after reporting why it cannot, so the run must stop before anything is written
+ */
+export async function planMemberPostgres(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
+  const { name } = workspace.member;
+  const service = memberPostgresService(name);
+  if (manifest.members.some((member) => member.name === service)) {
+    deps.error(
+      `The database of ${name} would run as the Compose service "${service}", which is already a member's name. Nothing was written.`,
+    );
+    return false;
+  }
+  const next: WorkspaceManifest = {
+    ...manifest,
+    members: manifest.members.map((member) =>
+      member.name === name ? { ...member, postgres: true } : member,
+    ),
+  };
+  if (manifest.members.some((member) => member.name === name && member.postgres !== true))
+    planManifest(workspace, next, edits);
+  return await planRenderedContainerFiles(deps, workspace.root, next, edits);
+}
+
+/**
  * Records a member's database files in its `deploy.dockerignore` and regenerates
  * the root container artifacts that read it.
  *
@@ -719,7 +949,8 @@ function isManifestRecord(value: unknown): value is WorkspaceManifest {
  *
  * @param deps - The filesystem and error sink
  * @param workspace - The workspace root, its manifest and the member
- * @param files - The database file paths, relative to the member's directory
+ * @param entries - The ignore patterns, relative to the member's directory
+ * @param reason - Why they are left out, for the printed line
  * @param dryRun - Whether this is a plan only, so nothing may say it "Added" anything
  * @param edits - The run's planned files; a pending manifest or container-file
  *   edit is the base extended and the one replaced
@@ -727,42 +958,19 @@ function isManifestRecord(value: unknown): value is WorkspaceManifest {
  *   used, so the run must stop before anything is written
  * @since 0.15.0
  */
-export async function planMemberDatabaseIgnores(
+export async function planMemberIgnores(
   deps: IEnvPlanningDependencies,
   workspace: IWorkspaceEnvFileMember,
-  files: readonly string[],
+  entries: readonly string[],
+  reason: string,
   dryRun: boolean,
   edits: GeneratedFile[],
 ): Promise<boolean> {
-  const manifestPath = joinPath(workspace.root, WORKSPACE_MANIFEST);
-  const pending = edits.find((edit) => edit.path === manifestPath);
-  let manifest = workspace.manifest;
-  if (pending !== undefined) {
-    // The pending edit's rendered text is what this run writes, so the member's
-    // rules extend it rather than the manifest on disk, which lacks the change.
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(pending.contents);
-    } catch {
-      deps.error(
-        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
-      );
-      return false;
-    }
-    if (!isManifestRecord(parsed)) {
-      deps.error(
-        `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
-      );
-      return false;
-    }
-    manifest = parsed;
-  }
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
   const member = manifest.members.find((entry) => entry.name === workspace.member.name);
   const existing = member?.deploy?.dockerignore ?? [];
-  const wanted: string[] = [];
-  for (const file of files)
-    for (const entry of [file, `${file}-*`]) if (!wanted.includes(entry)) wanted.push(entry);
-  const missing = wanted.filter((entry) => !existing.includes(entry));
+  const missing = [...new Set(entries)].filter((entry) => !existing.includes(entry));
   const recorded = member !== undefined && missing.length > 0;
   const next: WorkspaceManifest = recorded
     ? {
@@ -775,12 +983,10 @@ export async function planMemberDatabaseIgnores(
       }
     : manifest;
   if (recorded) {
-    const edit = { path: manifestPath, contents: renderWorkspaceManifest(next) };
-    if (pending === undefined) edits.push(edit);
-    else edits.splice(edits.indexOf(pending), 1, edit);
+    planManifest(workspace, next, edits);
     if (!dryRun)
       deps.log(
-        `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: it is the local SQLite database.`,
+        `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: ${reason}.`,
       );
   }
   return await planRenderedContainerFiles(deps, workspace.root, next, edits);

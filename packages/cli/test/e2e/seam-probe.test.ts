@@ -546,7 +546,7 @@ try {
       expect(result['middlewareHeader']).toMatch(/^widget;dur=\d+\.\d$/);
       // The module answers in whichever style this host generates: the M58
       // decorated aggregate, or the M65 functional route module.
-      expect(result['module']).toEqual({ status: 200, body: '{"items":[]}' });
+      expect(result['module']).toEqual({ status: 200, body: '{"items":[],"total":0}' });
       // The generated plugin registered its capability token.
       expect(result['pluginToken']).toBe('widget');
       // Both indicators were handed to HealthPlugin({ indicators }).
@@ -631,7 +631,7 @@ try {
     // The HTTP and DI results the class-based arm already asserts.
     expect(result['route']).toEqual({ status: 200, body: '{"items":[]}' });
     expect(result['middlewareHeader']).toMatch(/^widget;dur=\d+\.\d$/);
-    expect(result['module']).toEqual({ status: 200, body: '{"items":[]}' });
+    expect(result['module']).toEqual({ status: 200, body: '{"items":[],"total":0}' });
     expect(result['pluginToken']).toBe('widget');
     expect(result['healthChecks']).toContain('widget');
     expect(result['metricDeclared']).toBe(true);

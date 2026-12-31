@@ -59,7 +59,8 @@ const SCRATCH_DIR = '.tmp/package-readme-fences';
 const READMES: Readonly<Record<string, number>> = {
   // M149: +2 for the signed-upload and image-variant recipe fences (the
   // browser multipart fence is a ```js fence the engine skips).
-  'packages/storage-plugin/README.md': 5,
+  // 0.15.0: +2 for the operations and the download-name examples.
+  'packages/storage-plugin/README.md': 7,
   // M93b: +4 for the integration-event producer/consumer, correlation,
   // dual-publish and domain-mapping examples.
   // M107: +3 for the outbox usage, the backend mappings and the Workers wiring.
@@ -87,7 +88,7 @@ const READMES: Readonly<Record<string, number>> = {
   // production" and a broken one would be worse than none.
   'packages/diagnostics-plugin/README.md': 3,
   'packages/grpc-plugin/README.md': 4,
-  'packages/graphql-plugin/README.md': 6,
+  'packages/graphql-plugin/README.md': 7,
   // M70n: every README the documentation workstream touched, folded into this
   // gate rather than a second one (plan §3.16). Counts are pinned so a fence
   // added later cannot slip past unclassified.
@@ -151,8 +152,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
   'packages/validation-plugin/README.md': 5,
   'packages/sse-plugin/README.md': 6,
-  'packages/websocket-plugin/README.md': 11,
-  'packages/realtime-backplane-plugin/README.md': 3,
+  'packages/websocket-plugin/README.md': 12,
+  'packages/realtime-backplane-plugin/README.md': 4,
   // Resilience policies for per-request arguments: +1 for the policy()/execute
   // example in Usage.
   'packages/resilience-plugin/README.md': 3,
@@ -193,7 +194,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M102: +1 for the component-template example rendered through the view engine.
   // M140e: the Installation bash fence is skipped, so it adds no compilable
   // fence. M149: +2 for the interceptors and the mail-events examples.
-  'packages/mail-plugin/README.md': 6,
+  // 0.15.0: +3 for the addresses, the SMTP encryption and the templates.
+  'packages/mail-plugin/README.md': 9,
   'packages/metrics-plugin/README.md': 2,
   // +1 for the chosen-name-server resolver example.
   // M149: +1 for the transferable() task-module example.
@@ -213,7 +215,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
   // examples move to the CLI guide pages.
   'packages/cli/README.md': 1,
-  'packages/cloudflare-plugin/README.md': 11,
+  'packages/cloudflare-plugin/README.md': 14,
   'packages/cqrs-plugin/README.md': 2,
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table

@@ -29,9 +29,12 @@ import type {
 } from '@setu-ts/common';
 import {
   ABNORMAL_CLOSURE,
+  closeWebSocket,
+  exposeBufferedAmount,
   normalizeFrame,
   toTransportError,
 } from '../shared/web-socket-transport.ts';
+import { refuseWebSocket } from '../shared/websocket-upgrade.ts';
 
 // Hoisted decoder — avoids a per-message allocation on the hot path, matching
 // the shared fetch mapping (AI_GUIDELINES §14).
@@ -50,6 +53,16 @@ const decoder = new TextDecoder();
 export interface WsSocketLike {
   /** Numeric ready state, matching the web WebSocket API's values. */
   readonly readyState: number;
+  /**
+   * Bytes waiting to be written.
+   * @since 0.15.0
+   */
+  readonly bufferedAmount?: number;
+  /**
+   * Sends a protocol ping.
+   * @since 0.15.0
+   */
+  ping?(): void;
   /**
    * Sends a text or binary frame.
    *
@@ -258,7 +271,7 @@ export function toWsReadyState(state: number): WebSocketReadyState {
  * @since 0.2.0
  */
 export function createWsTransport(socket: WsSocketLike): IWebSocketTransport {
-  return {
+  const transport: IWebSocketTransport = {
     // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return toWsReadyState(socket.readyState);
@@ -267,9 +280,12 @@ export function createWsTransport(socket: WsSocketLike): IWebSocketTransport {
       socket.send(data);
     },
     close(code?: number, reason?: string): void {
-      socket.close(code, reason);
+      closeWebSocket(socket, code, reason);
     },
   };
+  exposeBufferedAmount(transport, socket);
+  if (socket.ping !== undefined) transport.ping = () => socket.ping?.();
+  return transport;
 }
 
 /**
@@ -307,6 +323,9 @@ export function bindWsSocketToSink(socket: WsSocketLike, sink: WebSocketEventSin
     sink.onError(toTransportError(args[0]));
   });
 
+  if (sink.onPong !== undefined) {
+    socket.on('pong', () => sink.onPong?.());
+  }
   sink.onOpen(createWsTransport(socket));
 }
 
@@ -534,6 +553,15 @@ export class NodeUpgradeCoordinator {
     if (this.#module === null) {
       this.#module = await loadWsModule();
     }
+    if (
+      typeof socket === 'object' &&
+      socket !== null &&
+      'destroyed' in socket &&
+      socket.destroyed === true
+    ) {
+      refuseWebSocket(sink, 'Handshake refused');
+      return;
+    }
     const limit = sink.maxMessageBytes;
     let server = this.#servers.get(limit);
     if (server === undefined) {
@@ -545,10 +573,17 @@ export class NodeUpgradeCoordinator {
       this.#servers.set(limit, server);
     }
 
+    let bound = false;
     this.#pendingProtocol = protocol;
-    server.handleUpgrade(incoming, socket, head, (ws) => {
-      bindWsSocketToSink(ws, sink);
-    });
+    try {
+      server.handleUpgrade(incoming, socket, head, (ws) => {
+        bound = true;
+        bindWsSocketToSink(ws, sink);
+      });
+    } finally {
+      this.#pendingProtocol = undefined;
+    }
+    if (!bound) refuseWebSocket(sink, 'Handshake refused');
   }
 
   /** Shuts down the `ws` server, when one was ever created. */

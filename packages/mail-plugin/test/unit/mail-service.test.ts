@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Component, IViewEngine } from '@setu-ts/common';
+import type { Component, IViewEngine, MailSendResult } from '@setu-ts/common';
 
 import { MailService } from '../../src/services/mail-service.ts';
 import type { MailServiceOptions } from '../../src/services/mail-service.ts';
-import { TemplateEngine } from '../../src/templates/template-engine.ts';
+import { type RenderedTemplate, TemplateEngine } from '../../src/templates/template-engine.ts';
 import type { MailProvider, OutgoingMail } from '../../src/interfaces/index.ts';
 
 /** Records every message handed to the provider, in order. */
@@ -19,9 +19,9 @@ class RecordingProvider implements MailProvider {
   isReady(): boolean {
     return true;
   }
-  send(message: OutgoingMail): Promise<void> {
+  send(message: OutgoingMail): Promise<MailSendResult> {
     this.sent.push(message);
-    return Promise.resolve();
+    return Promise.resolve({ rejected: [] });
   }
 }
 
@@ -43,7 +43,6 @@ describe('MailService.send', () => {
       ].map((value): [string, unknown] => ['filename', value]),
       ...[null, 1, {}, []].map((value): [string, unknown] => ['content', value]),
       ...[
-        'text/plain; charset=utf-8',
         'bad',
         '',
         1,
@@ -56,6 +55,23 @@ describe('MailService.send', () => {
         'MESSAGE/rfc822',
         'multipart/mixed',
         'Multipart/alternative',
+        // Parameters: only `charset` on a `text/*` type (and `method` on
+        // `text/calendar`), one token, spaces only directly after `;`.
+        'text/plain; charset=utf-8; disposition=inline',
+        'text/plain; charset=utf-16',
+        'text/calendar; method=REQUEST; disposition=REQUEST',
+        // A parameter given twice refuses the value, in any case.
+        'text/calendar; charset=utf-8; charset=utf-8',
+        'text/plain; charset=utf-8; CHARSET=utf-8',
+        'text/calendar; CHARSET=utf-8; charset=utf-8',
+        'text/calendar; method=REQUEST; METHOD=PUBLISH',
+        'image/png; charset=utf-8',
+        'application/pdf; method=REQUEST',
+        'text/plain; charset = utf-8',
+        'text/plain; charset=utf-8 ',
+        'text/plain;charset="utf-8"',
+        'text/plain ;; charset=utf-8',
+        'text/plain; charset=utf-8;extra=1',
       ].map((value): [string, unknown] => ['contentType', value]),
       ...[
         '',
@@ -146,11 +162,47 @@ describe('MailService.send', () => {
         message.attachments.map((a) => ({
           ...a,
           content: typeof a.content === 'string' ? new TextEncoder().encode(a.content) : a.content,
+          // String content is UTF-8, so a text/* type announces it.
+          ...(a.contentType === 'text/plain' ? { contentType: 'text/plain; charset=utf-8' } : {}),
         })),
       );
       expect(provider.sent.at(-1)!.from).toBe('nondefault@x.com');
     }
     expect(message.attachments[0]!.content).toBe('é🙂');
+  });
+  it('resolves the contentType of string content: text/* gets utf-8, a filename maps a text/* type, others stay bare', async () => {
+    const provider = new RecordingProvider();
+    const svc = new MailService(provider, new TemplateEngine({ file: { text: 'body' } }), {
+      defaultFrom: 'nondefault@x.com',
+    });
+    await svc.send({
+      to: 'to@x.com',
+      subject: 'file',
+      attachments: [
+        // text/* without a charset is given `; charset=utf-8` (any case).
+        { filename: 'a.ics', content: 'x', contentType: 'TEXT/CALENDAR' },
+        { filename: 'b.md', content: 'x', contentType: 'text/calendar; method=REQUEST' },
+        { filename: 'c.txt', content: 'x' },
+        // The filename maps to a text/* type, which already carries the charset.
+        { filename: 'd.md', content: 'x' },
+        // Non-text mappings and unknown names leave the field out.
+        { filename: 'e.json', content: 'x' },
+        { filename: 'no-extension', content: 'x' },
+        // Byte content passes through as given, and stays unnamed without one.
+        { filename: 'f.png', content: new Uint8Array([0]), contentType: 'image/png' },
+        { filename: 'g.bin', content: new Uint8Array([1]) },
+      ],
+    });
+    expect(provider.sent[0]?.attachments?.map((attachment) => attachment.contentType)).toEqual([
+      'TEXT/CALENDAR; charset=utf-8',
+      'text/calendar; method=REQUEST; charset=utf-8',
+      'text/plain; charset=utf-8',
+      'text/markdown; charset=utf-8',
+      undefined,
+      undefined,
+      'image/png',
+      undefined,
+    ]);
   });
   it('uses the per-message from when present', async () => {
     const provider = new RecordingProvider();
@@ -208,6 +260,87 @@ describe('MailService.sendTemplate', () => {
     await expect(svc.sendTemplate('welcome', { to: 'u@x.com', subject: 'W' }, {})).rejects.toThrow(
       'Unknown template variable',
     );
+    expect(provider.sent).toHaveLength(0);
+  });
+
+  it('does not fill in a template subject the message replaces', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine(
+      {
+        plain: { text: 'Hi', subject: 'Welcome, {{ name }}!' },
+        component: { view: () => 'Hi', subject: 'Welcome, {{ name }}!' },
+      },
+      { render: () => 'Hi' } as unknown as IViewEngine,
+    );
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    for (const template of ['plain', 'component']) {
+      await svc.sendTemplate(template, { to: 'u@x.com', subject: 'Own' }, {});
+      await expect(svc.sendTemplate(template, { to: 'u@x.com' }, {})).rejects.toThrow(
+        'Unknown template variable',
+      );
+      await expect(engine.render(template, {})).rejects.toThrow('Unknown template variable');
+    }
+    expect(provider.sent.map((mail) => mail.subject)).toEqual(['Own', 'Own']);
+  });
+
+  it('renders through a render of the engine’s own, whatever subject the message has', async () => {
+    class OwnEngine extends TemplateEngine {
+      override render(name: string): Promise<RenderedTemplate> {
+        return Promise.resolve({ text: `own ${name}`, subject: 'Template' });
+      }
+    }
+    const provider = new RecordingProvider();
+    const svc = new MailService(provider, new OwnEngine(), { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate('a', { to: 'u@x.com', subject: 'Own' }, {});
+    await svc.sendTemplate('b', { to: 'u@x.com' }, {});
+    expect(provider.sent.map((mail) => [mail.text, mail.subject])).toEqual([
+      ['own a', 'Own'],
+      ['own b', 'Template'],
+    ]);
+  });
+
+  it('uses the template subject, filled in, when the message gives none', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({
+      welcome: { text: 'Hi {{ user.name }}', subject: 'Welcome, {{ user.name }}!' },
+    });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate('welcome', { to: 'u@x.com' }, { user: { name: 'Ada' } });
+    expect(provider.sent[0]?.subject).toBe('Welcome, Ada!');
+    expect(provider.sent[0]?.text).toBe('Hi Ada');
+  });
+
+  it('keeps the message subject verbatim and never fills it in', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({
+      welcome: { text: 'Hi {{ name }}', subject: 'Template {{ name }}' },
+    });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate(
+      'welcome',
+      { to: 'u@x.com', subject: 'Literal {{ name }}' },
+      { name: 'Ada' },
+    );
+    expect(provider.sent[0]?.subject).toBe('Literal {{ name }}');
+  });
+
+  it('refuses when neither the message nor the template gives a subject', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({ welcome: { text: 'Hi' } });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await expect(svc.sendTemplate('welcome', { to: 'u@x.com' }, {})).rejects.toThrow(
+      'Mail subject must be a string; received undefined',
+    );
+    expect(provider.sent).toHaveLength(0);
+  });
+
+  it('still refuses a non-string subject from the message', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({ welcome: { text: 'Hi', subject: 'Template' } });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await expect(
+      svc.sendTemplate('welcome', { to: 'u@x.com', subject: 42 as never }, {}),
+    ).rejects.toThrow('Mail subject must be a string');
     expect(provider.sent).toHaveLength(0);
   });
 });
@@ -327,7 +460,7 @@ describe('MailService constructor — interceptors and event sink', () => {
       const plain = new MailService(new RecordingProvider(), engine(), options);
       await expect(
         plain.send({ from: 'a@x.com', to: 'b@x.com', subject: 'Hello', text: 'body' }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ rejected: [] });
     }
   });
 });

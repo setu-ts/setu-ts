@@ -170,7 +170,7 @@ AuthPlugin({
       const user = await users.findByEmail(email);
       const ok = await hasher.verify(user?.passwordHash, password);
       if (user === null || !ok) return null;
-      // A hash made with fewer iterations than configured is replaced now.
+      // A hash of another algorithm or a lower cost is replaced now.
       if (hasher.needsRehash(user.passwordHash)) {
         await users.savePasswordHash(user.id, await hasher.hash(password));
       }
@@ -180,11 +180,11 @@ AuthPlugin({
 });
 ```
 
-Allow 82 characters for a `PasswordHasher` hash. Its only algorithm, PBKDF2-SHA256, needs 80
-characters at the default 600,000 iterations, 81 at seven digits, and 82 at 10,000,000.
+New hashes use scrypt. Allow 100 characters for a stored hash: a scrypt hash takes 83, and a PBKDF2
+hash of an earlier version 80 to 82.
 
-The time is the same only when every stored hash was made with the configured `iterations`, so
-replace older hashes as shown after raising the number.
+The time is the same only when every stored hash has the configured algorithm and cost, so replace
+older hashes as shown.
 [Limit sign-in attempts for one account](./auth-limits-events.md#limit-sign-in-attempts-for-one-account)
 shows the rate limits for this route.
 

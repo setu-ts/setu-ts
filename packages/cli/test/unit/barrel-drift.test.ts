@@ -29,7 +29,7 @@ it('X91-3 accepts fresh flat and module barrels and detects deleted registration
       },
       { controller: ['inventory'] },
       renderFunctionalModuleIndex(deriveNames('shop'), { controller: ['inventory'] }),
-      '  registerInventoryRoutes(router, services);',
+      '  registerInventoryRoutes,\n',
     ],
     [
       'src/modules/shop/index.ts',
@@ -43,7 +43,7 @@ it('X91-3 accepts fresh flat and module barrels and detects deleted registration
       renderClassModuleIndex(deriveNames('shop'), {
         [FUNCTION_CONTROLLER_ARTIFACTS]: ['inventory'],
       }),
-      '  registerInventoryRoutes(router, services);',
+      '  registerInventoryRoutes,\n',
     ],
   ] as const) {
     expect(

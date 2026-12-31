@@ -45,14 +45,18 @@
   },
   "devDependencies": {
     "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/http-security-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
     "@types/node": "^24",
     "@types/ws": "^8.18.2",
     "typescript": "6.0.3",
     "vitest": "5.0.3",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "zod": "^4.6.6"
   }
 }

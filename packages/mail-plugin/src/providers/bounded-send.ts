@@ -146,6 +146,31 @@ export function toAnsweredFault(
 }
 
 /**
+ * Whether a rejection is the multi-address connect failure nodemailer 10.6.8
+ * was measured to give: an `AggregateError` with `code: 'ESOCKET'`,
+ * `command: 'CONN'`, no `syscall` and a non-empty `errors` list in which
+ * every entry failed on `connect`. Read defensively: a malformed `errors`
+ * member, an empty list, or any entry that did not fail on `connect` is not
+ * this shape.
+ *
+ * @param error - The rejection
+ * @returns Whether every entry of its `errors` list failed on `connect`
+ */
+export function isAggregateConnectFailure(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const shape = error as { readonly code?: unknown; readonly command?: unknown };
+  if (shape.code !== 'ESOCKET' || shape.command !== 'CONN') return false;
+  const errors = (error as { readonly errors?: unknown }).errors;
+  if (!Array.isArray(errors) || errors.length === 0) return false;
+  return errors.every(
+    (entry) =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      (entry as { readonly syscall?: unknown }).syscall === 'connect',
+  );
+}
+
+/**
  * Classifies a failed SMTP send from the error shapes nodemailer 10.6.8 was
  * measured to give.
  *
@@ -153,13 +178,16 @@ export function toAnsweredFault(
  * one lost before it, so every connection lost after it opened is a `504`, one
  * lost during the TLS handshake included. An untrusted certificate, a plain port or a port that
  * is not one (`originalCode` says which) is a configuration mistake and stays
- * as it is.
+ * as it is. When encryption was required and the server offers no STARTTLS
+ * upgrade (`ETLS`/`STARTTLS`, without a `4yz` answer), the send is refused
+ * with the encryption message instead of the raw rejection.
  *
  * @param error - The rejection
  * @param notSent - Whether it is known to have failed before the first command
+ * @param requireTls - Whether the built transport required encryption
  * @returns The error to throw
  */
-export function toSmtpError(error: unknown, notSent: boolean): Error {
+export function toSmtpError(error: unknown, notSent: boolean, requireTls = false): Error {
   const label = 'mail-plugin (smtp): send';
   const shape = (typeof error === 'object' && error !== null ? error : {}) as {
     readonly code?: unknown;
@@ -169,21 +197,37 @@ export function toSmtpError(error: unknown, notSent: boolean): Error {
     readonly originalCode?: unknown;
     readonly responseCode?: unknown;
   };
-  if (typeof shape.responseCode === 'number') {
-    return shape.responseCode >= 400 && shape.responseCode < 500
-      ? new BackendUnavailableError(label, { cause: error })
-      : toMailError(error, 'smtp');
-  }
-  if (notSent || shape.code === 'EDNS') {
+  if (
+    typeof shape.responseCode === 'number' &&
+    shape.responseCode >= 400 &&
+    shape.responseCode < 500
+  ) {
     return new BackendUnavailableError(label, { cause: error });
   }
+  if (requireTls && shape.code === 'ETLS' && shape.command === 'STARTTLS') {
+    return new Error(
+      'mail-plugin (smtp): the server offers no encryption (STARTTLS), so the mail was not sent. Use secure: true for a TLS port, or requireTls: false to send without encryption.',
+      { cause: error },
+    );
+  }
+  if (typeof shape.responseCode === 'number') {
+    return toMailError(error, 'smtp');
+  }
+  if (notSent || shape.code === 'EDNS' || isAggregateConnectFailure(error)) {
+    return new BackendUnavailableError(label, { cause: error });
+  }
+  // The pool giving up ("Reached maximum number of retries after connection
+  // was closed") rejects with `ECONNECTION` and no `command` at all; like a
+  // lost connection it may have followed the message body.
   const lost =
-    shape.command === 'CONN' &&
-    ((shape.code === 'ECONNECTION' && shape.originalCode !== 'ERR_SOCKET_BAD_PORT') ||
-      (shape.code === 'ESOCKET' &&
-        (typeof shape.syscall === 'string' ||
-          shape.originalCode === 'ECONNRESET' ||
-          shape.originalCode === 'EPIPE')));
+    (shape.code === 'ECONNECTION' &&
+      (shape.command === 'CONN' || shape.command === undefined) &&
+      shape.originalCode !== 'ERR_SOCKET_BAD_PORT') ||
+    (shape.command === 'CONN' &&
+      shape.code === 'ESOCKET' &&
+      (typeof shape.syscall === 'string' ||
+        shape.originalCode === 'ECONNRESET' ||
+        shape.originalCode === 'EPIPE'));
   if (lost) return new BackendOutcomeUnknownError(label, { cause: error });
   return toMailError(error, 'smtp');
 }

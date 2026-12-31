@@ -6,6 +6,7 @@
  * @module
  */
 import {
+  contentTypeFor,
   createCachedProbe,
   describeError,
   describeValueKind,
@@ -15,12 +16,20 @@ import {
   type MailEvent,
   type MailInterceptor,
   type MailMessage,
+  type MailSendResult,
+  parseMailAddress,
   type ProbeTiming,
   serializeError,
 } from '@setu-ts/common';
 import type { MailProvider, OutgoingMail } from '../interfaces/index.ts';
-import { checks } from '../option-checks.ts';
-import type { RenderedTemplate, TemplateEngine } from '../templates/template-engine.ts';
+import { checks, readDefaultFrom } from '../option-checks.ts';
+import { readSendResult } from '../providers/send-result.ts';
+import { splitContentType } from '../providers/content-type.ts';
+import {
+  renderBodies,
+  type RenderedTemplate,
+  type TemplateEngine,
+} from '../templates/template-engine.ts';
 
 /**
  * Options for {@linkcode MailService}.
@@ -78,21 +87,152 @@ export interface MailServiceOptions {
 /** The attachment shape every provider receives: validated, text encoded to bytes. */
 type ResolvedAttachment = NonNullable<OutgoingMail['attachments']>[number];
 
-/** Header-safe MIME type without parameters. */
-const CONTENT_TYPE = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/;
 /** Composite types: a provider embeds them as nested MIME structure, not as a file. */
 const COMPOSITE_TYPE = /^(?:message|multipart)\//i;
 /** Header-safe content id: no angle brackets, whitespace or controls. */
 const CONTENT_ID = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.@-]+$/;
 
+/** A header name: an RFC 5322 field name. */
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+/** A header value: no control character and no Unicode line separator. */
+const HEADER_VALUE = /^[^\p{Cc}\u2028\u2029]*$/u;
+
 /**
- * The one line a rejecting mail event sink produces: fixed text, never the
- * event itself.
+ * The header names the message itself sets, compared in lower case; every
+ * name starting with `content-` is reserved as well.
  */
+const RESERVED_HEADERS: ReadonlySet<string> = new Set([
+  'from',
+  'sender',
+  'to',
+  'cc',
+  'bcc',
+  'reply-to',
+  'subject',
+  'date',
+  'message-id',
+  'mime-version',
+  'return-path',
+]);
+
+/** The one line a rejecting mail event sink produces: fixed text, never the event itself. */
 const SINK_FAILURE_WARNING = 'A mail event sink failed; the send outcome is unaffected';
+
+/**
+ * The one line a send with refused recipients produces: fixed text, never an
+ * address.
+ */
+const REJECTED_RECIPIENTS_WARNING =
+  'The mail server refused some recipients; the others were sent the message';
 
 /** The largest recipient or attachment list copied into an event envelope. */
 const MAX_ENVELOPE_LIST_LENGTH = 1000;
+
+/**
+ * Checks one attachment's `contentType` and resolves it for the content it
+ * carries. The grammar is a header-safe type/subtype — composite refused —
+ * then optionally parameters: `charset=<token>` alone on a `text/*` type, and
+ * on `text/calendar` any of `charset` and `method` in either order, each at
+ * most once, with spaces allowed only directly after `;`.
+ *
+ * When the attachment's content is a STRING its bytes are UTF-8, so a
+ * `charset` other than `utf-8` refuses, a `text/*` type without `charset` is
+ * given `; charset=utf-8`, and with no `contentType` the filename's mapped
+ * type (from `contentTypeFor`) is used when it is a `text/*` type. Byte
+ * content is passed on as given.
+ *
+ * @param value - The attachment's `contentType`, or `undefined` when absent
+ * @param filename - The attachment's filename, read only for string content
+ * @returns The `contentType` every provider receives, or `undefined` to
+ *   refuse the given value, or to leave the field out
+ */
+function resolveContentType(
+  value: string | undefined,
+  filename: string | undefined,
+): string | undefined {
+  if (value === undefined) {
+    // String content is text; a filename that maps to a text/* type already
+    // carries `charset=utf-8` and announces it. Any other mapping (JSON,
+    // images, unknown names) stays unnamed.
+    if (filename === undefined) return undefined;
+    const mapped = contentTypeFor(filename);
+    return mapped.startsWith('text/') ? mapped : undefined;
+  }
+  const parts = splitContentType(value);
+  if (parts === undefined || COMPOSITE_TYPE.test(parts.type)) return undefined;
+  const type = parts.type.toLowerCase();
+  const names = [...parts.parameters.keys()];
+  // Parameters are a `text/*` privilege: `charset` alone elsewhere, and on a
+  // calendar part either `charset` or `method`. A name given twice already
+  // refused the value in `splitContentType`.
+  if (names.length > 0 && !type.startsWith('text/')) return undefined;
+  if (names.some((name) => name !== 'charset' && (type !== 'text/calendar' || name !== 'method'))) {
+    return undefined;
+  }
+  if (filename === undefined) return value;
+  const charset = parts.parameters.get('charset');
+  if (charset !== undefined && charset.toLowerCase() !== 'utf-8') return undefined;
+  return charset === undefined && type.startsWith('text/') ? `${value}; charset=utf-8` : value;
+}
+
+/**
+ * Copies a message's `headers` into a new plain record, reading each own
+ * enumerable key once, so a later edit by the caller has no effect. The value
+ * must be a plain record — an object literal or a null-prototype record; a
+ * `Map`, a `Date` or a class instance is refused, not read as "no headers". A
+ * name must be an RFC 5322 field name, must not repeat another in lower case,
+ * and must not be one the message itself sets (`from`, `subject`, every
+ * `content-*`, …); a value must be a string with no control character or
+ * Unicode line separator. The record is built with `Object.fromEntries`, so a
+ * `__proto__` entry stays a harmless header.
+ *
+ * @param value - The message's `headers`, or `undefined` when absent
+ * @returns The copied headers, or `undefined` when absent
+ * @throws {TypeError} When the record, a name or a value is invalid — naming
+ *   the header or its position, never its value
+ */
+function resolveHeaders(value: unknown): Readonly<Record<string, string>> | undefined {
+  if (value === undefined) return undefined;
+  // The plain-record rule the option checks use (`checks.record`): an object
+  // literal or a null-prototype record. A `Map`, a `Date` or a class instance
+  // is refused, not read as "no headers". The check is inline because
+  // `checks.record` also applies its text-key rule, which would refuse a
+  // header name before the positional grammar refusal below can name it.
+  const proto: object | null | undefined =
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (Object.getPrototypeOf(value) as object | null)
+      : undefined;
+  if (proto !== null && proto !== Object.prototype) {
+    throw new TypeError(
+      `Mail headers must be a plain record; received ${describeValueKind(value)}`,
+    );
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  const seen = new Set<string>();
+  const pairs: [string, string][] = [];
+  for (const [position, [name, raw]] of entries.entries()) {
+    if (!HEADER_NAME.test(name)) {
+      throw new TypeError(
+        `Mail headers entry ${position} must be a valid header name, made of letters, digits and !#$%&'*+.^_\`|~-`,
+      );
+    }
+    const lower = name.toLowerCase();
+    if (RESERVED_HEADERS.has(lower) || lower.startsWith('content-')) {
+      throw new TypeError(`Mail headers cannot set the header "${lower}"; the message sets it`);
+    }
+    if (seen.has(lower)) {
+      throw new TypeError(`Mail headers sets the header "${lower}" twice (compared without case)`);
+    }
+    seen.add(lower);
+    if (typeof raw !== 'string' || !HEADER_VALUE.test(raw)) {
+      throw new TypeError(
+        `Mail header "${lower}" must be a string with no control character or line separator`,
+      );
+    }
+    pairs.push([name, raw]);
+  }
+  return Object.fromEntries(pairs);
+}
 
 /**
  * Validates attachments and encodes text content to UTF-8 bytes. Each
@@ -132,13 +272,9 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
     )
       refuse('filename', filename);
     if (!(content instanceof Uint8Array) && typeof content !== 'string') refuse('content', content);
-    if (
-      contentType !== undefined &&
-      (typeof contentType !== 'string' ||
-        !CONTENT_TYPE.test(contentType) ||
-        COMPOSITE_TYPE.test(contentType))
-    )
+    if (contentType !== undefined && typeof contentType !== 'string') {
       refuse('contentType', contentType);
+    }
     if (
       contentId !== undefined &&
       (typeof contentId !== 'string' ||
@@ -147,11 +283,18 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
         !CONTENT_ID.test(contentId))
     )
       refuse('contentId', contentId);
+    const resolvedType = resolveContentType(
+      contentType as string | undefined,
+      typeof content === 'string' ? (filename as string) : undefined,
+    );
+    if (contentType !== undefined && resolvedType === undefined) {
+      refuse('contentType', contentType);
+    }
     return {
       filename: filename as string,
       content:
         typeof content === 'string' ? new TextEncoder().encode(content) : (content as Uint8Array),
-      ...(contentType === undefined ? {} : { contentType: contentType as string }),
+      ...(resolvedType === undefined ? {} : { contentType: resolvedType }),
       ...(contentId === undefined ? {} : { contentId: contentId as string }),
     };
   });
@@ -239,14 +382,14 @@ export class MailService implements IMailer {
    * @param templates - The template engine (built from plugin options)
    * @param options - Default sender, interceptors, the event sink and the
    *   sink-failure logger
-   * @throws {TypeError} When `defaultFrom` is not non-empty text with clean
-   *   edges, `interceptors` is not a list of functions, or a present
-   *   `onEvent` is no function
+   * @throws {TypeError} When `defaultFrom` is present and is not one address,
+   *   `interceptors` is not a list of functions, or a present `onEvent` is no
+   *   function
    */
   constructor(provider: MailProvider, templates: TemplateEngine, options?: MailServiceOptions) {
     this.#provider = provider;
     this.#templates = templates;
-    this.#defaultFrom = checks.text('defaultFrom', options?.defaultFrom);
+    this.#defaultFrom = readDefaultFrom(options?.defaultFrom);
     this.#probe = buildProbe(provider, options?.probeTiming);
     // Checked at construction, so a directly built service refuses an
     // interceptor or sink that can never run, instead of failing at the first
@@ -260,48 +403,81 @@ export class MailService implements IMailer {
   /**
    * Sends an email, resolving `from` from the message or the configured default.
    *
+   * A message the server refused for SOME recipients resolves, and the refused
+   * addresses are listed in `rejected`; a message refused for ALL of them
+   * rejects. A send an interceptor cancelled also resolves, with an empty
+   * `rejected` and no `messageId` — the `cancelled` event tells it apart.
+   *
    * @param message - The message to send
+   * @returns What the provider reported about the message
    * @throws {Error} If an interceptor rejects or returns a value that is
-   *   neither a message nor `false`, no `from` can be resolved, attachments
-   *   are invalid, or the provider rejects it
+   *   neither a message nor `false`, no `from` can be resolved, the message is
+   *   invalid, or the provider rejects it — including when it refused every
+   *   recipient
    */
-  async send(message: MailMessage): Promise<void> {
-    await this.#dispatch(message);
+  send(message: MailMessage): Promise<MailSendResult> {
+    return this.#dispatch(message);
   }
 
   /**
-   * Renders a named template and sends the result. The `subject` is taken
-   * verbatim from `message`; the template supplies the `html`/`text` bodies —
-   * `{{ variable }}` strings, or view components rendered through
-   * `CAPABILITIES.VIEW` with `data` as their props (M102). The rendered message
-   * then takes the SAME interceptor and event path as {@linkcode MailService.send}.
+   * Renders a named template and sends the result. The template supplies the
+   * `html`/`text` bodies — `{{ variable }}` strings, or view components
+   * rendered through `CAPABILITIES.VIEW` with `data` as their props (M102) —
+   * and, when the message gives no `subject`, the template's own `subject`,
+   * filled in from `data` and never HTML-escaped. The message's own subject
+   * wins and is never filled in. The rendered message then takes the SAME
+   * interceptor and event path as {@linkcode MailService.send}, so a finished
+   * subject passes the same check as any other subject.
+   *
+   * Like {@linkcode MailService.send}, a message refused for some recipients
+   * resolves and lists them in `rejected`, a message refused for all of them
+   * rejects, and a cancelled send resolves with an empty `rejected`.
    *
    * @param template - Template name
-   * @param message - Envelope (recipients, subject, optional `from`/`cc`/`bcc`)
+   * @param message - Envelope (recipients, optional `subject`, `from`/`cc`/`bcc`)
    * @param data - Template variables, or the component's props
+   * @returns What the provider reported about the message
    * @throws {Error} If the template is unknown, a string-template variable is
    *   missing, a component throws while rendering — each after emitting the
    *   matching `failed` event with the message envelope — an interceptor
    *   rejects or returns a value that is neither a message nor `false`, no
    *   `from` can be resolved, or the provider rejects the message
+   * @throws {TypeError} If neither the message nor the template gives a subject
    */
   async sendTemplate(
     template: string,
-    message: Omit<MailMessage, 'html' | 'text'>,
+    message: Omit<MailMessage, 'html' | 'text' | 'subject'> & { readonly subject?: string },
     data: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
+  ): Promise<MailSendResult> {
     let rendered: RenderedTemplate;
+    let own: string | undefined;
     try {
-      rendered = await this.#templates.render(template, data);
+      own = message.subject;
+      // A subject the message replaces is not rendered: its placeholders may
+      // name values this call does not pass.
+      rendered =
+        own === undefined || own === null
+          ? await this.#templates.render(template, data)
+          : await renderBodies(this.#templates, template, data);
     } catch (error) {
       // A render failure is a send that never reached the provider, and the
       // lifecycle is still complete: emit `failed` with the caller's message
       // envelope, then rethrow. The envelope read is defensive, so it cannot
-      // replace this error.
-      await this.#emitFailed(message, error);
+      // replace this error; the cast only drops the subject optionality the
+      // envelope already reads as absent.
+      await this.#emitFailed(message as MailMessage, error);
       throw error;
     }
-    await this.#dispatch({ ...message, ...rendered });
+    // The message's subject wins verbatim; the template's only fills in when
+    // the message gives none. Neither present is the same refusal #resolve
+    // gives a subject that is not a string.
+    const subject = own ?? rendered.subject;
+    if (subject === undefined) {
+      const error = new TypeError('Mail subject must be a string; received undefined');
+      await this.#emitFailed(message as MailMessage, error);
+      throw error;
+    }
+    return this.#dispatch({ ...message, ...rendered, subject });
   }
 
   /**
@@ -344,34 +520,43 @@ export class MailService implements IMailer {
   }
 
   /**
-   * Resolves the sender and validates/encodes attachments for every provider.
-   * It runs on the message the interceptors produced, so the snapshot below is
-   * taken after they run, not when `send()` is called. The `from` value
-   * checked first is the one used: it must resolve, and to a primitive string. A present
-   * `subject` must be a primitive string too. A `to` that is neither a string
-   * nor an array, or a `cc`/`bcc` present but not an array, is refused before
-   * anything else is read from it. The message is then copied once, and every
-   * array-valued list on the copy (`to`, `cc`, `bcc`, `attachments`) is
-   * replaced by its frozen dense snapshot (`snapshotList`) before any
-   * per-entry work, so no list the caller can make arbitrarily long, or change
-   * afterwards, reaches `resolveAttachments`, a provider's address join or the
-   * event envelope. A recipient list's entries are checked on its snapshot,
-   * after the hole check: each must be a primitive string.
-   * `resolveAttachments` reads each attachment object's fields once into a new
-   * one; `Uint8Array` content is passed through, not copied.
+   * Resolves the sender and validates recipients, headers and attachments for
+   * every provider. It runs on the message the interceptors produced, so the
+   * snapshot below is taken after they run, not when `send()` is called. The
+   * `from` value checked first is the one used: it must resolve, and to a
+   * primitive string. A present `subject` must be a primitive string too. A
+   * `to` or `replyTo` that is neither a string nor an array, or a `cc`/`bcc`
+   * present but not an array, is refused before anything else is read from it.
+   * The message is then copied once, and every array-valued list on the copy
+   * (`to`, `cc`, `bcc`, `replyTo`, `attachments`) is replaced by its frozen
+   * dense snapshot (`snapshotList`) before any per-entry work, so no list the
+   * caller can make arbitrarily long, or change afterwards, reaches
+   * `resolveAttachments`, a provider's address join or the event envelope. A
+   * recipient list's entries are checked on its snapshot, after the hole
+   * check: each must be a primitive string. `resolveAttachments` reads each
+   * attachment object's fields once into a new one; `Uint8Array` content is
+   * passed through, not copied.
+   *
+   * Every value of `from`, `to`, `cc`, `bcc` and `replyTo` must then satisfy
+   * `parseMailAddress` — one address, alone or as `"Name" <address>` — and is
+   * passed on trimmed; a refusal names the field (and the entry's index in a
+   * list), never the value. `headers` is validated and copied into a new
+   * record (`resolveHeaders`), so a later edit by the caller has no effect.
    *
    * The one message returned is both what the provider receives and what the
-   * `sending`, `sent` and provider `failed` envelope describes: the `from` read
-   * here, the snapshot lists, and the resolved attachment copies, never the
-   * caller's attachment objects. An attachment's envelope `size` is the length
-   * of its bytes when the envelope is built, at send.
+   * `sending`, `sent` and provider `failed` envelope describes: the `from`
+   * read here, the snapshot lists, the copied headers and the resolved
+   * attachment copies, never the caller's attachment objects. An attachment's
+   * envelope `size` is the length of its bytes when the envelope is built, at
+   * send.
    *
    * @returns The provider message
    * @throws {Error} When no `from` can be resolved
-   * @throws {TypeError} When `from` or a present `subject` is not a string, a
-   *   resolved `from` is blank, `to` names no address, a recipient field has
-   *   the wrong shape, a list has holes, a recipient entry is not a string, or
-   *   an attachment is invalid
+   * @throws {TypeError} When `from` or a present `subject`, `html` or `text` is not a string, a
+   *   resolved `from` is blank, `to` names no address, a recipient field or
+   *   `replyTo` has the wrong shape, a list has holes, an entry is not a
+   *   string, an address is not one address, `replyTo` names no address, the
+   *   headers are invalid, or an attachment is invalid
    */
   #resolve(message: MailMessage): OutgoingMail {
     const from: unknown = message.from ?? this.#defaultFrom;
@@ -391,12 +576,25 @@ export class MailService implements IMailer {
     if (subject !== undefined && typeof subject !== 'string') {
       throw new TypeError(`Mail subject must be a string; received ${describeValueKind(subject)}`);
     }
+    // The bodies likewise: each must be text.
+    for (const field of ['html', 'text'] as const) {
+      const body: unknown = envelope[field];
+      if (body !== undefined && typeof body !== 'string') {
+        throw new TypeError(`Mail ${field} must be a string; received ${describeValueKind(body)}`);
+      }
+    }
     // Only a string or an array can be copied into a snapshot; anything else
     // (a `String` or `Set` object, a plain object) would reach the provider
     // uncopied while every envelope reported it as empty.
     const to: unknown = envelope.to;
     if (typeof to !== 'string' && !Array.isArray(to)) {
       throw new TypeError(`Mail to must be a string or a list; received ${describeValueKind(to)}`);
+    }
+    const replyTo: unknown = envelope.replyTo;
+    if (replyTo !== undefined && typeof replyTo !== 'string' && !Array.isArray(replyTo)) {
+      throw new TypeError(
+        `Mail replyTo must be a string or a list; received ${describeValueKind(replyTo)}`,
+      );
     }
     for (const field of ['cc', 'bcc'] as const) {
       const value: unknown = envelope[field];
@@ -414,12 +612,15 @@ export class MailService implements IMailer {
       ...(envelope.bcc === undefined
         ? {}
         : { bcc: snapshotList('bcc', envelope.bcc) as NonNullable<MailMessage['bcc']> }),
+      ...(replyTo === undefined
+        ? {}
+        : { replyTo: snapshotList('replyTo', replyTo) as NonNullable<MailMessage['replyTo']> }),
     };
     // Entries are checked on the snapshots, after the hole check, so a sparse
     // list is refused before any slot is read here. A non-string entry (a
     // `String` object, a nested array, an object with a `toString`) would be
     // stringified by the provider while the envelope left it out.
-    for (const field of ['to', 'cc', 'bcc'] as const) {
+    for (const field of ['to', 'cc', 'bcc', 'replyTo'] as const) {
       const list: unknown = lists[field];
       if (Array.isArray(list) && list.some((entry: unknown) => typeof entry !== 'string')) {
         const atFault = list.find((entry: unknown) => typeof entry !== 'string');
@@ -436,13 +637,51 @@ export class MailService implements IMailer {
     ) {
       throw new TypeError('Mail to must name at least one address');
     }
+    const replyToList: unknown = lists.replyTo;
+    if (Array.isArray(replyToList) && replyToList.length === 0) {
+      throw new TypeError('Mail replyTo must name at least one address');
+    }
+    const headers = resolveHeaders(envelope.headers);
     const listed = attachments === undefined ? undefined : snapshotList('attachments', attachments);
+    // Every address value is checked on its snapshot, after the shape checks,
+    // and passed on trimmed: each must be one address, alone or as
+    // `"Name" <address>`. The refusal names the field — and the entry's index
+    // in a list — never the value. Only a recipient field is told to pass a
+    // list for several people: a message has one sender.
+    const oneAddress = (field: string, value: string, index?: number): string => {
+      if (parseMailAddress(value) === undefined) {
+        throw new TypeError(
+          `Mail ${field}${index === undefined ? '' : ` entry ${index}`} must be one address, ` +
+            'such as a@example.com or "Name" <a@example.com>' +
+            (field === 'from' ? '' : '; pass a list for several people'),
+        );
+      }
+      return value.trim();
+    };
+    // The trimmed list stays frozen, like the snapshot it was read from: the
+    // provider receives a list no later caller edit can change.
+    const trimmedList = (field: string, list: string | readonly string[]): unknown =>
+      typeof list === 'string'
+        ? oneAddress(field, list)
+        : Object.freeze(list.map((entry, index) => oneAddress(field, entry, index)));
     // `from` goes last: the rest spread above read the field a second time,
     // and only the value checked here may reach the provider or the envelope.
     return {
       ...envelope,
-      ...lists,
-      from,
+      to: trimmedList('to', lists.to) as MailMessage['to'],
+      ...(lists.cc === undefined
+        ? {}
+        : { cc: trimmedList('cc', lists.cc) as NonNullable<MailMessage['cc']> }),
+      ...(lists.bcc === undefined
+        ? {}
+        : { bcc: trimmedList('bcc', lists.bcc) as NonNullable<MailMessage['bcc']> }),
+      ...(lists.replyTo === undefined
+        ? {}
+        : {
+            replyTo: trimmedList('replyTo', lists.replyTo) as NonNullable<MailMessage['replyTo']>,
+          }),
+      ...(headers === undefined ? {} : { headers }),
+      from: oneAddress('from', from),
       ...(listed === undefined ? {} : { attachments: resolveAttachments(listed) }),
     };
   }
@@ -455,13 +694,18 @@ export class MailService implements IMailer {
    * each pass either advances `current` or returns/cancels, so it always ends.
    *
    * @param message - The message as the caller (or the template) produced it
+   * @returns What the provider reported, with `rejected` a frozen copy of the
+   *   string entries and `messageId` kept only when a non-empty string; an
+   *   interceptor-cancelled send reports `{ rejected: [] }`. The `sent` event
+   *   carries `rejected` as its own frozen copy, only when some recipients
+   *   were refused
    * @throws {Error} If an interceptor rejects or returns a value that is
    *   neither a message nor `false`, `#resolve` refuses the message, or the
    *   provider rejects it — always after emitting the matching event, and
    *   never with a sink's error in its place: every emit is guarded inside
    *   `#emit`, so a rejecting sink is reported at warn and swallowed.
    */
-  async #dispatch(message: MailMessage): Promise<void> {
+  async #dispatch(message: MailMessage): Promise<MailSendResult> {
     let current = message;
     for (const [index, interceptor] of this.#interceptors.entries()) {
       let outcome: MailMessage | false;
@@ -482,7 +726,10 @@ export class MailService implements IMailer {
       }
       if (outcome === false) {
         await this.#emit({ type: 'cancelled', envelope: this.#envelope(current) });
-        return;
+        // A cancelled send never reached a provider: nothing was refused and
+        // no id was given — the `cancelled` event tells it apart from a
+        // delivered send.
+        return { rejected: [] };
       }
       current = outcome;
     }
@@ -503,7 +750,23 @@ export class MailService implements IMailer {
     const envelope = resolvedEnvelope(mail);
     await this.#emit({ type: 'sending', envelope });
     try {
-      await this.#provider.send(mail);
+      const answer = await this.#provider.send(mail);
+      const result = refusalsAsGiven(mail, readSendResult(answer));
+      // Refused recipients are reported once, at warn, through the injected
+      // logger, before the `sent` event: the send itself succeeded — the
+      // server took the message for everyone else. No address is in the log.
+      this.#warnRejected(result);
+      // The provider delivered the message. Every emit is guarded inside
+      // `#emit`: a sink that rejects on `sent` is reported at warn and
+      // swallowed, so a delivered send stays delivered. The event names the
+      // refused recipients only when there are some, as its own copy — the
+      // envelope still lists everyone the mail was addressed to.
+      await this.#emit({
+        type: 'sent',
+        envelope,
+        ...(result.rejected.length === 0 ? {} : { rejected: Object.freeze([...result.rejected]) }),
+      });
+      return result;
     } catch (error) {
       // The `failed` emit cannot replace this error: #emit guards the sink, so
       // a rejecting sink is reported at warn and swallowed, and `throw error`
@@ -511,10 +774,26 @@ export class MailService implements IMailer {
       await this.#emit({ type: 'failed', envelope, error: serializeError(error).name });
       throw error;
     }
-    // The provider delivered the message. Every emit is guarded inside `#emit`:
-    // a sink that rejects on `sent` is reported at warn and swallowed, so a
-    // delivered send stays delivered.
-    await this.#emit({ type: 'sent', envelope });
+  }
+
+  /**
+   * Reports refused recipients once at `warn` through the injected logger:
+   * the count and, when the provider gave one, the message id — never an
+   * address. A logger that throws is swallowed, so it cannot change the send's
+   * outcome (the same guard `#reportSinkFailure` uses).
+   *
+   * @param result - The normalised provider answer
+   */
+  #warnRejected(result: MailSendResult): void {
+    if (this.#logger === undefined || result.rejected.length === 0) return;
+    const data: Record<string, unknown> = { refused: result.rejected.length };
+    if (result.messageId !== undefined) data.messageId = result.messageId;
+    try {
+      this.#logger.warn(REJECTED_RECIPIENTS_WARNING, data);
+    } catch {
+      // A broken logger leaves no safe channel, and the send must not pay
+      // for it.
+    }
   }
 
   /**
@@ -684,6 +963,45 @@ function resolvedEnvelope(mail: OutgoingMail): MailEnvelope {
     bcc: firstEntries(mail.bcc),
     attachments: resolvedAttachments(mail.attachments),
   });
+}
+
+/** An address with its domain in one spelling, so two forms of it compare equal. */
+function comparable(address: string): string {
+  const at = address.lastIndexOf('@');
+  const domain = address.slice(at + 1);
+  const url = `http://${domain}`;
+  return `${address.slice(0, at)}@${URL.canParse(url) ? new URL(url).hostname : domain}`;
+}
+
+/**
+ * The provider's answer with every refused address spelled as the message
+ * spells it: a mail library rewrites the domain (`EXAMPLE.com`, `bücher.example`).
+ *
+ * @param mail - The message the provider was given
+ * @param result - The provider's answer
+ * @returns The answer in the caller's own spelling
+ * @throws {Error} When every recipient was refused: nobody got the message
+ */
+function refusalsAsGiven(mail: OutgoingMail, result: MailSendResult): MailSendResult {
+  if (result.rejected.length === 0) return result;
+  const given = new Map<string, string>();
+  for (const list of [mail.to, mail.cc ?? [], mail.bcc ?? []]) {
+    for (const value of typeof list === 'string' ? [list] : list) {
+      // Every recipient was parsed by `#resolve` before the provider ran.
+      const { address } = parseMailAddress(value)!;
+      given.set(comparable(address), address);
+    }
+  }
+  const refused = new Set(result.rejected.map(comparable));
+  if ([...given.keys()].every((address) => refused.has(address))) {
+    throw new Error('The mail server refused every recipient');
+  }
+  return {
+    ...result,
+    rejected: Object.freeze(
+      result.rejected.map((address) => given.get(comparable(address)) ?? address),
+    ),
+  };
 }
 
 /**

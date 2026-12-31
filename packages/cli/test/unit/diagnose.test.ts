@@ -543,8 +543,8 @@ it('reports every functional module whose index is missing', async () => {
 it('compares a marked module index and reports a clean structural edit', async () => {
   const rendered = renderFunctionalModuleIndex(deriveNames('orders'), { controller: ['orders'] });
   const edited = rendered.replace(
-    '  registerOrdersRoutes(router, services);',
-    '  extra();\n  registerOrdersRoutes(router, services);',
+    '  for (const register of',
+    '  extra();\n  for (const register of',
   );
   const fs = createFakeFs({
     '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',

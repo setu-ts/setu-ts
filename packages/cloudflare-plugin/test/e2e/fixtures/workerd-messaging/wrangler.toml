@@ -1,0 +1,74 @@
+name = "workerd-messaging"
+main = "index.ts"
+compatibility_date = "2026-12-07"
+compatibility_flags = ["nodejs_compat"]
+
+[[durable_objects.bindings]]
+name = "INBOX"
+class_name = "Inbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Inbox"]
+
+[[queues.producers]]
+queue = "rpc"
+binding = "RPC"
+
+[[queues.consumers]]
+queue = "rpc"
+max_batch_timeout = 0
+max_retries = 0
+
+[[queues.producers]]
+queue = "call-0"
+binding = "CALL_0"
+
+[[queues.consumers]]
+queue = "call-0"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 0
+
+[[queues.producers]]
+queue = "call-1"
+binding = "CALL_1"
+
+[[queues.consumers]]
+queue = "call-1"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 0
+
+[[queues.producers]]
+queue = "call-2"
+binding = "CALL_2"
+
+[[queues.consumers]]
+queue = "call-2"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 0
+
+[[queues.producers]]
+queue = "call-3"
+binding = "CALL_3"
+
+[[queues.consumers]]
+queue = "call-3"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 0
+
+[[queues.producers]]
+queue = "call-4"
+binding = "CALL_4"
+
+[[queues.consumers]]
+queue = "call-4"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 0
+
+[alias]
+"@setu-ts/common" = "../../../../../common/src/index.ts"

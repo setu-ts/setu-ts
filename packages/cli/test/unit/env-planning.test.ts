@@ -19,7 +19,7 @@ import { brokerSpec } from '../../src/workspace/transport.ts';
 import type { GeneratedFile } from '../../src/utils/file-writer.ts';
 import {
   databaseFilePath,
-  planMemberDatabaseIgnores,
+  planMemberIgnores,
   planMemberEnvFileRecord,
   type IEnvPlanningDependencies,
   type IWorkspaceEnvFileMember,
@@ -144,11 +144,20 @@ describe('the path rule a database address goes through', () => {
   });
 });
 
-describe('planMemberDatabaseIgnores', () => {
+const SQLITE = 'it is the local SQLite database';
+
+describe('planMemberIgnores', () => {
   it('records the files and regenerates the root .dockerignore', async () => {
     const p = await planned();
     expect(
-      await planMemberDatabaseIgnores(p.deps, p.workspace, ['local.db', 'test.db'], false, p.edits),
+      await planMemberIgnores(
+        p.deps,
+        p.workspace,
+        ['local.db', 'local.db-*', 'test.db', 'test.db-*'],
+        SQLITE,
+        false,
+        p.edits,
+      ),
     ).toBe(true);
     expect(p.edits.map((edit) => edit.path)).toEqual([MANIFEST_PATH, `${ROOT}/.dockerignore`]);
     const saved = JSON.parse(p.edits[0]!.contents) as typeof MANIFEST;
@@ -169,9 +178,16 @@ describe('planMemberDatabaseIgnores', () => {
 
   it('plans the same edits for a dry run and says nothing was added', async () => {
     const p = await planned();
-    expect(await planMemberDatabaseIgnores(p.deps, p.workspace, ['local.db'], true, p.edits)).toBe(
-      true,
-    );
+    expect(
+      await planMemberIgnores(
+        p.deps,
+        p.workspace,
+        ['local.db', 'local.db-*'],
+        SQLITE,
+        true,
+        p.edits,
+      ),
+    ).toBe(true);
     expect(p.edits.map((edit) => edit.path)).toEqual([MANIFEST_PATH, `${ROOT}/.dockerignore`]);
     expect(p.logged).toEqual([]);
   });
@@ -188,10 +204,11 @@ describe('planMemberDatabaseIgnores', () => {
     const edits: GeneratedFile[] = [];
     const logged: string[] = [];
     expect(
-      await planMemberDatabaseIgnores(
+      await planMemberIgnores(
         { fs, log: (line) => void logged.push(line), error: (line) => void logged.push(line) },
         { root: ROOT, manifest: recorded, member: recorded.members[0]! },
-        ['local.db', 'test.db'],
+        ['local.db', 'local.db-*', 'test.db', 'test.db-*'],
+        SQLITE,
         false,
         edits,
       ),
@@ -205,9 +222,16 @@ describe('planMemberDatabaseIgnores', () => {
     const p = await planned(MANIFEST, [
       { path: MANIFEST_PATH, contents: renderWorkspaceManifest(withSecret) },
     ]);
-    expect(await planMemberDatabaseIgnores(p.deps, p.workspace, ['local.db'], false, p.edits)).toBe(
-      true,
-    );
+    expect(
+      await planMemberIgnores(
+        p.deps,
+        p.workspace,
+        ['local.db', 'local.db-*'],
+        SQLITE,
+        false,
+        p.edits,
+      ),
+    ).toBe(true);
     const manifestEdits = p.edits.filter((edit) => edit.path === MANIFEST_PATH);
     expect(manifestEdits).toHaveLength(1);
     const saved = JSON.parse(manifestEdits[0]!.contents) as typeof MANIFEST;
@@ -217,9 +241,16 @@ describe('planMemberDatabaseIgnores', () => {
 
   it('replaces a container-file edit the run already holds instead of adding a second one', async () => {
     const p = await planned(MANIFEST, [{ path: `${ROOT}/.dockerignore`, contents: '# stale\n' }]);
-    expect(await planMemberDatabaseIgnores(p.deps, p.workspace, ['local.db'], false, p.edits)).toBe(
-      true,
-    );
+    expect(
+      await planMemberIgnores(
+        p.deps,
+        p.workspace,
+        ['local.db', 'local.db-*'],
+        SQLITE,
+        false,
+        p.edits,
+      ),
+    ).toBe(true);
     const ignoreEdits = p.edits.filter((edit) => edit.path === `${ROOT}/.dockerignore`);
     expect(ignoreEdits).toHaveLength(1);
     expect(ignoreEdits[0]!.contents).toContain('apps/api/local.db');
@@ -237,10 +268,11 @@ describe('planMemberDatabaseIgnores', () => {
     };
     const logged: string[] = [];
     expect(
-      await planMemberDatabaseIgnores(
+      await planMemberIgnores(
         { fs: failing, log: () => {}, error: (line) => void logged.push(line) },
         p.workspace,
-        ['local.db'],
+        ['local.db', 'local.db-*'],
+        SQLITE,
         false,
         [],
       ),
@@ -253,12 +285,17 @@ describe('planMemberDatabaseIgnores', () => {
     ['is not a workspace manifest', '{"version":2}'],
   ] as const)('stops when the pending manifest edit %s', async (message, contents) => {
     const p = await planned(MANIFEST, [{ path: MANIFEST_PATH, contents }]);
-    const ok = await planMemberDatabaseIgnores(p.deps, p.workspace, ['local.db'], false, [
-      { path: MANIFEST_PATH, contents },
-    ]);
+    const ok = await planMemberIgnores(
+      p.deps,
+      p.workspace,
+      ['local.db', 'local.db-*'],
+      SQLITE,
+      false,
+      [{ path: MANIFEST_PATH, contents }],
+    );
     expect(ok).toBe(false);
     expect(p.logged.join('\n')).toContain(
-      `Cannot record the database files: the planned ${WORKSPACE_MANIFEST}`,
+      `Cannot record the ignored files: the planned ${WORKSPACE_MANIFEST}`,
     );
     expect(p.logged.join('\n')).toContain(message);
   });
@@ -270,9 +307,16 @@ describe('planMemberDatabaseIgnores', () => {
       manifest: MANIFEST,
       member: { name: 'ghost', port: 3001 },
     };
-    expect(await planMemberDatabaseIgnores(p.deps, workspace, ['local.db'], false, p.edits)).toBe(
-      true,
-    );
+    expect(
+      await planMemberIgnores(
+        p.deps,
+        workspace,
+        ['local.db', 'local.db-*'],
+        SQLITE,
+        false,
+        p.edits,
+      ),
+    ).toBe(true);
     expect(p.edits).toEqual([]);
   });
 });

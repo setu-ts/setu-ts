@@ -634,11 +634,16 @@ export type {
 export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
 export type { IBreakerWindow } from './services/breaker-window.ts';
 export type {
+  ByteRange,
   IStorage,
+  ListObjectsOptions,
+  ListObjectsResult,
   PutObjectOptions,
   SignedUpload,
   SignedUploadUrlOptions,
   SignedUrlOptions,
+  StorageObjectDetails,
+  StorageObjectSummary,
 } from './services/storage.ts';
 export type {
   IMailer,
@@ -648,7 +653,10 @@ export type {
   MailEvent,
   MailInterceptor,
   MailMessage,
+  MailSendResult,
 } from './services/mail.ts';
+export type { ParsedMailAddress } from './services/mail.ts';
+export { parseMailAddress } from './services/mail.ts';
 export type {
   ChannelSendResult,
   INotificationInbox,
@@ -902,6 +910,7 @@ export type {
   RealtimeFrame,
   RealtimeFrameHandler,
   RealtimeFrameKind,
+  RealtimeLinkChange,
 } from './services/realtime.ts';
 export { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from './services/realtime.ts';
 export { hasConnectionLinks } from './services/realtime-links.ts';

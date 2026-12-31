@@ -198,7 +198,7 @@ and nothing new is registered by default.
 const app = createFullStackApp({
   di: {},
   serviceDiscovery: { provider: 'static', services: {} },
-  realtime: { sse: {}, websocket: {}, backplane: { transport: 'messaging' } },
+  realtime: { sse: {}, websocket: {}, backplane: { transport: 'messaging', topic: 'shop.realtime' } },
 });
 ```
 

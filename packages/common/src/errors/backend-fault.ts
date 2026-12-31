@@ -66,9 +66,9 @@ import { withHttpStatusHint } from './status-hint.ts';
 export type BackendFault = BackendUnavailableError | BackendOutcomeUnknownError;
 
 /**
- * Thrown when a backend call was refused before it could be applied: the
- * connection was never established, the offline queue rejected the command, or
- * the client is closed. This call did **not** happen, so repeating the call is
+ * Thrown when a backend was unavailable and the call changed nothing: the
+ * connection was never established, the offline queue rejected the command, the
+ * client is closed, or a read got no answer in time. Repeating the call is
  * safe. Work the same HTTP request did before it may have been saved, which is
  * why the served `detail` promises nothing about the request.
  *
@@ -106,7 +106,7 @@ export class BackendUnavailableError extends Error {
    * @param options - The driver error as `cause`
    */
   constructor(source: string, options: { cause: unknown }) {
-    super(`${source}: the backend refused the request before it could be applied`, {
+    super(`${source}: the backend was unavailable; the request was not applied`, {
       cause: options.cause,
     });
     this.source = source;

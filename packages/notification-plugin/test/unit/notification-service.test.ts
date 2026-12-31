@@ -119,28 +119,37 @@ describe('NotificationService', () => {
     throw new Error('expected to have thrown');
   });
 
-  it('throws AggregateError for unknown channel name', async () => {
-    const map = new Map<string, NotificationChannel>();
+  it('rejects an unknown channel before any channel is called', async () => {
+    const calls: string[] = [];
+    const map = new Map<string, NotificationChannel>([
+      [
+        'known',
+        {
+          name: 'known',
+          send: (): Promise<void> => {
+            calls.push('known');
+            return Promise.resolve();
+          },
+        },
+      ],
+    ]);
     const service = new NotificationService(map);
 
-    try {
-      await service.send({
-        channels: ['nonexistent'],
-        to: {},
-        body: 'hello',
-      });
-    } catch (err) {
-      expect(err).toBeInstanceOf(AggregateError);
-      const aggErr = err as AggregateError;
-      expect(aggErr.errors.length).toBe(1);
-      // X8-12: the member names its channel; the unknown-channel error rides on `cause`.
-      expect(aggErr.errors[0].message).toBe("channel 'nonexistent' failed");
-      expect((aggErr.errors[0].cause as Error).message).toContain(
-        'Unknown notification channel: nonexistent',
-      );
-      return;
-    }
-    throw new Error('expected to have thrown');
+    await expect(
+      service.send({ channels: ['known', 'nonexistent', 'also-missing'], to: {}, body: 'hello' }),
+    ).rejects.toThrowError(
+      new Error('Unknown notification channel(s): nonexistent, also-missing; configured: known'),
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it('names an empty configured list when no channels are configured', async () => {
+    const service = new NotificationService(new Map<string, NotificationChannel>());
+    await expect(
+      service.send({ channels: ['nonexistent'], to: {}, body: 'hello' }),
+    ).rejects.toThrowError(
+      new Error('Unknown notification channel(s): nonexistent; configured: none'),
+    );
   });
 
   it('aggregates errors from all failing channels', async () => {

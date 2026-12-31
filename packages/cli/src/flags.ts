@@ -287,7 +287,7 @@ const CREDENTIALS: ICommandFlagSpec = spec(
   [],
   { fixed: 2, taken: 0, noun: 'no arguments' },
 );
-const SYNC: ICommandFlagSpec = spec('sync', ['dir', 'dry-run'], [], {
+const SYNC: ICommandFlagSpec = spec('sync', ['dir', 'dry-run', 'check'], [], {
   fixed: 1,
   taken: 0,
   noun: 'no arguments',

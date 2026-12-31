@@ -160,7 +160,7 @@ describe('runGenerateCommand', () => {
 
   it('refuses a workspace root and points at a member', async () => {
     const h = bareHarness({ '/app/setu.workspace.json': '{}' });
-    expect(await h.run(['service', 'billing'])).toBe(2);
+    expect(await h.run(['service', 'billing'])).toBe(1);
     expect(h.err.text()).toContain('--dir apps/<member>');
     expect(h.fs.projectWrites).toEqual([]);
   });

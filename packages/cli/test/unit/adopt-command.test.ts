@@ -1865,8 +1865,8 @@ describe('runAdoptCommand', () => {
       const crlf = `[install]\r\n${renderReleaseAgeBunInstall().replace(/\n/g, '\r\n')}`;
       const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': crlf });
       expect(await h.run([]), h.err.text()).toBe(0);
-      // Recognised as Setu's own after normalising to LF, and replaced.
-      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
+      // Recognised as Setu's own after normalising to LF, replaced, and its line endings kept.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG.replace(/\n/g, '\r\n'));
     });
 
     // Every refusal names what is wrong, so the developer's fix is obvious.
@@ -2538,7 +2538,7 @@ it('reports a scalar failure from the application log and refuses an unnamed roo
       log: () => {},
       error: h.err.sink,
     }),
-  ).toBe(2);
+  ).toBe(1);
 });
 
 it('moves a root-directory file without trying to create an empty parent path', async () => {
@@ -3109,15 +3109,15 @@ describe('an inspection failure refuses the conversion', () => {
     const stat = fs.stat.bind(fs);
     fs.stat = async (path) => {
       const resolved = await stat(path);
-      return path === '/work/svc/main.ts' ? { ...resolved, isFile: false } : resolved;
+      return path === '/work/svc/setu.config.ts' ? { ...resolved, isFile: false } : resolved;
     };
     const h = harnessOver(fs);
 
     expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
-    expect(h.err.text()).toContain('Failed to move main.ts');
+    expect(h.err.text()).toContain('Failed to move setu.config.ts');
     expect(h.err.text()).toContain('copies only a regular file');
-    expect(h.out.text()).not.toContain('moved main.ts');
-    expect(h.fs.read('/work/svc/main.ts')).toBe(PROJECT['/work/svc/main.ts']);
+    expect(h.out.text()).not.toContain('moved setu.config.ts');
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(PROJECT['/work/svc/setu.config.ts']);
   });
 
   // A source that vanishes between the plan and the move check is a stale plan,

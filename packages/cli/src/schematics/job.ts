@@ -109,6 +109,9 @@ export function create${names.pascal}JobProcessor(
       },
     ];
   }
+  if (options.runtime === 'cloudflare-workers') {
+    return [{ path: `src/jobs/${names.kebab}.job.ts`, contents: workersJob(names, fields) }];
+  }
   const contents = `import type { IJob, IServiceRegistry } from '@setu-ts/common';
 
 /** Name the queue or scheduler addresses this job by. */
@@ -195,4 +198,49 @@ export function create${names.pascal}JobProcessor(services: IServiceRegistry): {
 }
 `;
   return [{ path: `src/jobs/${names.kebab}.job.ts`, contents }];
+}
+
+/** The job of a Workers project, where Cloudflare Queues deliver and cron triggers schedule. */
+function workersJob(names: DerivedNames, fields: SchematicOptions['fields']): string {
+  const members =
+    fields === undefined
+      ? "  /** Replace with the job's real payload. */\n  readonly id: string;"
+      : fieldInterfaceMembers(fields);
+  return `import type { IJob } from '@setu-ts/common';
+
+/** The name this job is queued under. */
+export const ${names.screaming}_JOB = '${names.kebab}';
+
+/** The payload this job accepts. */
+export interface ${names.pascal}JobData {
+${members}
+}
+
+/**
+ * Runs the ${names.kebab} job.
+ *
+ * Cloudflare Queues deliver jobs to a Worker. Nothing runs this one until
+ * \`boot()\` in \`src/index.ts\` names it, after \`await app.start()\`:
+ *
+ * \`\`\`typescript
+ * const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+ * queue.process<${names.pascal}JobData>(${names.screaming}_JOB, run${names.pascal}Job);
+ * \`\`\`
+ *
+ * It needs two more things:
+ *
+ * - \`CloudflarePlugin({ env, queue: { binding: 'JOBS', deadLetterQueue: 'JOBS_DLQ' } })\`, with
+ *   both queues in \`wrangler.toml\`.
+ * - The \`queue\` export in \`src/index.ts\`; the comment in \`wrangler.toml\` shows it.
+ *
+ * Queue one with \`queue.add(${names.screaming}_JOB, data)\`. To run work on a schedule, use the
+ * \`scheduled\` export and a cron trigger instead; \`wrangler.toml\` shows both.
+ *
+ * @param job - The delivered job
+ */
+export async function run${names.pascal}Job(job: IJob<${names.pascal}JobData>): Promise<void> {
+  // Replace with the job's real work.
+  await Promise.resolve(job.data);
+}
+`;
 }

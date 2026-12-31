@@ -25,8 +25,8 @@ function mailerReporting(
 ): IMailer & { probeCalls: number } {
   let probeCalls = 0;
   const mailer: IMailer & { probeCalls: number } = {
-    send: () => Promise.resolve(),
-    sendTemplate: () => Promise.resolve(),
+    send: () => Promise.resolve({ rejected: [] }),
+    sendTemplate: () => Promise.resolve({ rejected: [] }),
     get probeCalls() {
       return probeCalls;
     },
