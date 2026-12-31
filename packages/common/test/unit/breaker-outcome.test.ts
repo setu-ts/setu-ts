@@ -279,8 +279,10 @@ describe('breakerOutcomeOf', () => {
       const isFailure = (): boolean => {
         throw thrown;
       };
-      expect(breakerOutcomeOf(httpError(503), { isFailure })).toBe('failure');
-      expect(breakerOutcomeOf(httpError(404), { isFailure })).toBe('success');
+      for (const answers of [undefined, callbackAnswers('test', 'isFailure')]) {
+        expect(breakerOutcomeOf(httpError(503), { isFailure, answers })).toBe('failure');
+        expect(breakerOutcomeOf(httpError(404), { isFailure, answers })).toBe('success');
+      }
     });
 
     it('needs no answer reader', () => {

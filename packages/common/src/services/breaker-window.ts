@@ -509,19 +509,15 @@ export function breakerOutcomeOf(
   const outcome = defaultOutcome(error, context.signal);
   if (isFailure === undefined) return outcome;
   let answer: unknown;
-  let threw = false;
   try {
     answer = isFailure(error);
   } catch (thrown) {
-    // The caller must still receive the call's own error.
-    answer = thrown;
-    threw = true;
+    // The caller must still receive the call's own error. A thrown boolean is no answer.
+    answer = typeof thrown === 'boolean' ? undefined : thrown;
   }
   const byDefault = outcome === 'failure';
   const counts =
-    !threw && typeof answer === 'boolean'
-      ? answer
-      : (answers?.yesNo(answer, byDefault) ?? byDefault);
+    typeof answer === 'boolean' ? answer : (answers?.yesNo(answer, byDefault) ?? byDefault);
   if (counts) return 'failure';
   return byDefault ? 'success' : outcome;
 }
