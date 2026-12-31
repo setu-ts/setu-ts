@@ -453,6 +453,7 @@ async function startServer(
       RuntimePlugin({ http2: true }),
       GrpcPlugin({
         basePath: '/grpc',
+        reflection: true,
         ...options,
         services: [
           {

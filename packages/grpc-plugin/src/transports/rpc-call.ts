@@ -14,21 +14,27 @@
 import type { RpcCall, RpcReply } from '@setu-ts/common';
 
 import type {
+  ConnectRuntime,
   UniversalServerRequestLike,
   UniversalServerResponseLike,
 } from '../interfaces/connect-runtime.ts';
+import { callerError } from './handler-error.ts';
+import { requestContextValues } from './request-context.ts';
 
 /**
  * A body as the async iterable a universal request carries.
  *
  * @param body - The whole body, or a stream of it
+ * @param runtime - Gives a body that cannot be read, one over the size limit
+ *   for example, the gRPC code of its error
  * @returns The iterable: one chunk, none for an empty body, or the stream's
  */
 export function bodyIterable(
   body: Uint8Array | ReadableStream<Uint8Array>,
+  runtime: ConnectRuntime,
 ): AsyncIterable<Uint8Array> {
   if (body instanceof ReadableStream) {
-    return streamIterable(body);
+    return streamIterable(body, runtime);
   }
   return bytesIterable(body);
 }
@@ -37,7 +43,10 @@ async function* bytesIterable(bytes: Uint8Array): AsyncIterable<Uint8Array> {
   if (bytes.length > 0) yield bytes;
 }
 
-async function* streamIterable(stream: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
+async function* streamIterable(
+  stream: ReadableStream<Uint8Array>,
+  runtime: ConnectRuntime,
+): AsyncIterable<Uint8Array> {
   const reader = stream.getReader();
   try {
     for (;;) {
@@ -45,6 +54,8 @@ async function* streamIterable(stream: ReadableStream<Uint8Array>): AsyncIterabl
       if (next.done) return;
       yield next.value;
     }
+  } catch (error) {
+    throw callerError(error, runtime);
   } finally {
     reader.releaseLock();
   }
@@ -54,16 +65,22 @@ async function* streamIterable(stream: ReadableStream<Uint8Array>): AsyncIterabl
  * The universal request for a call.
  *
  * @param call - The kernel's call
+ * @param runtime - The Connect runtime
  * @param signal - The call's cancellation signal, from `RpcTransport`
  * @returns The universal request
  */
-export function universalRequest(call: RpcCall, signal?: AbortSignal): UniversalServerRequestLike {
+export function universalRequest(
+  call: RpcCall,
+  runtime: ConnectRuntime,
+  signal?: AbortSignal,
+): UniversalServerRequestLike {
   return {
     httpVersion: '',
     method: call.method,
     url: call.url,
     header: call.headers,
-    body: bodyIterable(call.body),
+    body: bodyIterable(call.body, runtime),
+    ...(call.context === undefined ? {} : { contextValues: requestContextValues(call.context) }),
     ...(signal === undefined ? {} : { signal }),
   };
 }

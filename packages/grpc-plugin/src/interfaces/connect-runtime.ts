@@ -53,6 +53,8 @@ export interface MethodDescriptorLike {
    * in which case the router builder falls back to `name`.
    */
   readonly localName?: string;
+  /** Which sides stream; absent on a hand-built descriptor, then unary. */
+  readonly methodKind?: string;
 }
 
 /**
@@ -123,6 +125,8 @@ export interface UniversalServerRequestLike {
   readonly body: AsyncIterable<Uint8Array>;
   /** The call's cancellation signal; absent means none. */
   readonly signal?: AbortSignal;
+  /** Values the handler reads through `context.values`. */
+  readonly contextValues?: unknown;
 }
 
 /**
@@ -212,6 +216,15 @@ export interface ConnectRuntime {
    * @param cause - The error it replaces, kept as its `cause`
    */
   resourceExhausted(message: string, cause?: unknown): Error;
+
+  /**
+   * A Connect error with any code.
+   *
+   * @param code - The gRPC code
+   * @param message - The text the caller reads
+   * @param cause - The error it stands for, kept as its `cause` and never sent
+   */
+  failure(code: number, message: string, cause?: unknown): Error;
 
   /** Whether an error is a Connect error with code `Unavailable`. */
   isUnavailable(error: unknown): boolean;

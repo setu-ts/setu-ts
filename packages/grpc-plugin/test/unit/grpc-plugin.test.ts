@@ -136,7 +136,7 @@ describe('GrpcPlugin — registration (post-M70a)', () => {
   it('uses the injected connectModule instead of importing Connect', async () => {
     const runtime = runtimeWith();
     const harness = createHarness();
-    await GrpcPlugin({ connectModule: runtime }).register?.(harness.ctx);
+    await GrpcPlugin({ connectModule: runtime, reflection: true }).register?.(harness.ctx);
 
     // The router is built lazily, so drive one request first.
     const service = harness.registered.get(CAPABILITIES.GRPC) as IGrpcService;

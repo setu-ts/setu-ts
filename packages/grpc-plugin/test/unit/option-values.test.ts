@@ -165,8 +165,13 @@ describe('reflection and health', () => {
     }
   });
 
-  it('serves neither built-in service when each is turned off', () => {
-    const both = buildService({});
+  it('serves health by default, and each built-in service as it is switched', () => {
+    // Health alone by default: reflection lists every service to any caller.
+    const byDefault = buildService({});
+    byDefault.service.claims(new Request('http://x/'));
+    expect(byDefault.runtime.revived).toHaveLength(1);
+
+    const both = buildService({ reflection: true });
     both.service.claims(new Request('http://x/'));
     expect(both.runtime.revived).toHaveLength(2);
 
@@ -177,7 +182,7 @@ describe('reflection and health', () => {
       false,
     );
 
-    const reflectionOnly = buildService({ health: false });
+    const reflectionOnly = buildService({ health: false, reflection: true });
     reflectionOnly.service.claims(new Request('http://x/'));
     expect(reflectionOnly.runtime.revived).toHaveLength(1);
   });

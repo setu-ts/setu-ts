@@ -4,7 +4,7 @@
  * @module
  */
 
-import type { GrpcClientOptions } from '@setu-ts/common';
+import type { GrpcClientOptions, MiddlewareFunction } from '@setu-ts/common';
 
 import type { ConnectRuntime } from './connect-runtime.ts';
 
@@ -34,24 +34,30 @@ export interface GrpcPluginOptions {
   basePath?: string;
 
   /**
-   * A boolean: whether to enable server reflection (v1).
-   * Defaults to `true`.
+   * A boolean: whether to enable server reflection (v1), which lists every
+   * service and its messages to anyone who can reach the port. `grpcurl` and
+   * `grpcui` need it, or a copy of the `.proto` files.
+   * Defaults to `false`.
    */
   reflection?: boolean;
 
   /**
    * A boolean: whether to enable the gRPC Health v1 service (bridged to M20 health plugin).
+   * With a `basePath` it answers at the root as well, where a gRPC probe asks.
    * Defaults to `true`.
    */
   health?: boolean;
 
   /**
    * A list of initial services to register. Each entry contains a service
-   * definition and an optional implementation object.
+   * definition and an optional implementation object. `middleware` runs before
+   * each handler of that service, such as `[requireAuth()]`; see
+   * `GrpcServiceRegistration`.
    */
   services?: Array<{
     definition: unknown;
     implementation?: unknown;
+    middleware?: readonly MiddlewareFunction[];
   }>;
 
   /**

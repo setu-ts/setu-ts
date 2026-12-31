@@ -75,7 +75,7 @@ describe('gRPC reflection and health E2E', () => {
   let app: ReturnType<typeof createApplication>;
 
   beforeEach(async () => {
-    app = createApplication({ plugins: [RuntimePlugin(), GrpcPlugin()] });
+    app = createApplication({ plugins: [RuntimePlugin(), GrpcPlugin({ reflection: true })] });
     await app.start({ port: 0 });
 
     const runtime = await loadConnectModule();
