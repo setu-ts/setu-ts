@@ -4,6 +4,8 @@
  *
  * @module
  */
+import { createServer, get } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
   breakerOutcomeOf,
@@ -33,6 +35,41 @@ function abortedWith(reason?: unknown): AbortSignal {
 const foreignRefusal = (reason: unknown): object => ({
   name: 'OutboundRequestRefusedError',
   reason,
+});
+
+describe('a call that its time limit ended', () => {
+  it('counts as a failure when the client reports a cancellation', async () => {
+    const server = createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const call = (signal: AbortSignal): Promise<unknown> =>
+      new Promise((_, reject) => {
+        get({ host: '127.0.0.1', port, signal }).on('error', reject);
+      }).catch((error: unknown) => error);
+    try {
+      const limit = AbortSignal.timeout(20);
+      const error = await call(limit);
+      expect((error as Error).name).toBe('AbortError');
+      expect(breakerOutcomeOf(error, { signal: limit })).toBe('failure');
+      expect(breakerOutcomeOf(error)).toBe('failure');
+
+      const left = new AbortController();
+      const pending = call(left.signal);
+      left.abort();
+      expect(breakerOutcomeOf(await pending, { signal: left.signal })).toBe('ignore');
+      expect(breakerOutcomeOf(await pending)).toBe('ignore');
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('reads the limit from the signal when the error names no cause', () => {
+    const signal = abortedWith(new DOMException('slow', 'TimeoutError'));
+    for (const error of [grpcError(1), new DOMException('aborted', 'AbortError')]) {
+      expect(breakerOutcomeOf(error, { signal })).toBe('failure');
+    }
+  });
 });
 
 describe('breakerOutcomeOf', () => {
@@ -69,6 +106,11 @@ describe('breakerOutcomeOf', () => {
       outcome: 'failure',
     })),
     { name: 'gRPC Canceled', error: grpcError(1), outcome: 'ignore' },
+    ...['AbortError', 'ConnectError'].map((name) => ({
+      name: `a time limit that ran out, reported as ${name} with its cause`,
+      error: { name, code: 1, cause: new DOMException('slow', 'TimeoutError') },
+      outcome: 'failure',
+    })),
     {
       name: 'an error whose status throws when read',
       error: {

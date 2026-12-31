@@ -158,10 +158,9 @@ how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is n
 retry predicates and the gRPC client's preserve-existing-hint check (`@setu-ts/resilience-plugin`'s
 default reads it first, before any status field); the kernel fallback and `errorHandler` never look
 at it, so branding an error never changes the HTTP response a client sees. A malformed or hostile
-brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand a
-server's gRPC answer (a wire error) from its code and their own known-final refusals on a unary
-call, or the opening of a streaming call; resets, peer cancels, discovery failures and caller aborts
-stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
+brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients mark
+every `ConnectError`, and only `Unavailable` may be repeated; a call its caller cancelled is not
+marked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
 `NOT_FOUND` without knowing gRPC's code table.
 
 <!-- version:history -->

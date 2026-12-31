@@ -23,6 +23,9 @@ const LISTENERS = new WeakMap<ReadableStream<Uint8Array>, ((end: ResponseEnd) =>
  * after `next()`, when the answer is known. The stream does not hold the
  * shutdown drain because of it, unlike one with a `ctx.defer` cleanup.
  *
+ * Code that replaces a streamed answer with another stream has to cancel the
+ * first one. Nobody reads or ends it otherwise, so `listener` is never called.
+ *
  * @param response - The response
  * @param listener - Gets how the body ended; what it throws is ignored
  * @returns `false` for an answer that is not streamed, which is complete

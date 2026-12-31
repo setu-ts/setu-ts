@@ -404,10 +404,26 @@ function statusOf(error: object): number | undefined {
   return undefined;
 }
 
+/**
+ * The outcome of a call that names a cancellation: `'ignore'` for a caller that
+ * left, `'failure'` for a time limit. `fetch` rejects with the `TimeoutError`
+ * itself; `node:http` and Connect reject with an error of their own that has it
+ * as the `cause`.
+ */
+function cancelledOutcome(error: object, signal: AbortSignal | undefined): BreakerOutcome {
+  const timedOut =
+    (signal?.aborted === true && nameOf(signal.reason) === 'TimeoutError') ||
+    nameOf((error as { readonly cause?: unknown }).cause) === 'TimeoutError';
+  return timedOut ? 'failure' : 'ignore';
+}
+
 /** The outcome an error's own fields state, or `undefined` when they state none. */
-function outcomeFromFields(error: object): BreakerOutcome | undefined {
+function outcomeFromFields(
+  error: object,
+  signal: AbortSignal | undefined,
+): BreakerOutcome | undefined {
   const { name } = error as { readonly name?: unknown };
-  if (name === 'AbortError') return 'ignore';
+  if (name === 'AbortError') return cancelledOutcome(error, signal);
   let answered = false;
   if (name === OUTBOUND_REFUSAL_NAME) {
     let reason: unknown;
@@ -421,7 +437,7 @@ function outcomeFromFields(error: object): BreakerOutcome | undefined {
   }
   if (name === 'ConnectError') {
     const { code } = error as { readonly code?: unknown };
-    if (code === GRPC_CANCELED) return 'ignore';
+    if (code === GRPC_CANCELED) return cancelledOutcome(error, signal);
     return GRPC_REQUEST_CODES.has(code) ? 'success' : 'failure';
   }
   try {
@@ -440,7 +456,7 @@ function defaultOutcome(error: unknown, signal: AbortSignal | undefined): Breake
   if (signal?.aborted === true && nameOf(signal.reason) !== 'TimeoutError') return 'ignore';
   if (typeof error !== 'object' || error === null) return 'failure';
   try {
-    return outcomeFromFields(error) ?? 'failure';
+    return outcomeFromFields(error, signal) ?? 'failure';
   } catch {
     return 'failure';
   }
@@ -462,8 +478,9 @@ function nameOf(value: unknown): unknown {
  * Without `isFailure`:
  *
  * - The caller left (its `signal` aborted, or the error is an `AbortError` or a
- *   gRPC `Canceled`): `'ignore'`. A signal that aborted because of a time limit
- *   (`AbortSignal.timeout()`, reason `TimeoutError`) does not count as leaving.
+ *   gRPC `Canceled`): `'ignore'`. A time limit does not count as leaving: a
+ *   signal or an error's `cause` that is a `TimeoutError`, as
+ *   `AbortSignal.timeout()` gives, is a `'failure'`.
  * - The service answered that the request was wrong (a status from 300 to 499,
  *   or the matching gRPC code such as `NotFound`): `'success'`.
  * - A guarded request was refused before it was sent: `'ignore'`. Refused after
