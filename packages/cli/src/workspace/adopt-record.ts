@@ -210,7 +210,7 @@ async function startsWith(
  * or remove.
  *
  * A stopped conversion leaves a moved file at one place; only the one it was copying is at both.
- * Several files at both places come from a `git checkout`, which leaves the record and the member's
+ * More are at both after files were restored from Git, which leaves the record and the member's
  * folder behind. A text that is neither the old one nor one the conversion wrote is an edit.
  *
  * @param fs - The filesystem
@@ -236,7 +236,6 @@ export async function changedSinceCutOff(
       sums?.includes(checksum(data)) !== true
     );
   };
-  const both: string[] = [];
   const waiting = new Set<string>();
   const copied = new Map<string, string>();
   for (const { from, to } of record.moves) {
@@ -246,10 +245,13 @@ export async function changedSinceCutOff(
     copied.set(from, to);
     const original = record.originals[from];
     if (here && there && !record.creates.includes(from)) {
-      // Undoing removes the copy, so it may hold nothing the old place lacks.
-      if (!(await startsWith(fs, project, from, to))) return to;
+      // Undoing removes the copy, so it may hold nothing the old place or the conversion lacks.
+      if (
+        !(await startsWith(fs, project, from, to)) &&
+        (original === undefined || (await edited(to, original)))
+      )
+        return to;
       if (original !== undefined && (await edited(from, original, record.written[to]))) return from;
-      both.push(from);
       continue;
     }
     // Without an old text the file only moves back, edits included.
@@ -268,7 +270,7 @@ export async function changedSinceCutOff(
     if (copy !== undefined && (await startsWith(fs, project, copy, path))) continue;
     return path;
   }
-  return both.length > 1 ? both[0] : undefined;
+  return undefined;
 }
 
 /**

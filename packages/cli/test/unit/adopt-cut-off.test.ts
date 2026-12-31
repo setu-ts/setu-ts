@@ -214,6 +214,28 @@ describe('setu adopt after a run that was killed', () => {
     });
   }, 60_000);
 
+  it.each([
+    ['two files', ['src/controllers/greeting.controller.ts', 'tsconfig.json']],
+    ['main.ts', ['main.ts']],
+    ['main.ts and another file', ['main.ts', 'src/controllers/greeting.controller.ts']],
+    ['every file', undefined],
+  ])('starts again after Git brought back %s', async (_label, names) => {
+    const seed = await project();
+    const whole = createFakeFs(seed);
+    await run(whole, ['adopt']);
+    const paths = names?.map((name) => `${ROOT}/${name}`) ?? Object.keys(seed);
+    for (const limit of [40, 58]) {
+      const fs = createFakeFs(seed);
+      const cut = killedAfter(fs, limit);
+      void run(cut.fs, ['adopt']);
+      await cut.killed;
+      await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+      for (const path of paths) await fs.writeFile(path, new TextEncoder().encode(seed[path]!));
+      expect(await run(fs, ['adopt'])).toMatchObject({ code: 0, err: '' });
+      expect(await tree(fs)).toEqual(await tree(whole));
+    }
+  });
+
   it('keeps what was edited after Git brought the project back', async () => {
     const seed = await project();
     const fs = createFakeFs(seed);
