@@ -52,6 +52,21 @@ A publish is delivered to exactly the handlers subscribed when it was called. Su
 unsubscribing during a dispatch takes effect from the next publish. The function returned by
 `subscribe` removes only its own subscription, and calling it again does nothing.
 
+An event handler can refresh a local read view. For example, track newly created users as long as a
+local dashboard needs the data:
+
+```typescript
+import type { IEventBus } from '@setu-ts/common';
+
+export function trackNewUsers(bus: IEventBus) {
+  const userIds = new Set<string>();
+  const stop = bus.subscribe<{ userId: string }>('user.created', (event) => {
+    userIds.add(event.data.userId);
+  });
+  return { userIds, stop }; // call stop() when the view closes
+}
+```
+
 ## Aggregate-local domain events
 
 An aggregate can retain the facts raised during its current operation without inheriting a framework

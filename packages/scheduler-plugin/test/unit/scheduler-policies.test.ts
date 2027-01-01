@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import ts from 'typescript';
 import { JobTimeoutError } from '@setu-ts/common';
 import type { ILogger, ScheduledJob } from '@setu-ts/common';
 import {
@@ -42,6 +43,36 @@ describe('scheduler lock keys', () => {
       storage: 'redis';
       lock: { acquire: () => Promise<null>; release: () => Promise<void> };
     }>().toExtend<DistributedLockOptions>();
+  });
+
+  it('names keyPrefix when the Redis lock options omit it', () => {
+    const file = ts.sys.resolvePath('packages/scheduler-plugin/test/unit/lock-diagnostic.ts');
+    const input = `
+      import type { SchedulerPluginOptions } from '../../src/interfaces/index.ts';
+      declare function configure(options: SchedulerPluginOptions): void;
+      configure({ distributedLock: { storage: 'redis' } });
+      configure({ distributedLock: { storage: 'redis', keyPrefix: 'app:' } });
+    `;
+    const options: ts.CompilerOptions = {
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      exactOptionalPropertyTypes: true,
+      strict: true,
+      noLib: true,
+      types: [],
+    };
+    const host = ts.createCompilerHost(options);
+    const readSource = host.getSourceFile.bind(host);
+    host.getSourceFile = (name, languageVersion, ...rest) =>
+      name === file
+        ? ts.createSourceFile(name, input, languageVersion, true)
+        : readSource(name, languageVersion, ...rest);
+    const program = ts.createProgram([file], options, host);
+    const diagnostics = program.getSemanticDiagnostics(program.getSourceFile(file)!);
+    expect(diagnostics).toHaveLength(1);
+    expect(ts.flattenDiagnosticMessageText(diagnostics[0]!.messageText, '\n')).toContain(
+      "Property 'keyPrefix' is missing",
+    );
   });
 
   it.each([undefined, 'app:'])(

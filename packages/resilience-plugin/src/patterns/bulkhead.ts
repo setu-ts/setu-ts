@@ -204,7 +204,13 @@ export class Bulkhead {
     try {
       // Aborted between the wake-up and here: the slot goes on to the next one.
       throwIfAborted(signal);
-      return await fn(signal ?? new AbortController().signal);
+      let result: T | Promise<T>;
+      try {
+        result = fn(signal ?? new AbortController().signal);
+      } catch (error) {
+        result = Promise.reject(error);
+      }
+      return await result;
     } finally {
       this.#releaseSlot();
     }

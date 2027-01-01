@@ -227,6 +227,11 @@ export class ReplyInboxUnavailableError extends Error {
       options?.cause === undefined ? undefined : { cause: options.cause },
     );
     this.name = 'ReplyInboxUnavailableError';
+    withHttpStatusHint(this, {
+      status: 504,
+      title: 'Gateway Timeout',
+      detail: 'The reply inbox could not be opened; the request was not sent.',
+    });
   }
 }
 

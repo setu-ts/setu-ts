@@ -88,21 +88,26 @@ describe('watchKubernetesService', () => {
     expect(lists.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('a BOOKMARK fires no listener call but advances the version', async () => {
+  it('pauses before reconnecting a short watch and keeps the bookmark version', async () => {
     const http = createFakeHttp([
       listAt('100'),
       { chunks: ['{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"150"}}}\n'] },
       { chunks: [] },
     ]);
     let fired = 0;
-    const unsubscribe = await start(http, () => fired++).unsubscribe;
+    const started = start(http, () => fired++);
+    const unsubscribe = await started.unsubscribe;
     await flush(20);
-    unsubscribe();
-
-    // Only the initial LIST fired the listener; the bookmark did not.
-    expect(fired).toBe(1);
-    const watches = http.calls.filter((c) => c.streaming);
-    expect(watches[1].url).toContain('resourceVersion=150');
+    try {
+      expect(http.calls.filter((call) => call.streaming)).toHaveLength(1);
+      expect(started.runtime.timeouts.map(({ ms }) => ms)).toEqual([250]);
+      started.runtime.runTimeouts();
+      await flush(20);
+      expect(fired).toBe(1);
+      expect(http.calls.filter((call) => call.streaming)[1]?.url).toContain('resourceVersion=150');
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('a 410 Gone discards the watch and restarts from a fresh LIST', async () => {
@@ -136,19 +141,30 @@ describe('watchKubernetesService', () => {
     expect(lists.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('a stream that closes cleanly reconnects without a fresh LIST', async () => {
+  it('reconnects an established watch without a pause or another initial LIST', async () => {
     const http = createFakeHttp([
       listAt('100'),
-      { chunks: ['{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"101"}}}\n'] },
-      { chunks: ['{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"102"}}}\n'] },
+      { chunks: ['{"type":"MODIFIED","object":{"metadata":{"resourceVersion":"101"}}}\n'] },
+      listAt('102'),
+      { chunks: [] },
     ]);
-    const unsubscribe = await start(http).unsubscribe;
-    await flush(20);
-    unsubscribe();
-
-    // Two consecutive watch calls with only the one initial LIST before them.
-    const kinds = http.calls.slice(0, 3).map((c) => c.streaming);
-    expect(kinds).toEqual([false, true, true]);
+    let lists = 0;
+    const started = start(http, () => {
+      if (++lists === 2) started.runtime.advance(1000);
+    });
+    const unsubscribe = await started.unsubscribe;
+    try {
+      await flush(30);
+      expect(http.calls.slice(0, 4).map((call) => call.streaming)).toEqual([
+        false,
+        true,
+        false,
+        true,
+      ]);
+      expect(http.calls[3]?.url).toContain('resourceVersion=102');
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('backs off before reconnecting a stream that delivered nothing', async () => {

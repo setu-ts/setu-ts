@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 import {
   CloudBrokerUnavailableError,
   IntegrationEventRejectedError,
@@ -52,6 +53,11 @@ describe('messaging errors', () => {
     expect(err.message).toContain('messaging.replies');
     expect(err.message).toContain('Manage');
     expect(err).toBeInstanceOf(Error);
+  });
+
+  it('maps an otherwise unclassified reply inbox failure to gateway timeout', () => {
+    const error = new ReplyInboxUnavailableError('messaging.replies');
+    expect(httpStatusHintOf(error)).toMatchObject({ status: 504, title: 'Gateway Timeout' });
   });
 
   it('IntegrationEventRejectedError carries its structured fields and is an Error', () => {

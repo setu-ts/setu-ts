@@ -77,6 +77,9 @@ What each channel sends:
 | `slack` | a bold first line                                  | —                                                 |
 | `store` | stored beside `body`                               | —                                                 |
 
+Notification email sends plain text only; use `@setu-ts/mail-plugin` directly for templates or
+attachments.
+
 `from.email` is exactly one address: `shop@example.com`, `Shop <shop@example.com>`, or
 `"Doe, Jane" <jane@example.com>`. Put a name that contains any of `( ) < > [ ] : ; @ \ , "` in
 quotes. Anything else fails the email channel before it reaches the mailer: a second address, an

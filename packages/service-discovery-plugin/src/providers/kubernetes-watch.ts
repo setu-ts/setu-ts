@@ -160,6 +160,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
 
           let resync = false;
           let sawEvent = false;
+          const openedAt = deps.runtime.hrtime();
           for await (const line of readJsonLines(stream.body, controller.signal)) {
             sawEvent = true;
             const event = line as WatchEvent;
@@ -178,6 +179,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
             }
             version = await listAndFire();
           }
+          if (stopped) return;
           if (resync) {
             await resyncWait();
             break;
@@ -191,6 +193,7 @@ export function watchKubernetesService(deps: KubernetesWatchDeps): Promise<Unsub
           } else {
             backoffMs = INITIAL_BACKOFF_MS;
             expired = false;
+            if (deps.runtime.hrtime() - openedAt < 1000) await sleep(INITIAL_BACKOFF_MS);
           }
           // Otherwise the stream ended after real events — reconnect from the
           // version we last saw rather than tearing down to a fresh LIST.

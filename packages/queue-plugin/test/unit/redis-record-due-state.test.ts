@@ -120,6 +120,26 @@ describe('the record fields a requeue writes', () => {
 });
 
 describe('the record read and a due time', () => {
+  it.each([undefined, null, 5, {}])('returns no record for the non-string id %j', async (id) => {
+    const queue = new RedisQueue({ client: new FakeEvalRedisClient() });
+    await queue.connect();
+    try {
+      await expect(queue.getJobRecord!(NAME, id as string)).resolves.toBeNull();
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
+  it('returns no record for an unknown string id', async () => {
+    const queue = new RedisQueue({ client: new FakeEvalRedisClient() });
+    await queue.connect();
+    try {
+      await expect(queue.getJobRecord!(NAME, 'unknown')).resolves.toBeNull();
+    } finally {
+      await queue.disconnect();
+    }
+  });
+
   it('a delayed record whose due time has come reads waiting', async () => {
     const client = new FakeEvalRedisClient();
     const queue = new RedisQueue({ client });
