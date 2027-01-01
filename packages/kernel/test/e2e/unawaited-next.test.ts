@@ -49,9 +49,10 @@ async function start(mode: (typeof MODES)[number]): Promise<Child> {
       });
     }
   });
-  await ready;
+  // Known to the clean-up before it is ready, so a start that hangs is stopped too.
   const started = { port, child };
   running = started;
+  await ready;
   return started;
 }
 

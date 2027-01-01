@@ -224,7 +224,7 @@
     },
     {
       "path": "src/jobs/products.job.test.ts",
-      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport { PRODUCTS_JOB, runProductsJob } from './products.job.ts';\n\ndescribe('products job', () => {\n  it('runs the job', async () => {\n    assert.deepStrictEqual(PRODUCTS_JOB, 'products');\n    await runProductsJob({ id: 'example' });\n  });\n});\n"
+      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport type { IServiceRegistry } from '@setu-ts/common';\nimport { createProductsJobProcessor, PRODUCTS_JOB } from './products.job.ts';\n\ndescribe('products job', () => {\n  it('processes the job', async () => {\n    // Give this the services the processor resolves.\n    const services = {} as IServiceRegistry;\n    const definition = createProductsJobProcessor(services);\n    assert.deepStrictEqual(definition.name, 'products');\n    await definition.processor({\n      id: 'example',\n      name: PRODUCTS_JOB,\n      data: { id: 'example' },\n      attempts: 1,\n      signal: new AbortController().signal,\n      updateProgress: () => Promise.resolve(),\n    });\n  });\n});\n"
     }
   ],
   "job-class-based": [
@@ -239,7 +239,7 @@
     },
     {
       "path": "src/ingress/products-job.test.ts",
-      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport { ProductsJobIngress, PRODUCTS_JOB } from './products-job.ingress.ts';\n\ndescribe('products job', () => {\n  it('processes the job', async () => {\n    assert.deepStrictEqual(PRODUCTS_JOB, 'products');\n    await new ProductsJobIngress().process({\n      id: 'example',\n      name: PRODUCTS_JOB,\n      data: { id: 'example' },\n      attempts: 1,\n    });\n  });\n});\n"
+      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport { ProductsJobIngress, PRODUCTS_JOB } from './products-job.ingress.ts';\n\ndescribe('products job', () => {\n  it('processes the job', async () => {\n    assert.deepStrictEqual(PRODUCTS_JOB, 'products');\n    await new ProductsJobIngress().process({\n      id: 'example',\n      name: PRODUCTS_JOB,\n      data: { id: 'example' },\n      attempts: 1,\n      signal: new AbortController().signal,\n      updateProgress: () => Promise.resolve(),\n    });\n  });\n});\n"
     }
   ],
   "event-functional": [

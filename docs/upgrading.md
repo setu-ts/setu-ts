@@ -23,10 +23,11 @@ that depend on a different response should catch the error and return their chos
 ### Configure rotation for `SessionPlugin`
 
 Apps using a managed session secret now get an ordered comma-separated list. Each key must be at
-least 32 characters. The first key signs new sessions and all keys can verify them. To keep a comma
-as part of a single key, pass the literal through the explicit `secret` option. In an existing
-full-stack scaffold, remove the `secret: config.getOrThrow<string>('SESSION_SECRET')` line from
-`setu.config.ts` so the plugin can resolve and split the named secret.
+least 32 characters; spaces around it are removed. The first key signs new sessions and all keys can
+verify them. To keep a comma or an outer space as part of a single key, pass the literal through the
+explicit `secret` option. In an existing full-stack scaffold, remove the
+`secret: config.getOrThrow<string>('SESSION_SECRET')` line from `setu.config.ts` so the plugin can
+resolve and split the named secret.
 
 ### Clear fields with `null` in `database-plugin`
 

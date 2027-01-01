@@ -111,7 +111,7 @@ export function create${names.pascal}JobProcessor(
         contents: JOBS_SEAM.renderBarrel({ job: seamNames(options.artifacts, 'job', names.kebab) }),
         managed: true,
       },
-      jobTest(names, options.runtime, 'socket', fields),
+      jobTest(names, options.runtime, 'processor', fields),
     ];
   }
   if (options.runtime === 'cloudflare-workers') {
@@ -215,12 +215,12 @@ export function create${names.pascal}JobProcessor(services: IServiceRegistry): {
  * The test beside the job: it runs the handler once with an example payload
  * and checks the job name, so a generated job is exercised before its real
  * work is written. The class-based form drives the decorated ingress class;
- * the Workers form delivers an `IJob`, the others take the payload directly.
+ * the queue and Workers forms deliver an `IJob`, the plain one takes the payload.
  */
 function jobTest(
   names: DerivedNames,
   runtime: SchematicOptions['runtime'],
-  shape: 'socket' | 'workers' | 'class-based',
+  shape: 'socket' | 'processor' | 'workers' | 'class-based',
   fields?: SchematicOptions['fields'],
 ): GeneratedFile {
   const data = fields === undefined ? "{ id: 'example' }" : examplePayloadObject(fields);
@@ -240,6 +240,35 @@ describe('${names.kebab} job', () => {
       name: ${names.screaming}_JOB,
       data: ${data},
       attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
+    });
+  });
+});
+`,
+    };
+  }
+  if (shape === 'processor') {
+    const factory = `create${names.pascal}JobProcessor`;
+    return {
+      path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,
+      contents: `${testHarnessFor(runtime).imports}
+import type { IServiceRegistry } from '@setu-ts/common';
+import { ${factory}, ${names.screaming}_JOB } from './${names.kebab}.job.ts';
+
+describe('${names.kebab} job', () => {
+  it('processes the job', async () => {
+    // Give this the services the processor resolves.
+    const services = {} as IServiceRegistry;
+    const definition = ${factory}(services);
+    ${eq('definition.name', `'${names.kebab}'`)}
+    await definition.processor({
+      id: 'example',
+      name: ${names.screaming}_JOB,
+      data: ${data},
+      attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
     });
   });
 });
@@ -248,7 +277,14 @@ describe('${names.kebab} job', () => {
   }
   const call =
     shape === 'workers'
-      ? `await run${names.pascal}Job({ id: 'example', name: ${names.screaming}_JOB, data: ${data}, attempts: 1 });`
+      ? `await run${names.pascal}Job({
+      id: 'example',
+      name: ${names.screaming}_JOB,
+      data: ${data},
+      attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
+    });`
       : `await run${names.pascal}Job(${data});`;
   return {
     path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,

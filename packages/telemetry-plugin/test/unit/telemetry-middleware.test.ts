@@ -90,7 +90,8 @@ describe('telemetryMiddleware', () => {
             return this;
           },
           setStatus(status) {
-            this._status = status;
+            // As in the real library, OK is final.
+            if (this._status !== 'ok') this._status = status;
           },
           recordException(error: Error) {
             this._exceptions.push(error);

@@ -34,9 +34,12 @@ export interface ICorrection {
 export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'rate-limit',
-    packages: ['auth-plugin', 'react-router-plugin'],
+    packages: ['auth-plugin', 'react-router-plugin', 'session-plugin'],
     importsFrom: 'auth-plugin',
-    applies: (f) => hasPackage(f, 'auth-plugin') && hasPackage(f, 'react-router-plugin'),
+    applies: (f) =>
+      hasPackage(f, 'auth-plugin') &&
+      hasPackage(f, 'react-router-plugin') &&
+      hasPackage(f, 'session-plugin'),
     wrong: 'a `Map` of attempt times in a service or action',
     right:
       "reactRouter: { pagePolicies: { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => getSession(ctx).get<string>('userEmail') ?? defaultRateLimitKey(ctx) })] } } }",

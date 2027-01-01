@@ -52,6 +52,15 @@ describe('FileAuditStorage', () => {
     expect(JSON.parse(lines[0]).id).toBe('1');
   });
 
+  it('reads back an entry given with a field it does not store', async () => {
+    const storage = new FileAuditStorage({ fs: makeFakeFs({}) });
+    const entry = { id: '1', timestamp: 100, action: 'a', resource: 'r', result: 'success' };
+    await storage.append({ ...entry, traceId: 't' } as unknown as StoredAuditEntry);
+    const [read] = await storage.query({});
+    expect(read).toMatchObject(entry);
+    expect(read).not.toHaveProperty('traceId');
+  });
+
   it('multiple appends accumulate lines', async () => {
     const files: Record<string, string> = {};
     const fs = makeFakeFs(files);

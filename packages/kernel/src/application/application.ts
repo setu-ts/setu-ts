@@ -2820,7 +2820,8 @@ class Application implements IKernelApplication {
       if (pending === undefined) {
         handle.disarmAbort();
         this.#inFlight--;
-        this.#completeRequest(ctx, outcome, statusCode);
+        // A cleanup may still have changed the status of this unsent response.
+        this.#completeRequest(ctx, outcome, response.statusCode);
         return response;
       }
       // The buffered response waits for its asynchronous cleanup: a client
@@ -2829,7 +2830,7 @@ class Application implements IKernelApplication {
       return pending.then(() => {
         handle.disarmAbort();
         this.#inFlight--;
-        this.#completeRequest(ctx, outcome, statusCode);
+        this.#completeRequest(ctx, outcome, response.statusCode);
         return response;
       });
     }

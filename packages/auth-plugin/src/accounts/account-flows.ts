@@ -156,7 +156,7 @@ export class AccountFlowsService implements IAccountFlows {
     // Detached, so a known and an unknown address answer alike and at once: the lookup starts on a
     // later task, so even a directory doing synchronous work before its promise cannot delay the
     // answer. A failed lookup logs its stage only. A failed send logs its cause too, without the
-    // addresses and the token: a mailer's error can repeat the message it was given.
+    // addresses, the token and the link: a mailer's error can repeat the message it was given.
     let stage: 'lookup' | 'send' = 'lookup';
     const hidden: string[] = [email];
     const job: Promise<void> = new Promise<void>((resolve) => {
@@ -450,6 +450,8 @@ export class AccountFlowsService implements IAccountFlows {
     }
     const expiresAt = verified.expiresAt;
     const link = flow.link(token, scope);
+    // It can carry the token in another form, such as base64.
+    hide?.(link);
     if (!isAbsoluteHttpUrl(link)) {
       // Named without the link: it carries the token.
       throw new AccountFlowConfigurationError(
@@ -477,7 +479,7 @@ export class AccountFlowsService implements IAccountFlows {
 
   /**
    * Logs a detached failure; a logger that fails cannot escape. Only the send
-   * stage carries an error text, without the addresses and the token.
+   * stage carries an error text, without the addresses, the token and the link.
    */
   #warn(
     message: string,
@@ -555,7 +557,11 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
  */
 function withoutValues(text: string, values: readonly string[]): string {
   let shown = text;
-  for (const value of values.flatMap((given) => [given, asciiAddress(given)])) {
+  // The longest first: a link may contain the address and the token.
+  const hidden = values
+    .flatMap((given) => [given, asciiAddress(given)])
+    .sort((a, b) => b.length - a.length);
+  for (const value of hidden) {
     if (value === '') continue;
     const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');

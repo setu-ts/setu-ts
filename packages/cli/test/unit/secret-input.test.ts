@@ -80,6 +80,15 @@ describe('readSecretValue in a terminal', () => {
     expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
   });
 
+  it('holds a second paste that starts as the first one ends', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('\x1b[200~first\r\x1b[201~\x1b[200~');
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    s.input.write('second\r\x1b[201~');
+    await expect(read).rejects.toThrow('several lines');
+  });
+
   it('takes the value when only empty lines follow it', async () => {
     const s = streams();
     const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');

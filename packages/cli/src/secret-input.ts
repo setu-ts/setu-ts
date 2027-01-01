@@ -34,7 +34,7 @@ const PASTE_END = '\x1b[201~';
 /**
  * Notices keys that arrive after the first line: the rest of a pasted text, which may
  * come in later reads and may end without a line break. A bracketed paste is held
- * until its end marker, or until nothing arrived for {@linkcode PASTE_QUIET_MS};
+ * until just after its end marker, or until nothing arrived for {@linkcode PASTE_QUIET_MS};
  * without markers, the quiet wait applies as before.
  */
 function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<boolean> } {
@@ -42,7 +42,6 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
   let ended = false;
   let more = false;
   let pasting = false;
-  let onPasteEnd: (() => void) | undefined;
   let onKey = (): void => {};
   input.on('keypress', (_text: string | undefined, key: { readonly sequence?: string }) => {
     if (key.sequence === PASTE_START) {
@@ -52,7 +51,8 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
     }
     if (key.sequence === PASTE_END) {
       pasting = false;
-      onPasteEnd?.();
+      // Another paste can follow at once, so the short wait starts again.
+      onKey();
       return;
     }
     const lineEnd = key.sequence === '\r' || key.sequence === '\n';
@@ -72,7 +72,6 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
         const done = (): void => {
           if (timer !== undefined) clearTimeout(timer);
           timer = undefined;
-          onPasteEnd = undefined;
           onKey = () => {};
           input.off('end', done);
           input.off('close', done);
@@ -81,9 +80,8 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
         const arm = (): void => {
           timer = setTimeout(done, pasting ? PASTE_QUIET_MS : QUIET_MS);
         };
-        onPasteEnd = done;
         // Every further key starts the wait again, so none of a paste reaches
-        // the shell. Inside a bracketed paste the end marker ends the wait.
+        // the shell. After the end marker of a paste only the short wait is left.
         onKey = () => {
           if (timer !== undefined) clearTimeout(timer);
           arm();

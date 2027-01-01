@@ -530,24 +530,27 @@ export function destroyOnSourceError(
   destroy: () => void,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    const next = await reader.read().catch(() => undefined);
+    if (next === undefined) return;
+    if (next.done) controller.close();
+    else controller.enqueue(next.value);
+  };
   return new ReadableStream<Uint8Array>(
     {
       start(controller) {
         void reader.closed
           .catch(async () => {
-            // Let a read that already received bytes hand them on.
-            await Promise.resolve();
+            // A read that already received bytes hands them on first. It rejects
+            // when the reader has left by then.
+            await reading.catch(() => undefined);
             destroy();
             controller.close();
           })
           .catch(() => {});
       },
-      async pull(controller) {
-        const next = await reader.read().catch(() => undefined);
-        if (next === undefined) return;
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
-      },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason) {
         return reader.cancel(reason);
       },

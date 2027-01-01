@@ -78,12 +78,13 @@ function build(
   mailer: IMailer,
   people: AccountDirectory,
   logger: ILogger & { readonly lines: WarnLine[] },
+  link = (token: string): string => `https://app.test/reset?token=${token}`,
 ): AccountFlowsService {
   const runtime = createFakeRuntime();
   return new AccountFlowsService({
     flows: {
       passwordReset: {
-        link: (token: string) => `https://app.test/reset?token=${token}`,
+        link,
         expiresIn: '15m',
         mail: undefined,
       },
@@ -116,6 +117,24 @@ describe('the detached reset delivery log', () => {
     expect(logger.lines[0]!.metadata).toEqual({ stage: 'send', error: 'Error: smtp down' });
   });
 
+  it('hides a link that carries the address and the token in another form', async () => {
+    const logger = recordingLogger();
+    let link = '';
+    const flows = build(
+      failingMailer(() => new Error(`refused ${link} end`)),
+      directory(ALICE),
+      logger,
+      (token) => (link = `https://app.test/${ALICE.email}/reset/${btoa(token)}`),
+    );
+    await flows.requestPasswordReset(ALICE.email);
+    await flows.drain();
+    expect(link).not.toBe('');
+    expect(logger.lines[0]!.metadata).toEqual({
+      stage: 'send',
+      error: 'Error: refused <hidden> end',
+    });
+  });
+
   it('hides the address and the token that the mail service repeats in its error', async () => {
     const logger = recordingLogger();
     let token = '';
@@ -129,7 +148,7 @@ describe('the detached reset delivery log', () => {
     expect(token.length).toBeGreaterThan(20);
     expect(logger.lines[0]!.metadata).toEqual({
       stage: 'send',
-      error: 'Error: refused <hidden> https://app.test/reset?token=<hidden> end',
+      error: 'Error: refused <hidden> <hidden> end',
     });
   });
 

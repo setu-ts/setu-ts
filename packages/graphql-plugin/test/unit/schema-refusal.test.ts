@@ -869,6 +869,43 @@ describe('errors from application code stay masked', () => {
     expect(logs).toEqual(['Internal GraphQL error']);
   });
 
+  it('masks a resolver GraphQLError with nodes whose message looks like an argument refusal', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const field = (
+      built.schema.getQueryType() as unknown as {
+        getFields: () => Record<string, { resolve: unknown }>;
+      }
+    ).getFields().a;
+    field.resolve = (...args: unknown[]) => {
+      throw new built.graphql.GraphQLError('Argument "x" secret', {
+        nodes: (args[3] as { fieldNodes: never }).fieldNodes,
+      });
+    };
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({ query: '{ a }' });
+
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Internal server error',
+        path: ['a'],
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+    ]);
+    expect(JSON.stringify(outcome.result)).not.toContain('secret');
+    expect(logs).toEqual(['Internal GraphQL error']);
+  });
+
   it('masks a non-null field that returns null', async () => {
     const built = await refusalSchema();
     if (!built) return;

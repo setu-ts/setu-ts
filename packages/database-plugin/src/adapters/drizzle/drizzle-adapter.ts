@@ -1068,6 +1068,20 @@ function createDrizzleDataSourceInner(
     scope === 'transaction' || operators.mysqlProxy === true
       ? await run(instance)
       : await instance.transaction(run);
+  /** Reads rows; `latest` takes the lock that shows a transaction the newest stored row. */
+  const selectRows = async (
+    db: DrizzleInstance,
+    condition: unknown,
+    latest: boolean,
+  ): Promise<Record<string, unknown>[]> => {
+    const query = db.select().from(drizzleTable).where(condition);
+    // MySQL's snapshot still shows the old row after a write that changed no
+    // value or after another transaction's commit. A locking read returns the
+    // latest one. The proxy has no transaction for a lock to live in.
+    return await (latest && operators.mysqlProxy !== true && query.for !== undefined
+      ? query.for('update')
+      : query);
+  };
   const readBack = async (
     db: DrizzleInstance,
     id: import('@setu-ts/common').EntityKey,
@@ -1077,16 +1091,7 @@ function createDrizzleDataSourceInner(
     const predicates = keyColumns.map((column, index) =>
       operators.eq(columnFor(drizzleTable, entity, column), values[index]),
     );
-    const query = db
-      .select()
-      .from(drizzleTable)
-      .where(operators.and(...predicates));
-    // MySQL's snapshot still shows the old row after a write that changed no
-    // value. A locking read returns the latest one, which this transaction
-    // already holds. The proxy has no transaction for a lock to live in.
-    const rows = await (latest && operators.mysqlProxy !== true && query.for !== undefined
-      ? query.for('update')
-      : query);
+    const rows = await selectRows(db, operators.and(...predicates), latest);
     return rows[0] ?? null;
   };
   const write = async (
@@ -1268,7 +1273,7 @@ function createDrizzleDataSourceInner(
             id,
             true,
           )
-        : await instance.select().from(drizzleTable).where(predicate);
+        : await selectRows(instance, predicate, scope === 'transaction');
       return rows[0] ?? null;
     },
     async deleteWhere(id, where) {

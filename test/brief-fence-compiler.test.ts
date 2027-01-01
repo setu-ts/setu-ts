@@ -123,6 +123,7 @@ const FIXTURES = [
       'common',
       'runtime',
       'react-router-plugin',
+      'session-plugin',
       'auth-plugin',
       'storage-plugin',
       'cache-plugin',

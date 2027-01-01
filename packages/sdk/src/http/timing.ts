@@ -130,11 +130,10 @@ export function createAttemptTimeout(
         new DOMException(`No answer within ${timeoutMs} ms.`, 'TimeoutError'),
         504,
       );
-      // The attempt's own controller is aborted first: a fetch honoring its
-      // signal stops here. The race against `deadline` then rejects the
-      // attempt even when the fetch ignores the signal.
-      controller.abort(reason);
+      // The deadline rejects first, so the attempt fails with this reason also
+      // when a fetch answers the abort with an error of its own.
       reject(reason);
+      controller.abort(reason);
     }, timeoutMs);
   });
 

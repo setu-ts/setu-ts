@@ -69,6 +69,7 @@ describe('optional dependency listed later', () => {
         },
       },
     ]);
+    expect(services.get('Consumer')?.[0]).toBeDefined();
     expect((services.get('Consumer')?.[0] as { dep?: unknown } | undefined)?.dep).toBeUndefined();
     expect((services.get('late')?.[0] as { kind: string } | undefined)?.kind).toBe('late');
   });
@@ -90,6 +91,7 @@ describe('optional dependency listed later', () => {
     const { ctx, services } = createFakeContext({ logger });
     await DecoratorPlugin({ services: [Consumer] }).register(ctx);
     expect(warns).toEqual([]);
+    expect(services.get('Consumer')?.[0]).toBeDefined();
     expect((services.get('Consumer')?.[0] as { dep?: unknown } | undefined)?.dep).toBeUndefined();
   });
 

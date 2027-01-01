@@ -282,6 +282,7 @@ describe('corrections and the index sentence', () => {
       'common',
       'runtime',
       'react-router-plugin',
+      'session-plugin',
       'auth-plugin',
       'storage-plugin',
       'cache-plugin',

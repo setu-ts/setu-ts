@@ -14,7 +14,75 @@ import defaults from '../../fixtures/fields-default-output.json' with { type: 'j
 /** The repository root, from this file rather than the working directory. */
 const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
 
+/** What the type checker says about the given files of a project at `/app`. */
+function typeErrors(virtual: ReadonlyMap<string, string>): string[] {
+  const configured = ts.readConfigFile(resolve(ROOT, 'tsconfig.check.json'), ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(configured.config, ts.sys, ROOT);
+  const compilerOptions: ts.CompilerOptions = {
+    ...parsed.options,
+    composite: false,
+    isolatedDeclarations: false,
+    declaration: false,
+    declarationMap: false,
+    noEmit: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    paths: {
+      ...Object.fromEntries(
+        Object.entries(parsed.options.paths ?? {}).map(([key, paths]) => [
+          key,
+          paths.map((path) => resolve(ROOT, path)),
+        ]),
+      ),
+      '*': [resolve(ROOT, 'node_modules/*')],
+    },
+    typeRoots: [
+      resolve(ROOT, 'node_modules/@types'),
+      resolve(ROOT, 'packages/runtime/node_modules/@types'),
+    ],
+    types: ['node', 'deno'],
+  };
+  const host = ts.createCompilerHost(compilerOptions);
+  const readFile = host.readFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  host.readFile = (path) => virtual.get(path) ?? readFile(path);
+  host.fileExists = (path) => virtual.has(path) || fileExists(path);
+  host.directoryExists = (path) =>
+    path === '/app' || path.startsWith('/app/') || ts.sys.directoryExists(path);
+  host.getSourceFile = (path, languageVersion) => {
+    const source = host.readFile(path);
+    return source === undefined
+      ? undefined
+      : ts.createSourceFile(path, source, languageVersion, true);
+  };
+  const program = ts.createProgram([...virtual.keys()], compilerOptions, host);
+  return ts
+    .getPreEmitDiagnostics(program)
+    .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+}
+
 describe('job schematic', () => {
+  it.each([
+    { runtime: 'node', plugins: ['common'] },
+    { runtime: 'node', plugins: ['common', 'queue-plugin'] },
+    { runtime: 'node', plugins: ['common', 'decorator-plugin', 'di-plugin', 'queue-plugin'] },
+    { runtime: 'cloudflare-workers', plugins: ['common'] },
+  ] as const)(
+    'writes a test that compiles against the job it is for ($runtime, $plugins)',
+    ({ runtime, plugins }) => {
+      const generated = generateJob(deriveNames('order-item'), {
+        ...options(plugins),
+        runtime,
+      });
+      const sources = generated.filter((file) => file.path.includes('order-item'));
+      expect(sources).toHaveLength(2);
+      expect(
+        typeErrors(new Map(sources.map((file) => [`/app/${file.path}`, file.contents]))),
+      ).toEqual([]);
+    },
+    30_000,
+  );
+
   it('emits a functional queue processor factory and managed barrel with queue installed', () => {
     const files = generateJob(deriveNames('widget'), options(['queue-plugin']));
     expect(files.map((file) => file.path)).toEqual([
@@ -119,50 +187,7 @@ export const listed: readonly QueueProcessorEntry[] = [createOrderItemJobProcess
       ['/app/src/jobs/order-item.job.ts', standalone],
       ['/app/assign.ts', assignment],
     ]);
-    const configured = ts.readConfigFile(resolve(ROOT, 'tsconfig.check.json'), ts.sys.readFile);
-    const parsed = ts.parseJsonConfigFileContent(configured.config, ts.sys, ROOT);
-    const compilerOptions: ts.CompilerOptions = {
-      ...parsed.options,
-      composite: false,
-      isolatedDeclarations: false,
-      declaration: false,
-      declarationMap: false,
-      noEmit: true,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      paths: {
-        ...Object.fromEntries(
-          Object.entries(parsed.options.paths ?? {}).map(([key, paths]) => [
-            key,
-            paths.map((path) => resolve(ROOT, path)),
-          ]),
-        ),
-        '*': [resolve(ROOT, 'node_modules/*')],
-      },
-      typeRoots: [
-        resolve(ROOT, 'node_modules/@types'),
-        resolve(ROOT, 'packages/runtime/node_modules/@types'),
-      ],
-      types: ['node', 'deno'],
-    };
-    const host = ts.createCompilerHost(compilerOptions);
-    const readFile = host.readFile.bind(host);
-    const fileExists = host.fileExists.bind(host);
-    host.readFile = (path) => virtual.get(path) ?? readFile(path);
-    host.fileExists = (path) => virtual.has(path) || fileExists(path);
-    host.directoryExists = (path) =>
-      path === '/app' || path.startsWith('/app/') || ts.sys.directoryExists(path);
-    host.getSourceFile = (path, languageVersion) => {
-      const source = host.readFile(path);
-      return source === undefined
-        ? undefined
-        : ts.createSourceFile(path, source, languageVersion, true);
-    };
-    const program = ts.createProgram([...virtual.keys()], compilerOptions, host);
-    const errors = ts
-      .getPreEmitDiagnostics(program)
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-    expect(errors).toEqual([]);
+    expect(typeErrors(virtual)).toEqual([]);
   });
 
   it('leaves the queue-installed output byte-identical (negative control)', () => {
@@ -211,7 +236,9 @@ describe('job on Cloudflare Workers', () => {
     ]);
     expect(files[0]!.contents).toContain('export async function runWidgetJob');
     expect(files[0]!.contents).not.toContain('JobProcessor');
-    expect(files[1]!.contents).toContain("runWidgetJob({ id: 'example', name: WIDGET_JOB");
+    expect(files[1]!.contents).toContain(
+      "await runWidgetJob({\n      id: 'example',\n      name: WIDGET_JOB,",
+    );
   });
 });
 

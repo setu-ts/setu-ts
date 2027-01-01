@@ -91,9 +91,12 @@ function recordStatus(span: ISpan, status: number): void {
   if (status >= 500) {
     span.setAttribute('error.type', String(status));
     span.setStatus('error');
-  } else if (status < 400) {
-    span.setStatus('ok');
   }
+}
+
+/** Marks an answer below 400 `ok`. This is final: a later `error` no longer counts. */
+function recordSuccess(span: ISpan, status: number): void {
+  if (status < 400) span.setStatus('ok');
 }
 
 /**
@@ -252,6 +255,7 @@ export function telemetryMiddleware(
             // error and records the exception, exactly once.
             throw thrown.error;
           }
+          recordSuccess(span, status);
           refusal = { error: thrown.error };
           return undefined;
         }
@@ -259,12 +263,13 @@ export function telemetryMiddleware(
         // The span of a streamed answer stays open until its body has ended. A
         // body that broke marks it an error, as a 500 answer is marked above,
         // unless the client caused it, such as one that reads too slowly.
+        let broke = false;
         let bodyEnded: (() => void) | undefined;
         const bodyEnd = new Promise<void>((resolve) => {
           bodyEnded = resolve;
         });
         const streamed = onResponseEnd(ctx.response, (end, error) => {
-          if (end === 'failed' && servedStatusOf(ctx, { error }) >= 500) span.setStatus('error');
+          broke = end === 'failed' && servedStatusOf(ctx, { error }) >= 500;
           bodyEnded?.();
         });
         if (streamed) {
@@ -277,6 +282,8 @@ export function telemetryMiddleware(
           await bodyEnd;
           openStreams?.delete(endNow);
         }
+        if (broke) span.setStatus('error');
+        else recordSuccess(span, status);
         // withSpan owns span.end() exactly once — no redundant end() here.
         return context;
       },

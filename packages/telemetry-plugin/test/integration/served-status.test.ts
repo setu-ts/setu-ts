@@ -63,7 +63,8 @@ function createRecordingHost(): { host: TracerHost; recorded: RecordedSpan[] } {
           return this;
         },
         setStatus(status: { readonly code: number }) {
-          entry.statusCode = status.code;
+          // As in the real library, OK is final.
+          if (entry.statusCode !== STATUS.ok) entry.statusCode = status.code;
           return this;
         },
         recordException(error: Error) {

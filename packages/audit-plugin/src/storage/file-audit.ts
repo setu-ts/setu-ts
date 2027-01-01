@@ -93,7 +93,10 @@ export class FileAuditStorage implements IAuditStorage {
    * Serializes in-process appends through the file write queue.
    */
   async append(entry: StoredAuditEntry): Promise<void> {
-    const entryCopy = structuredClone(entry);
+    // A field a read does not know would make the line unreadable, so it is not written.
+    const entryCopy = Object.fromEntries(
+      Object.entries(structuredClone(entry)).filter(([name]) => RECORD_FIELDS.has(name)),
+    ) as unknown as StoredAuditEntry;
     const next = this.file.tail.then(() => this.writeEntry(entryCopy));
     // The chain always resets to fulfilled so a single failure never bricks future writes,
     // and records the outcome on the way through so `isHealthy` can report it:

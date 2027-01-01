@@ -82,6 +82,10 @@ function innermostThrownOf(error: unknown): object | undefined {
   return undefined;
 }
 
+/** The texts graphql gives its own argument refusals; an application's text does not pass. */
+const ARGUMENT_REFUSAL =
+  /^Argument "[^"]+" (?:of required type "[^"]+" was (?:not provided|provided the variable "\$[^"]+" which was not provided a runtime value)|of non-null type "[^"]+" must not be null)\.$/;
+
 /**
  * Whether an error is graphql's own refusal of an argument while the query
  * runs. graphql wraps it in an error that has the field's `path`. The wrapped
@@ -100,7 +104,7 @@ function isArgumentRefusal(error: unknown): boolean {
   };
   return (
     typeof message === 'string' &&
-    message.startsWith('Argument "') &&
+    ARGUMENT_REFUSAL.test(message) &&
     isGraphqlError(originalError) &&
     Array.isArray(originalError?.nodes) &&
     originalError.nodes.length > 0 &&

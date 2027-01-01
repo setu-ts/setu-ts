@@ -29,6 +29,10 @@ describe('the reason of a client that left, on a real port', () => {
   it('is the platform AbortError, and throwIfAborted throws it', async () => {
     let reasonName: string | undefined;
     let thrownName: string | undefined;
+    let listening!: () => void;
+    const served = new Promise<void>((resolve) => {
+      listening = resolve;
+    });
     const app = createApplication({ plugins: [RuntimePlugin()] });
     app.router.get('/left', ((ctx: IRequestContext): Promise<void> => {
       const signal = ctx.signal;
@@ -45,6 +49,7 @@ describe('the reason of a client that left, on a real port', () => {
           void ctx.response.text('gone');
           resolve();
         });
+        listening();
       });
     }) as unknown as RouteHandler);
     const port = await unusedPort();
@@ -53,7 +58,7 @@ describe('the reason of a client that left, on a real port', () => {
       socket = connect(port, '127.0.0.1');
       await once(socket, 'connect');
       socket.write('GET /left HTTP/1.1\r\nHost: a.test\r\n\r\n');
-      await wait(100);
+      await served;
       socket.destroy();
       for (let waited = 0; reasonName === undefined && waited < 2_000; waited += 20) {
         await wait(20);

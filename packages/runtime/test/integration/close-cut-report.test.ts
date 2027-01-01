@@ -105,11 +105,12 @@ async function openAndRead(port: number, path: string): Promise<void> {
   socket.on('error', () => socket.destroy());
   await once(socket, 'connect');
   socket.write(`GET ${path} HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n`);
-  let seen = 0;
-  for await (const chunk of socket) {
-    seen += (chunk as Uint8Array).byteLength;
-  }
-  expect(seen).toBeGreaterThan(0);
+  const parts: Uint8Array[] = [];
+  for await (const chunk of socket) parts.push(chunk as Uint8Array);
+  const answer = Buffer.concat(parts);
+  const head = answer.indexOf('\r\n\r\n');
+  expect(head).toBeGreaterThan(0);
+  expect(answer.byteLength - head - 4).toBe(BIG_BYTES);
 }
 
 afterEach(() => {

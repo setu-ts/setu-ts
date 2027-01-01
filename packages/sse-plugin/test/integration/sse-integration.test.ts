@@ -243,13 +243,14 @@ describe('SSE Integration (real plugin end-to-end)', () => {
     try {
       const socket = await connect(port);
       socket.write('GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
-      const wire = await readUntilText(socket, 'data: ready', 2_000);
+      // `0` is the last chunk: the first answer is complete.
+      const wire = await readUntilText(socket, '\r\n0\r\n\r\n', 2_000);
       expect(wire.toLowerCase()).toContain('connection: keep-alive');
+      expect(wire).toContain('data: ready');
 
-      // The stream has ended here; a keep-alive socket must stay usable.
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(socket.destroyed).toBe(false);
-      expect(socket.writableEnded).toBe(false);
+      // The same socket serves a second request.
+      socket.write('GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      expect(await readUntilText(socket, 'data: ready', 2_000)).toContain('200');
       socket.destroy();
     } finally {
       await app.stop();
