@@ -140,30 +140,59 @@ describe('setu adopt after a run that was killed', () => {
     },
   );
 
-  it.each([
-    ['the planned name', ['adopt'], {}],
-    ['another name', ['adopt', '--name', 'billing'], {}],
-    ['--dry-run', ['adopt', '--dry-run'], {}],
-    ['the configuration at both places', ['adopt'], { [`${ROOT}/setu.config.ts`]: 'export {};\n' }],
-  ])('refuses with %s and changes nothing', async (_label, args, extra) => {
+  it('refuses the configuration at both places and changes nothing', async () => {
     const fs = createFakeFs({
       [`${ROOT}/apps/shop/setu.config.ts`]: 'export {};\n',
       [`${ROOT}/apps/shop/.env`]: 'SECRET=mine\n',
       [`${ROOT}/apps/.gitkeep`]: '',
-      ...extra,
+      [`${ROOT}/setu.config.ts`]: 'export {};\n',
     });
     const before = await tree(fs);
-    const refused = await run(fs, args);
+    const refused = await run(fs, ['adopt']);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain('an earlier setu adopt was probably killed');
     expect(refused.err).toContain('uncommitted work, from apps/shop/.');
     expect(await tree(fs)).toEqual(before);
   });
 
+  it.each([
+    ['the planned name', ['adopt']],
+    ['another name', ['adopt', '--name', 'billing']],
+    ['--dry-run', ['adopt', '--dry-run']],
+  ])(
+    'answers not a Setu project for a configuration with no manifest, %s',
+    async (_label, args) => {
+      const fs = createFakeFs({
+        [`${ROOT}/apps/shop/setu.config.ts`]: 'export {};\n',
+        [`${ROOT}/apps/shop/.env`]: 'SECRET=mine\n',
+        [`${ROOT}/apps/.gitkeep`]: '',
+      });
+      const before = await tree(fs);
+      const refused = await run(fs, args);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain('so this is not a Setu project');
+      expect(refused.err).not.toContain('an earlier setu adopt was probably killed');
+      expect(await tree(fs)).toEqual(before);
+    },
+  );
+
+  it('reports a killed run when the configuration and manifest have both moved', async () => {
+    const fs = createFakeFs({
+      [`${ROOT}/apps/shop/setu.config.ts`]: 'export {};\n',
+      [`${ROOT}/apps/shop/package.json`]: '{}\n',
+    });
+    const refused = await run(fs, ['adopt']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('an earlier setu adopt was probably killed');
+    expect(refused.err).toContain('apps/shop/setu.config.ts exists');
+  });
+
   it('names every service it could be when the configuration has moved', async () => {
     const fs = createFakeFs({
       [`${ROOT}/apps/billing/setu.config.ts`]: 'export {};\n',
+      [`${ROOT}/apps/billing/package.json`]: '{}\n',
       [`${ROOT}/apps/shop/setu.config.ts`]: 'export {};\n',
+      [`${ROOT}/apps/shop/package.json`]: '{}\n',
     });
     const refused = await run(fs, ['adopt']);
     expect(refused.code).toBe(1);
@@ -219,6 +248,44 @@ describe('setu adopt after a run that was killed', () => {
       expect(refused.code).toBe(1);
       expect(refused.err).toContain('so this is not a Setu project');
     }
+  });
+
+  it('converts beside a self-pointing link under apps/', async () => {
+    const fs = createFakeFs({
+      ...(await project()),
+      [`${ROOT}/apps/self`]: '',
+    });
+    const loop: ICliFileSystem = {
+      ...fs,
+      stat: (path) =>
+        path === `${ROOT}/apps/self`
+          ? Promise.reject(
+              Object.assign(new Error('ELOOP: too many levels of symbolic links'), {
+                code: 'ELOOP',
+              }),
+            )
+          : fs.stat(path),
+    };
+    expect((await run(loop, ['adopt'])).code).toBe(0);
+  });
+
+  it('writes an operator secrets file with empty values for the adopted member', async () => {
+    const seed = await project();
+    delete seed[`${ROOT}/.env.example`];
+    const fs = createFakeFs({
+      ...seed,
+      [`${ROOT}/.env.example`]: 'SESSION_SECRET=\nTRUSTED_PROXIES=\nPORT=3000\n',
+    });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    expect(fs.read(`${ROOT}/k8s/secrets/shop/.env`)).toBe('SESSION_SECRET=\nTRUSTED_PROXIES=\n');
+  });
+
+  it('writes no operator secrets file when the example declares no empty names', async () => {
+    const seed = await project();
+    delete seed[`${ROOT}/.env.example`];
+    const fs = createFakeFs({ ...seed, [`${ROOT}/.env.example`]: 'PORT=3000\n' });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    expect(fs.has(`${ROOT}/k8s/secrets/shop/.env`)).toBe(false);
   });
 
   it('reports a member it cannot look at', async () => {

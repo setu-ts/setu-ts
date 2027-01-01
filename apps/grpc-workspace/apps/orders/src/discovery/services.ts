@@ -57,7 +57,12 @@ export const SERVICE_ENDPOINTS = {
  */
 export function discoveryOptions():
   | { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS }
-  | { readonly provider: 'dns'; readonly mode: 'srv'; readonly domainTemplate: string } {
+  | {
+      readonly provider: 'dns';
+      readonly mode: 'srv';
+      readonly domainTemplate: string;
+      readonly cacheTtlMs?: number;
+    } {
   if (process.env.SETU_DISCOVERY === 'dns') {
     const namespace = process.env.POD_NAMESPACE ?? '';
     if (namespace === '') {
@@ -68,6 +73,7 @@ export function discoveryOptions():
     return {
       provider: 'dns',
       mode: 'srv',
+      cacheTtlMs: 2000,
       domainTemplate: `_http._tcp.{service}-pods.${namespace}.svc.cluster.local`,
     };
   }

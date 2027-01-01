@@ -170,7 +170,10 @@ describe('setu generate module', () => {
     await h.fs.writeFile(
       '/app/src/modules/orders/index.ts',
       new TextEncoder().encode(
-        index.replace(/( {4}register\(router, services as IServiceRegistry\);\n {2}\})/, "$1\n  console.log('hand');"),
+        index.replace(
+          /( {4}register\(router, services as IServiceRegistry\);\n {2}\})/,
+          "$1\n  console.log('hand');",
+        ),
       ),
     );
     expect(await h.run(['route', 'summary', '--module', 'orders'])).toBe(0);

@@ -22,7 +22,7 @@ describe('readSecretValue in a terminal', () => {
     s.input.write('hush\r');
     expect(await read).toBe('hush');
     await new Promise((resolve) => setImmediate(resolve));
-    expect(s.shown()).toBe('Value: \n');
+    expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
   });
 
   it('refuses a paste of several lines', async () => {
@@ -49,8 +49,26 @@ describe('readSecretValue in a terminal', () => {
     }
     await expect(read).rejects.toThrow('several lines');
     expect(await settled).toBe('refused');
-    expect(s.shown()).toBe('Value: \n');
+    expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
     expect(s.input.readableLength).toBe(0);
+  });
+
+  it('holds a bracketed paste past the quiet period until its end marker', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('\x1b[200~first\r');
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    s.input.write('second\r\x1b[201~');
+    await expect(read).rejects.toThrow('several lines');
+    expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
+  });
+
+  it('takes a single-line bracketed paste', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('\x1b[200~hush\r\x1b[201~');
+    expect(await read).toBe('hush');
+    expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
   });
 
   it('takes the value when only empty lines follow it', async () => {

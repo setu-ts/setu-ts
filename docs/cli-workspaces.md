@@ -125,7 +125,8 @@ broker and discovery from the workspace.
 
 Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. Delete
 `.setu-ts/write.lock/`, then run the same `setu adopt` command again. If it finishes, or says
-`this IS a workspace`, you are done. If not, start again in this order:
+`this IS a workspace`, you are done. If files were already moved, it refuses and names them, because
+it does not resume the first run. Then start again in this order:
 
 1. Copy the project folder to a safe place.
 2. Move your own work back from `apps/<member>/`: ignored files such as `.env`, and every file you

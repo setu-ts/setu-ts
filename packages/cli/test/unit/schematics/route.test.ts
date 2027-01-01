@@ -42,7 +42,8 @@ describe('route schematic', () => {
     expect(empty.contents).toContain('registerXRoutes,');
     const scaffolded = barrelOf(files, 'route').contents;
     expect(
-      scaffolded.includes('void router;') || scaffolded.includes('register(router, services as IServiceRegistry);'),
+      scaffolded.includes('void router;') ||
+        scaffolded.includes('register(router, services as IServiceRegistry);'),
     ).toBe(true);
   });
 
