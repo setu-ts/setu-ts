@@ -146,9 +146,10 @@ export function createAttemptTimeout(
   let detachCaller: (() => void) | undefined;
   if (callerSignal !== undefined) {
     const onCallerAbort = (): void => {
+      // First, as at the deadline: the attempt fails with the caller's reason, and at once even
+      // when the fetch ignores its signal.
+      rejectDeadline(callerSignal.reason);
       controller.abort(callerSignal.reason);
-      // Ends the attempt at once even when the fetch ignores its signal.
-      rejectDeadline(controller.signal.reason);
     };
     if (callerSignal.aborted) {
       onCallerAbort();

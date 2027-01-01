@@ -83,8 +83,8 @@ function parentContextOf(
 
 /**
  * Records the status a request is served with. The span is an error from 500
- * up and `ok` below 400; a 4xx leaves it unset, because the caller was refused
- * and the service did not fail (the OpenTelemetry HTTP rule for a server span).
+ * up; a 4xx leaves it unset, because the caller was refused and the service did
+ * not fail (the OpenTelemetry HTTP rule for a server span).
  */
 function recordStatus(span: ISpan, status: number): void {
   span.setAttribute('http.response.status_code', status);

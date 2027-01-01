@@ -48,6 +48,7 @@ async function refusalSchema(): Promise<{
       w(w: W): String
       double(n: Int!): String
       defaulted(n: Int! = 1): String
+      listed(x: [Int!]): String
       boom: String!
       deep: Deep
     }
@@ -797,6 +798,29 @@ describe('errors from application code stay masked', () => {
         extensions: { code: 'INTERNAL_SERVER_ERROR' },
       });
     }
+  });
+
+  it('shows the refusal of a list argument whose variable is null', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+    });
+    const outcome = await service.execute({
+      query: 'query($v: Int = 1) { listed(x: [$v]) }',
+      variables: { v: null },
+    });
+    expect(outcome.result.errors).toMatchObject([
+      {
+        message: 'Argument "x" has invalid value [$v].',
+        extensions: { code: 'BAD_USER_INPUT' },
+      },
+    ]);
   });
 
   it('masks a resolver Error whose message looks like an argument refusal', async () => {

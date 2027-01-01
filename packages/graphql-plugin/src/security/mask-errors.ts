@@ -84,7 +84,7 @@ function innermostThrownOf(error: unknown): object | undefined {
 
 /** The texts graphql gives its own argument refusals; an application's text does not pass. */
 const ARGUMENT_REFUSAL =
-  /^Argument "[^"]+" (?:of required type "[^"]+" was (?:not provided|provided the variable "\$[^"]+" which was not provided a runtime value)|of non-null type "[^"]+" must not be null)\.$/;
+  /^Argument "[^"]+" (?:of required type "[^"]+" was (?:not provided|provided the variable "\$[^"]+" which was not provided a runtime value)|of non-null type "[^"]+" must not be null|has invalid value [\s\S]+)\.$/;
 
 /**
  * Whether an error is graphql's own refusal of an argument while the query
