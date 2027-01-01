@@ -458,8 +458,8 @@ All notable changes to this project are documented here. The format follows
   responses through `cacheMiddleware`
   ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
 - **BREAKING — cache-plugin** (#663) — `getOrSet` passes a failed load on to every caller that
-  waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
-  TTL, and what a database transaction stores is written after the commit
+  waited for it, unless the caller whose load failed was cancelled, `get` no longer returns an entry
+  past its TTL, and what a database transaction stores is written after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
 - **BREAKING — scheduler-plugin** (#669) — `distributedLock` with `storage: 'redis'` requires
   `keyPrefix`, and the lock keys moved under it, so during a rolling update a firing can run twice;
@@ -1416,7 +1416,7 @@ All notable changes to this project are documented here. The format follows
 - **telemetry-plugin** (#676) — `app.stop()` no longer fails when the last spans cannot be sent; it
   logs one warning with the reason.
 - **logger-plugin, metrics-plugin** (#676) — A streamed answer is logged and measured when its body
-  ends; a body that broke counts as an error.
+  ends; a body that broke through no fault of the client counts as an error.
 - **metrics-plugin** (#676) — The OTLP export sends a `service.instance.id`, so several copies of an
   app no longer overwrite each other's values.
 - **grpc-plugin** (#676) — With a `basePath`, the health service answers at the root too, where a

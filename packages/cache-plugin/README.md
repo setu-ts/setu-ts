@@ -137,8 +137,8 @@ can coexist in one application.
 callers in one process that ask for the same key share the first successful result:
 
 - After `joinTimeoutMs` without a result, one waiting caller starts another load, and so on. The
-  first successful load answers every waiting caller. Loads that still run then store nothing, and
-  neither does a load whose key was changed in the meantime.
+  first successful load answers every waiting caller. Loads that still run then, or once the newest
+  load has failed, store nothing, and neither does a load whose key was changed in the meantime.
 - A caller whose own load fails gets that error at once. When the newest load fails, its error
   reaches every caller that only waited, also while an older load still runs. When the caller whose
   load failed was cancelled, one of the others loads for all of them; when that one was cancelled

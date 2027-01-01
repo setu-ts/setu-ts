@@ -72,8 +72,9 @@ export function guardEmptyChunks(
     {
       start(controller) {
         void reader.closed.catch(async (error: unknown) => {
-          // A read that already received bytes hands them on first.
-          await reading;
+          // A read that already received bytes hands them on first. It rejects
+          // when the reader has left by then.
+          await reading.catch(() => undefined);
           try {
             onError?.(error);
           } catch {

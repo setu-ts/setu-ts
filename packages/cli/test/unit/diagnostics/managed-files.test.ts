@@ -291,3 +291,9 @@ it('sees lines swapped between a getter and its setter', async () => {
   const actual = expected.replace('one()', 'x()').replace('two()', 'one()').replace('x()', 'two()');
   expect((await compareManagedFiles(actual, expected, budget())).kind).not.toBe('same');
 });
+
+it('sees a line moved between methods of one name in nested objects', async () => {
+  const expected = 'export const o = { a: { run() { one(); } }, b: { run() {} } };\n';
+  const actual = 'export const o = { a: { run() {} }, b: { run() { one(); } } };\n';
+  expect((await compareManagedFiles(actual, expected, budget())).kind).not.toBe('same');
+});
