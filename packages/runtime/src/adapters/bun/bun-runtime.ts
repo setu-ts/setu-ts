@@ -42,6 +42,8 @@ import {
 import { appendFile } from 'node:fs/promises';
 import { hostname as osHostname } from 'node:os';
 import process from 'node:process';
+// Named in the public types below, so that a build of them alone also loads Node's types.
+import type { Readable } from 'node:stream';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
 import { createAsyncContext } from '../../services/async-context.ts';
 import { createBunFatalErrorObserver, processFatalErrors } from '../shared/fatal-error-observer.ts';
@@ -105,7 +107,7 @@ export interface BunHost {
   createReadStream?: (
     path: string,
     options?: { start?: number; end?: number },
-  ) => NodeJS.ReadableStream | null;
+  ) => Readable | NodeJS.ReadableStream | null;
 }
 
 /** File info returned by BunHost.stat(). */
