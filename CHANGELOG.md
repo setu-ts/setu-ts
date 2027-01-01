@@ -22,6 +22,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — decorator-plugin** (#PENDING) — Duplicate factory tokens and tokens shared by a
   module class and factory stop startup.
   ([upgrade step](docs/upgrading.md#give-each-module-provider-in-decorator-plugin-its-own-token)).
+- **BREAKING — common, config-plugin, cli** (#PENDING) — An unquoted `.env` value ends at the first
+  `#`, in `parseEnv`, `ConfigPlugin` and `setu workspace deploy`.
+  ([upgrade step](docs/upgrading.md#quote-env-values-that-contain-a-hash-parseenv)).
 - **BREAKING — storage-plugin** (#PENDING) — Upload content types must be printable ASCII with no
   leading or trailing space. This includes Workers R2 storage.
   ([upgrade step](docs/upgrading.md#pass-printable-contenttype-values-to-storage-plugin)).
@@ -1234,6 +1237,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **auth-plugin** (#PENDING) — A sign-in callback checks `state` before the provider's `error`, so
+  an unknown or expired `state` answers `state-invalid` where it answered `provider-denied`.
 - **common** (#674) — Some large urlencoded form bodies are read faster on Node.
 - **sdk** (#674) — `backoff` in `retry` may be left out and is then `'fixed'`, and `Retry-After` is
   read as an HTTP date as well as in seconds.
@@ -1432,6 +1437,104 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **agent-runs-plugin** (#PENDING) — A run whose text or tool data holds U+0000 or a lone surrogate
+  is stored; on PostgreSQL it ended as `crash-limit`. The log line of a failed model call has the
+  provider's status code.
+- **audit-plugin** (#PENDING) — An entry that cannot be read stays in a filtered or limited read. A
+  `redaction.fields` entry uses the `classification` and `redactor` it inherits.
+- **auth-plugin** (#PENDING) — A failed password-reset mail logs its cause, without the address and
+  the token.
+- **auth-plugin** (#PENDING) — A number as `accessToken.expiresIn`, and a store, `jwt` or Redis
+  client without the needed methods, are refused at the start instead of at the first use.
+- **cache-plugin** (#PENDING) — The start warning names a top-level option that `CachePlugin` does
+  not read, such as `url`.
+- **cli** (#PENDING) — `setu check` reads KV namespaces and typed `[vars]` from `wrangler.toml`, and
+  counts a plugin call whose result is not used as missing. `setu types`, `setu client` and project
+  commands load the declared `[vars]` of a Workers project.
+- **cli** (#PENDING) — `setu add vector-store` asks for the vector length and gives the tests a
+  database of their own. `setu add idempotency` beside agent runs names the table its store needs.
+  `setu add telemetry` says that nothing is recorded until you pass an exporter.
+- **cli** (#PENDING) — `setu g job` writes a test, `setu g plugin` refuses the name of a built-in
+  plugin, and `setu g module` names the file that could not be written. A route registrar may
+  require the service registry. Workers tests show the Worker's log when it does not start.
+- **cli** (#PENDING) — Workspace members that others find through DNS keep serving for 45 seconds
+  during a rolling restart, and their callers refresh addresses every 2 seconds. Run `setu sync` in
+  an existing workspace.
+- **cli** (#PENDING) — A broker address in `setu.workspace.json` must be a plain address, as for
+  `--broker-url`. `setu add` and `setu credentials init` print a secret instead of writing it when
+  `ConfigPlugin` is given a loaded `instance`.
+- **cli** (#PENDING) — `setu credentials` refuses a symlinked member and a pasted text of several
+  lines. `setu adopt` skips a link that points to itself and writes the member's secrets file with
+  empty values.
+- **cloudflare-plugin** (#PENDING) — A KV session write cancelled during a retry answers 503, and an
+  oversized KV key or queue message answers 400. The time limit of a request over the Workers broker
+  includes opening the inbox.
+- **common** (#PENDING) — `ITenantRepository.create` and `update` accept a generated input
+  interface.
+- **common, static-plugin, react-router-plugin** (#PENDING) — A file name with two dots in a row,
+  such as `report..2.pdf`, is served. `ranges: false` no longer sends `Accept-Ranges`.
+- **database-plugin** (#PENDING) — A record key that is an object, a quoted field name on Cosmos DB,
+  a JSON value too deep to store, U+0000 in a `jsonb` column and an invalid `Date` on MongoDB
+  answer 400. A MongoDB call ended by `maxTimeMS` answers 504.
+- **database-plugin** (#PENDING) — On Drizzle, an update with nothing to set returns the row. The
+  log says why the health check failed, once per outage, and a pool that was full is checked again
+  after it drains.
+- **database-plugin** (#PENDING) — `DatabaseTenantDataStore.find` refuses a filter that is not a
+  plain object. Errors for an invalid write condition or isolation level name the adapter.
+- **decorator-plugin** (#PENDING) — A method that answers through `ctx.response` without `return`
+  keeps its answer, and a returned Node stream is refused with `UnsupportedReturnValueError`. An
+  empty `@Params()` on an override drops the inherited parameters.
+- **decorator-plugin** (#PENDING) — Warnings at the start name a decorated method without a verb, a
+  `Param()` that is in no path, constructor parameters nothing supplies, and an `Optional()` service
+  listed later. `@Inject(SomeClass)` is a type error that names the remedy.
+- **di-plugin** (#PENDING) — The error for a circular dependency names the classes and says how to
+  break the circle.
+- **feature-flags-plugin** (#PENDING) — A missing `store` or `instance` is refused at the start, by
+  name.
+- **graphql-plugin** (#PENDING) — An argument refused while a query runs answers `BAD_USER_INPUT`
+  with the reason; it was `INTERNAL_SERVER_ERROR`.
+- **http-security-plugin** (#PENDING) — `Vary: Origin` stays when a handler sets its own `Vary`.
+- **idempotency-plugin** (#PENDING) — When a redactor throws, the answer is stored without its body,
+  with a warning. A wrong `redaction` option says what is wrong.
+- **mail-plugin** (#PENDING) — SES encodes names and domains in `replyTo`.
+- **mcp-plugin** (#PENDING) — A `null` query argument is left out; it reached the route as the text
+  `null`. `mcpTool()` refuses a promise or a value of the wrong type.
+- **messaging-plugin** (#PENDING) — Readiness is down while the NATS stream of `streamSubjects`
+  cannot be read, and when a Redis Streams application that only publishes lost its connection. A
+  reply inbox that cannot open answers 504, or 503 when NATS did not answer.
+- **multi-tenancy-plugin** (#PENDING) — A failed tenant resolver logs its cause, at `warn` once per
+  outage.
+- **openapi-plugin** (#PENDING) — When two route patterns share a documented path, the document
+  shows the route that answers. `/users/:id?` is documented as `/users/{id}`, with a note that the
+  last part is optional.
+- **queue-plugin** (#PENDING) — `getJob` on Redis answers `null` for an id that is not a string. SQS
+  refuses one queue given twice under different spellings of its URL.
+- **resilience-plugin** (#PENDING) — On Cloudflare Workers, a call that throws at once no longer
+  lets more than `maxConcurrent` calls through.
+- **runtime** (#PENDING) — On Workers, a request whose declared length is over `maxBytes`
+  answers 413. On Node, a 413 for a body that was not read closes the connection. A Deno WebSocket
+  lost without a close frame reports code 1006.
+- **runtime, cloudflare-plugin** (#PENDING) — `env` accepts an environment typed as an `interface`.
+- **scheduler-plugin** (#PENDING) — A stop waits for running jobs once, not twice. A Redis lock
+  without `keyPrefix` is a type error that names the option.
+- **sdk** (#PENDING) — A `retry` policy made from a class keeps its inherited fields.
+- **secrets-plugin** (#PENDING) — HTTP 429 and AWS `ThrottlingException` count as an outage, so the
+  last value keeps serving. The error for a Vault item without a `value` field says so.
+- **service-discovery-plugin** (#PENDING) — Consul registration and deregistration end after 2
+  seconds without an answer. A Kubernetes watch that closes at once waits 250 ms before it
+  reconnects.
+- **session-plugin** (#PENDING) — A store whose `close` or `isHealthy` is not a function is refused
+  at the start.
+- **sse-plugin, graphql-plugin** (#PENDING) — Event streams no longer set `Connection: keep-alive`;
+  the server answers what the client asked for.
+- **sse-plugin, kernel, runtime** (#PENDING) — A stream that ends with an error also ends its
+  connection on Node, Deno and Bun. A client that reads too slowly is disconnected, with one
+  warning.
+- **storage-plugin** (#PENDING) — The local provider answers 400 for a key with a NUL character or a
+  part over 255 bytes, and `putStream` accepts a backslash in a key.
+- **validation-plugin** (#PENDING) — A validation message is cut at 500 characters.
+- **websocket-plugin** (#PENDING) — A route path matches whatever the letter case of its
+  percent-encoding. A failed handler is reported also without a logger.
 - **logger-plugin, metrics-plugin, telemetry-plugin** (#PENDING) — The request line, the HTTP
   metrics and the span have the status the client gets: 500 when nothing answered, 499 when the
   client left first, 101 for an accepted WebSocket upgrade.

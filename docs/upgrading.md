@@ -38,6 +38,13 @@ an update now leaves the stored value alone, including in a versioned update.
 Apps listing separate factories, or a class and a factory, under the same token now fail to start.
 Give each entry its own token, or share the same provider entry across modules.
 
+### Quote env values that contain a hash (`parseEnv`)
+
+**Who:** anyone with an unquoted `#` in a value of a `.env` file or of `k8s/secrets/<member>/.env`.
+
+Put the value in quotes: `DB_PASSWORD="abc#def"`. Then run `setu workspace deploy` again. Nothing
+warns you about a shortened value.
+
 ### Pass printable `contentType` values to `storage-plugin`
 
 Apps supplying upload content types now get 400 for characters outside printable ASCII or spaces at
@@ -494,6 +501,8 @@ Follow the redirect, or ask for `/docs/` in place of `/docs`.
 
 **Who:** applications that use `PasswordHasher` (`auth-plugin`).
 
+- Keep `algorithm: 'pbkdf2'` until every instance runs the new version: a 0.14.1 instance answers
+  `500` to a sign-in with a scrypt hash.
 - Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
 - On Cloudflare Workers, set the `nodejs_compat` flag.
 - To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`, on Workers with `iterations: 100_000`.
@@ -750,6 +759,7 @@ Add the extension: `./helper.ts`, not `./helper`. Define aliases in `deno.json`.
 or `,`.
 
 - Convert environment text to a number or a boolean.
+- Pass `jwt.secret` as a string of at least 32 bytes or a `Uint8Array`.
 - Leave out an option you don't use instead of passing `null`.
 - With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema.
 - For CORS, list each origin in full, or pass a matcher function.

@@ -594,10 +594,9 @@ was internal, so that `setu workspace deploy` builds a member's Kubernetes Secre
 values the application would read from the same file.
 
 Blank lines and `#` comment lines are ignored. An entry may start with `export `. A value may be
-unquoted (a trailing ` # comment` is dropped), double-quoted (escape sequences decoded) or
-single-quoted (taken literally). An empty value is the empty string, and a duplicate key keeps its
-last value. A line without `=`, an invalid key, or an unterminated quote throws an `Error` naming
-the line number.
+unquoted (it ends at the first `#`), double-quoted (escape sequences decoded) or single-quoted
+(taken literally). An empty value is the empty string, and a duplicate key keeps its last value. A
+line without `=`, an invalid key, or an unterminated quote throws an `Error` naming the line number.
 
 ```ts
 import { parseEnv } from '@setu-ts/common';
@@ -881,15 +880,16 @@ no errorHandler is installed.
 
 `IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
 gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
-or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes` or
-the route's `maxBodyBytes` when that was the bound. A request without a body gives an empty stream.
-The body can be taken once: a later `bodyStream()` throws and the other readers reject. After a
-buffered reader has read the body, `bodyStream()` streams those bytes, as often as asked. A
-`maxBytes` that is not a non-negative safe integer throws a `RangeError` and leaves the body unread;
-a chunk that is not a `Uint8Array`, which only an in-process request can hold, errors the stream
-with `RequestBodyReadError`. It is optional for a custom `IRequest`; the framework's own requests,
-`app.inject()` and `MockRequest` provide it. Bun's own server refuses a body over 128 MiB, whatever
-`maxBytes` says.
+or below it. It does not lift `requestSize.maxBodySize`: an upload that declares its length is
+refused there, unless the route has its own `maxBodyBytes`. Past the bound the stream errors with
+`RequestBodyTooLargeError`, naming `maxBytes` or the route's `maxBodyBytes` when that was the bound.
+A request without a body gives an empty stream. The body can be taken once: a later `bodyStream()`
+throws and the other readers reject. After a buffered reader has read the body, `bodyStream()`
+streams those bytes, as often as asked. A `maxBytes` that is not a non-negative safe integer throws
+a `RangeError` and leaves the body unread; a chunk that is not a `Uint8Array`, which only an
+in-process request can hold, errors the stream with `RequestBodyReadError`. It is optional for a
+custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest` provide it. Bun's
+own server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 <!-- version:history -->
 
@@ -1763,11 +1763,11 @@ disabled.
 ### Dotenv Parsing
 
 Configured files use strict parsing. Blank lines, comments, optional `export` prefixes, quoted and
-unquoted values, common double-quoted escapes, empty values, and inline comments are supported.
-Malformed entries, invalid keys, and unterminated quotes fail startup with a line number but do not
-include rejected values in the error message. `${X:-default}` is not supported: a reference names
-only `NAME`. A quoted value cannot span several lines — write `\n` in double quotes for a line
-break.
+unquoted values, common double-quoted escapes, empty values, and inline comments are supported. An
+unquoted value ends at the first `#`. Malformed entries, invalid keys, and unterminated quotes fail
+startup with a line number but do not include rejected values in the error message. `${X:-default}`
+is not supported: a reference names only `NAME`. A quoted value cannot span several lines — write
+`\n` in double quotes for a line break.
 
 Schema validation failures name the setting and a code, never a value: up to ten issues, such as
 `Configuration validation failed: PORT (invalid_type).` Section failures use the same form.
@@ -8416,13 +8416,13 @@ secret marked for deletion reads as absent; the providers return text only.
   a request fails on the network or does not answer inside `options.requestTimeoutMs` — the body
   read included, so headers followed by silence count as no answer; the transport error is kept as
   `cause` for the log and never reaches the response body. A Vault that answers with an HTTP error
-  with a `5xx` rejects with `SecretProviderUnavailableError`; `404` reads as `null` and other 4xx
-  statuses reject with a plain `Error`. `provider` names the unreachable provider. Since 0.9.0 the
-  provider also percent-encodes each `/`-separated segment of a secret name and refuses an empty,
-  `.` or `..` segment, or a name longer than 4096 characters once encoded, before sending anything;
-  a read body over 1 MiB is refused with a plain `Error`, with memory held per read bounded by the
-  same 1 MiB; and a name quoted in any `secrets-plugin` error message has its C0 and C1 control
-  characters, DEL, and U+2028/U+2029 escaped as `\uXXXX`, cut after 256 characters.
+  with a `5xx` or `429` rejects with `SecretProviderUnavailableError`; `404` reads as `null` and
+  other 4xx statuses reject with a plain `Error`. `provider` names the unreachable provider. Since
+  0.9.0 the provider also percent-encodes each `/`-separated segment of a secret name and refuses an
+  empty, `.` or `..` segment, or a name longer than 4096 characters once encoded, before sending
+  anything; a read body over 1 MiB is refused with a plain `Error`, with memory held per read
+  bounded by the same 1 MiB; and a name quoted in any `secrets-plugin` error message has its C0 and
+  C1 control characters, DEL, and U+2028/U+2029 escaped as `\uXXXX`, cut after 256 characters.
 - `ReadOnlySecretProviderError` — the read-only refusal, answered **`501 Not Implemented`**. Thrown
   (as a rejection — never a synchronous throw) by `EnvProvider.set`, the provider's only write
   method; `SecretsService.rotate()` reaches it by delegating to `set`, so both public write paths
@@ -8968,8 +8968,8 @@ pnpm add @nats-io/transport-node @nats-io/jetstream
 - Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
   inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus twice the waits `retry` allows
   on Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
-  whose `timeoutMs` ends first gets `RequestTimeoutError`. Only the inbox open limit carries
-  `{ status: 503, title: 'Service Unavailable', detail: 'The reply inbox did not open in time; the request was not sent.' }`.
+  whose `timeoutMs` ends first gets `RequestTimeoutError`. An inbox that did not open in time
+  answers `503`; every other `ReplyInboxUnavailableError` answers `504`.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
   status hint is
@@ -19834,7 +19834,7 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `HttpMethodDecorator`                                         | type | `(path?: string) => SetuMethodDecorator`                                                                                                                                                                                                                                                             |
 | `ParamSource`                                                 | type | One entry in a `@Params(...)` declaration; carries the resolved value type                                                                                                                                                                                                                           |
 | `SourceValues`                                                | type | Maps a source tuple onto the handler parameter tuple it binds                                                                                                                                                                                                                                        |
-| `InjectToken`                                                 | type | `string \| InjectionToken<unknown> \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                                                                           |
+| `InjectToken`                                                 | type | `string \| InjectionToken<unknown> \| OptionalToken`, but not a class — one entry in an `@Inject(...)` list                                                                                                                                                                                          |
 | `OptionalToken`                                               | type | A token wrapped by `Optional(...)`, marking that argument absent-tolerant                                                                                                                                                                                                                            |
 | `SetuClassDecorator`                                          | type | A standard class decorator that records metadata and leaves the class unchanged                                                                                                                                                                                                                      |
 | `SetuMethodDecorator`                                         | type | A standard method decorator that records metadata and leaves the method unchanged                                                                                                                                                                                                                    |
