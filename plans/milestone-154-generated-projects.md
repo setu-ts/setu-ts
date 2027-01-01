@@ -195,6 +195,10 @@ each as recommended.
     password from a hidden prompt or standard input, never from an argument.
   - `auth: { signIn: { providers: [] } }` and a `pagePolicies` entry that limits the login action
     per client address (20 in 15 minutes, both numbers visible in `setu.config.ts`).
+  - `auth.signIn.sessionStamp`, read from the stored password hash, so a deleted user or a changed
+    password ends that user's sessions (maintainer decision 2027-01-01). A database error answers
+    503 and keeps the session, on pages too. It costs one read for each request that carries a
+    session; deleting the setting and its import switches it off. No `refreshPrincipal`.
   - The seven files of C4, each only when it still holds what the CLI wrote.
 - **All or nothing:** when one of the seven was edited, the command writes nothing, names the files
   and links the guide.
@@ -488,6 +492,10 @@ without JavaScript, and can nobody else?
 4. Emails with spaces, capitals, non-ASCII letters, 10,000 characters and a zero character; an empty
    and a 1 MB password. **Proof:** a 4xx or a refused sign-in, never a 500, and no password in a
    log.
-5. PostgreSQL stopped during sign-in. **Proof:** 503, and not "wrong password".
+5. PostgreSQL stopped during sign-in, and under a signed-in user. **Proof:** 503, and not "wrong
+   password" or a redirect to `/login`; the same cookie works when the database is back.
+6. A signed-in user is deleted, another gets a new password, and two sign-ins with an old hash run
+   at once. **Proof:** the first two are signed out on their next request and their old cookies stay
+   dead; both new sessions of the third live. Control: an unchanged user stays signed in.
 
 Order: S1, S2 and S3 can run side by side; S4 needs S1's project, S5 needs S4's.
