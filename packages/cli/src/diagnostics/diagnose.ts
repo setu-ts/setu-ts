@@ -897,7 +897,7 @@ export async function diagnoseProject(
     if (unregistered.length > 0 || mode === 'class-based') {
       const sources = await readProjectSources(fs, dir);
       for (const finding of unregistered)
-        if (!registeredInAnotherFile(finding, sources)) findings.push(finding);
+        if (!(await registeredInAnotherFile(finding, sources, parseBudget))) findings.push(finding);
       if (mode === 'class-based')
         for (const finding of await unlistedGateways(sources, config, parseBudget).catch(
           recordTimeout,

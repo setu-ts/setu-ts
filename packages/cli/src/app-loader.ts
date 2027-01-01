@@ -42,19 +42,24 @@ import type { IFileSystem } from '@setu-ts/common';
  * env, not because `wrangler.toml` was wrong (X9-3).
  *
  * Every binding guard in `cloudflare-plugin` is a `hasMethods` check
- * (`prepare`/`batch`, `get`/`put`/`delete`/`list`, `idFromName`/`get`, …), so
- * one proxy answering every property with a function satisfies all of them.
+ * (`prepare`/`batch`, `get`/`put`/`delete`/`list`, `idFromName`/`get`, …),
+ * except the KV guard, which also refuses a binding that has the R2-only
+ * `head` or `createMultipartUpload` methods. So a stand-in for a
+ * `[[kv_namespaces]]` binding omits those two, and every other stand-in
+ * answers every property with a function.
  *
  * Calling one THROWS rather than returning a fake value: discovery must not
  * silently perform I/O against a stub, and no discovery path invokes a binding.
  *
+ * @param omitted - Property names the stand-in must not answer, for a KV namespace
  * @returns A structurally-valid inert binding
  */
-function inertBinding(): unknown {
+function inertBinding(omitted: readonly string[] = []): unknown {
   return new Proxy(
     {},
     {
       get: (_target, property) => {
+        if (typeof property === 'string' && omitted.includes(property)) return undefined;
         if (property === Symbol.toPrimitive || property === 'toString') {
           return () => '[setu discovery stub]';
         }
@@ -82,8 +87,15 @@ function inertBinding(): unknown {
  * @returns A proxy env whose every binding is structurally valid and inert
  */
 function discoveryEnv(declared: WorkersEnv): Readonly<Record<string, unknown>> {
+  const kv = new Set(declared.kvBindings ?? []);
   const known: Record<string, unknown> = {
-    ...Object.fromEntries(declared.bindings.map((name) => [name, inertBinding()])),
+    ...Object.fromEntries(
+      declared.bindings.map((name) =>
+        kv.has(name)
+          ? [name, inertBinding(['head', 'createMultipartUpload'])]
+          : [name, inertBinding()],
+      ),
+    ),
     ...declared.variables,
   };
   return new Proxy(known, {

@@ -4,6 +4,7 @@ import {
   CONTROLLERS_SEAM,
   FUNCTIONAL_CONTROLLERS_SEAM,
   FUNCTION_CONTROLLER_ARTIFACTS,
+  renderRegistrarList,
 } from '../../../src/seams/http.ts';
 import { scanSeamSpecs } from '../../../src/seams/registry.ts';
 import { readArtifactNames, scanArtifacts } from '../../../src/utils/artifact-scanner.ts';
@@ -21,6 +22,17 @@ function syntax(source: string): void {
     }).diagnostics,
   ).toEqual([]);
 }
+
+describe('renderRegistrarList', () => {
+  it('declares services as required, so a registrar that requires it is assignable', () => {
+    expect(renderRegistrarList(['registerOrdersRoutes'])).toContain(
+      'type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;',
+    );
+    expect(renderRegistrarList(['registerOrdersRoutes'])).not.toContain(
+      'services?: IServiceRegistry',
+    );
+  });
+});
 
 describe('one controller family with two shapes', () => {
   it('has one suffix and one registry entry in both project styles', () => {
@@ -203,8 +215,8 @@ import { OrdersController } from './orders.controller.ts';
 
 import { registerProxyRoutes } from './nested/proxy.controller.ts';
 
-/** A generated registrar may predate the service-registry parameter. */
-type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;
+/** The list always passes the service registry, so a registrar may require it. */
+type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;
 
 const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [
   registerProxyRoutes,
@@ -224,6 +236,11 @@ export function registerGeneratedRoutes(
   router: IRouterApi,
   services?: IServiceRegistry,
 ): void {
+  if (services === undefined) {
+    throw new Error(
+      'registerGeneratedRoutes needs the service registry: call registerGeneratedRoutes(app.router, app.services).',
+    );
+  }
   for (const register of GENERATED_ROUTE_REGISTRARS) {
     register(router, services);
   }

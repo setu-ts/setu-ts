@@ -12,6 +12,10 @@ import {
 } from '../../../../../test/fixtures/snippets/agent-card-checks.ts';
 
 describe('composition-specific rule blocks', () => {
+  it('tells agents to run setu sync after renaming or removing an export', () => {
+    const rule = RULE_BLOCKS.find((entry) => entry.id === 'generate')!;
+    expect(rule.text).toContain('Renamed or removed an export? setu sync.');
+  });
   it('V12-30 gives error-factory advice only with a direct exceptions dependency', () => {
     const rule = RULE_BLOCKS.find((entry) => entry.id === 'errors')!;
     expect(rule.applies(agentFacts())).toBe(false);

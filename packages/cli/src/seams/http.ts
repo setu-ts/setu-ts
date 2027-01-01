@@ -54,8 +54,9 @@ export const REGISTRAR_LIST = 'GENERATED_ROUTE_REGISTRARS';
 /**
  * The list a generated barrel registers from.
  *
- * Its type takes a registrar with one parameter as well as one with two, so a
- * hand-written `register<Pascal>Routes(router)` compiles in a file its author may not edit.
+ * Its type requires the service registry, which the list always passes, so a
+ * registrar that requires it compiles in a file its author may not edit. A
+ * registrar with one parameter stays assignable to the two-parameter type.
  *
  * @param symbols - The registrars, in barrel order; at least one
  * @param list - The list's name, when the file imports something under the usual one
@@ -66,8 +67,8 @@ export function renderRegistrarList(
   list: string = REGISTRAR_LIST,
 ): string {
   return (
-    `/** A generated registrar may predate the service-registry parameter. */\n` +
-    `type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;\n\n` +
+    `/** The list always passes the service registry, so a registrar may require it. */\n` +
+    `type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;\n\n` +
     `const ${list}: readonly GeneratedRouteRegistrar[] = [\n` +
     `${symbols.map((symbol) => `  ${symbol},`).join('\n')}\n];`
   );
@@ -168,7 +169,14 @@ function renderHttpBarrel(mode: GeneratorMode): (artifacts: SeamArtifacts) => st
           // fails `noUnusedParameters` — which the drift gate applies, since it
           // merges this workspace's compiler options into every project it checks.
           '  void router;\n  void services;'
-        : registrarListCalls();
+        : // The registrar type requires the registry, so a one-argument call must
+          // say so here rather than pass `undefined` into a required parameter.
+          `  if (services === undefined) {\n` +
+          `    throw new Error(\n` +
+          `      'registerGeneratedRoutes needs the service registry: call registerGeneratedRoutes(app.router, app.services).',\n` +
+          `    );\n` +
+          `  }\n` +
+          registrarListCalls();
 
     const declarations = [
       ...(registrars.length > 0

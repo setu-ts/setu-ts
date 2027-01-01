@@ -8,8 +8,20 @@ import { joinPath } from './file-writer.ts';
 export interface WorkersEnv {
   /** Binding names: KV, R2, D1, queues, services, Durable Objects and the rest. */
   readonly bindings: readonly string[];
-  /** Text variables: `[vars]`, overridden by `.dev.vars` as `wrangler dev` does. */
-  readonly variables: Readonly<Record<string, string>>;
+  /**
+   * The subset of `bindings` declared under `[[kv_namespaces]]`. Present only
+   * when at least one KV namespace is declared, so a caller can give a KV
+   * stand-in the shape the KV guard requires without changing the shape of
+   * an env that declares none.
+   */
+  readonly kvBindings?: readonly string[];
+  /**
+   * Variables: `[vars]`, overridden by `.dev.vars` as `wrangler dev` does.
+   * Values keep the type the file holds: text stays text, and a number,
+   * boolean, table or list stays that value, as wrangler sends non-text
+   * `[vars]` as JSON bindings.
+   */
+  readonly variables: Readonly<Record<string, unknown>>;
 }
 
 /** The tables in a TOML value: itself, or the ones in an array. */
@@ -38,11 +50,12 @@ function bindingsIn(value: unknown): readonly string[] {
  * Reads the names a `wrangler.toml` declares for the top-level environment.
  *
  * `binding` names a binding in any table, and `name` does among the Durable Object and e-mail
- * bindings. Only the texts of `vars` are read. A named environment (`[env.<name>]`) is another
+ * bindings. Every value of `vars` is read with its type; a TOML date is left
+ * out, as wrangler refuses one. A named environment (`[env.<name>]`) is another
  * deployment and is left out.
  *
  * @param source - The file's text
- * @returns The binding names and the text variables
+ * @returns The binding names and the variables
  * @throws {TomlError} When the text is not valid TOML
  */
 export function readWranglerEnv(source: string): WorkersEnv {
@@ -55,8 +68,13 @@ export function readWranglerEnv(source: string): WorkersEnv {
   ]);
   const variables = tables(vars)
     .flatMap((table) => Object.entries(table))
-    .filter((entry): entry is [string, string] => typeof entry[1] === 'string');
-  return { bindings: [...bindings], variables: Object.fromEntries(variables) };
+    .filter((entry): entry is [string, unknown] => !(entry[1] instanceof Date));
+  const kvBindings = [...new Set(textsOf(settings['kv_namespaces'], 'binding'))];
+  return {
+    bindings: [...bindings],
+    ...(kvBindings.length === 0 ? {} : { kvBindings }),
+    variables: Object.fromEntries(variables),
+  };
 }
 
 /** Why a `wrangler.toml` could not be parsed: where, and the first line of the message. */
