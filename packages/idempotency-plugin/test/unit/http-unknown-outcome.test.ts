@@ -159,20 +159,43 @@ describe('createHttpMiddleware — a thrown error settles on the answer it was g
       error: (m: string) => void errors.push(m),
     } as unknown as ILogger;
     const { store, calls } = recordingStore();
+    // The settle itself fails, so the 504 cannot be recorded.
+    store.complete = () => Promise.reject(new Error('store down'));
     const { ctx, deferred } = makeCtx({ snapshot: thrown504 });
-    const redaction: IRedactionService = {
-      redactRecord: () => failRedaction(),
-      redactValue: () => failRedaction(),
-    };
     const boom = new Error('handler failed');
     await expect(
-      middleware(store, { redaction }, logger)(ctx, () => Promise.reject(boom)),
+      middleware(store, undefined, logger)(ctx, () => Promise.reject(boom)),
     ).rejects.toBe(boom);
     keepSentAnswer(ctx);
     await expect(deferred[0]!()).resolves.toBeUndefined();
     expect(calls.release).toHaveLength(0);
     expect(calls.complete).toHaveLength(0);
-    expect(errors).toContain('idempotency deferred settlement failed');
+    expect(errors).toContain('idempotency complete failed');
+  });
+
+  it('records the 504 answer without its body when a redactor throws', async () => {
+    const redaction: IRedactionService = {
+      redactRecord: () => failRedaction(),
+      redactValue: () => failRedaction(),
+    };
+    const { store, calls } = recordingStore();
+    const { ctx, deferred } = makeCtx({ snapshot: thrown504 });
+    const boom = new Error('handler failed');
+    await expect(middleware(store, { redaction })(ctx, () => Promise.reject(boom))).rejects.toBe(
+      boom,
+    );
+    keepSentAnswer(ctx);
+    await deferred[0]!();
+    expect(calls.release).toHaveLength(0);
+    expect(calls.complete).toHaveLength(1);
+    const record = JSON.parse((calls.complete[0] as unknown[])[2] as string) as {
+      s: number;
+      b: unknown;
+      o: unknown;
+    };
+    expect(record.s).toBe(504);
+    expect(record.b).toBeNull();
+    expect(record.o).toBe(true);
   });
 
   it('releases at once with onUnknownOutcome: "release" and registers no cleanup', async () => {

@@ -200,17 +200,23 @@ const queryTool = () =>
     ],
   });
 
-it('accepts query text, numbers, booleans, null and lists of them', async () => {
+it('leaves a null query argument out, and accepts text, numbers, booleans and lists of them', async () => {
   const r = await innerRequest(
     queryTool(),
-    { id: 'x', q: null, tags: ['a', 2, true, null], n: 3, flag: false },
+    { id: 'x', q: null, tags: ['a', 2, true], n: 3, flag: false },
     call,
     new AbortController().signal,
     runtime,
   );
-  expect(r.url).toBe(
-    'https://app.test/items/x?q=null&tags=a&tags=2&tags=true&tags=null&n=3&flag=false',
+  expect(r.url).toBe('https://app.test/items/x?tags=a&tags=2&tags=true&n=3&flag=false');
+  const allNull = await innerRequest(
+    queryTool(),
+    { id: 'x', q: null, tags: [null, null], n: 3, flag: false },
+    call,
+    new AbortController().signal,
+    runtime,
   );
+  expect(allNull.url).toBe('https://app.test/items/x?n=3&flag=false');
 });
 
 it.each([

@@ -259,7 +259,9 @@ Only equality fields (`action`, `resource`, `result`, `userId`, `resourceId`) re
 `from`/`to` are inclusive filters applied in memory over every matched row; there is no offset or
 paging. `from` and `to` are finite epoch milliseconds, and `limit` is a whole number of at least 1.
 Any other query rejects with `TypeError`. `limit` keeps the newest N records, returned in ascending
-timestamp order. For a large trail, query the table directly so the database can bound the scan.
+timestamp order. An entry with an unreadable integrity stamp is never dropped by `from`, `to` or
+`limit`, and the file store keeps a damaged line under every filter. For a large trail, query the
+table directly so the database can bound the scan.
 
 ## Recording data changes automatically
 
@@ -457,7 +459,8 @@ import {
 
 export async function verifyTrail(client: IAuditDbClient, signingKey: string): Promise<void> {
   const reader = new DatabaseAuditStorage({ client, table: 'audit_logs' });
-  const entries = await reader.query({ resource: 'order' });
+  // The whole trail: a filtered read cannot answer for the entries it left out.
+  const entries = await reader.query();
   const { valid, failures } = await verifyAuditEntries(entries, { '2026-12': signingKey });
   if (!valid) {
     // failures: one per failed entry, in input order — { id, reason } with

@@ -506,6 +506,19 @@ describe('FileAuditStorage', () => {
       }
     });
 
+    it('keeps an unreadable entry in a filtered and limited read', async () => {
+      const first = { action: 'pay', resource: 'order', result: 'success', id: 'a', timestamp: 1 };
+      const last = { action: 'pay', resource: 'order', result: 'success', id: 'c', timestamp: 3 };
+      const files: Record<string, string> = {
+        '/audit.log': `${JSON.stringify(first)}\nnot json at all\n${JSON.stringify(last)}\n`,
+      };
+      const storage = new FileAuditStorage({ fs: makeFakeFs(files), path: '/audit.log' });
+      const filtered = await storage.query({ resource: 'order' });
+      expect(filtered.map((entry) => entry.id)).toEqual(['a', '', 'c']);
+      const limited = await storage.query({ limit: 1 });
+      expect(limited.map((entry) => entry.id)).toEqual(['', 'c']);
+    });
+
     it('reads an empty object line as an empty record', async () => {
       expect(await readStoredLine('{}')).toEqual([{}]);
     });
