@@ -30,7 +30,7 @@ describe('an unreachable Vault answers 503 within the bound (M101a V8-4)', () =>
           options: {
             address: 'https://vault.invalid',
             token: 'tok',
-            cacheTtl: 0,
+            cacheTtlSeconds: 0,
             requestTimeoutMs: BOUND_MS,
             http: () => new Promise<Response>(() => {}),
           },

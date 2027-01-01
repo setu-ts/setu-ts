@@ -930,7 +930,9 @@ describe('M139d add request and backend contracts', () => {
     };
     expect(await h.run(['telemetry']), h.err.join('\n')).toBe(0);
     expect(h.read(path)).toContain(edit);
-    expect(h.read(path)).toContain('TelemetryPlugin()');
+    expect(h.read(path)).toContain(
+      "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] })",
+    );
   });
 
   it('proceeds with a setu.config.ts of exactly the 64 KiB cap', async () => {
@@ -1250,8 +1252,10 @@ describe('M139d add request and backend contracts', () => {
         it(`records ${bare} ${arm} peers on ${deno ? 'Deno' : 'npm'}`, async () => {
           const file = deno ? 'deno.json' : 'package.json';
           const h = harness({ [`/app/${file}`]: '{}' });
+          // The log storage is refused in a project without the logger.
+          const first = bare === 'audit-plugin' && arm === 'log' ? ['logger'] : [];
           expect(
-            await runCli(['add', bare, `--${backend.flag}`, arm], {
+            await runCli(['add', ...first, bare, `--${backend.flag}`, arm], {
               fs: h.fs,
               cwd: '/app',
               now: () => 0,
@@ -3026,7 +3030,6 @@ describe('resolveAddablePackage', () => {
   const inserted = [
     ['worker-pool', 'WorkerPoolPlugin'],
     ['secrets', 'SecretsPlugin'],
-    ['audit', 'AuditPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
     ['idempotency', 'IdempotencyPlugin'],
@@ -3113,9 +3116,13 @@ describe('resolveAddablePackage', () => {
     });
     expect(await h.run(['telemetry'])).toBe(0);
     const config = h.read('/app/setu.config.ts');
-    expect(config).toContain('TelemetryPlugin(),');
-    expect(config.split('TelemetryPlugin()').length - 1).toBe(1);
-    expect(h.out.join('\n')).toContain('  setu.config.ts now registers TelemetryPlugin().');
+    expect(config).toContain(
+      "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] }),",
+    );
+    expect(config.split('TelemetryPlugin({').length - 1).toBe(1);
+    expect(h.out.join('\n')).toContain(
+      "  setu.config.ts now registers TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] }).",
+    );
     expect(await h.run(['telemetry'])).toBe(0);
     expect(h.read('/app/setu.config.ts')).toBe(config);
   });
@@ -3654,7 +3661,7 @@ describe('runAddCommand', () => {
         new URL(`../../../../starters/${tier}-starter/src/options.ts`, import.meta.url),
         'utf8',
       );
-      for (const match of options.matchAll(/^\s+(\w+)\?: (\w+)PluginOptions;/gm)) {
+      for (const match of options.matchAll(/^\s+(\w+)\?: (\w+)PluginOptions(?: \| false)?;/gm)) {
         const stem = match[2]!;
         const bare = `${
           stem === 'OpenApi'
@@ -5327,7 +5334,9 @@ describe('starter handler-arm wiring', () => {
     'mail-plugin':
       "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
     'di-plugin': '{}',
-    'feature-flags-plugin': "{ provider: 'memory' }",
+    'feature-flags-plugin':
+      "{ provider: 'static', options: { flags: { example: { enabled: false } } } }",
+    'audit-plugin': "{ storage: 'log' }",
     'storage-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
@@ -5508,7 +5517,12 @@ describe('starter handler-arm wiring', () => {
         expect(await h.run([plugin, '--dir', '/app/shop'])).toBe(0);
         expect(h.read(path)).toBe(before);
         expect(h.fs.projectWrites.length).toBe(writes);
-        if (plugin === 'metrics') {
+        if (plugin === 'metrics' && value === 'false') {
+          expect(h.out).toContain(
+            '  setu.config.ts switches this plugin off with metrics: false; remove that option to register it.',
+          );
+          expect(h.out.join('\n')).not.toContain('Pass the generated artifacts');
+        } else if (plugin === 'metrics') {
           expect(h.out.join('\n')).toContain('Pass the generated artifacts through it: metrics:');
           expect(h.out.join('\n')).toContain("Import CUSTOM_METRICS from './src/metrics/index.ts'");
           expect(h.out.join('\n')).not.toContain('already sets its metrics arm');
@@ -5922,7 +5936,10 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
     ],
     // The database arm the CLI can build whole is written, not printed.
     ['database', "database: { type: 'memory' }"],
-    ['feature-flags', "featureFlags: { provider: 'memory' }"],
+    [
+      'feature-flags',
+      "featureFlags: { provider: 'static', options: { flags: { example: { enabled: false } } } }",
+    ],
     ['di', 'di: {}'],
   ];
   const written: Readonly<Record<string, string>> = {
@@ -6015,7 +6032,12 @@ describe('the complete registrations are written', () => {
       'mail-plugin',
       "MailPlugin({ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })",
     ],
-    ['telemetry', ['telemetry'], 'telemetry-plugin', 'TelemetryPlugin()'],
+    [
+      'telemetry',
+      ['telemetry'],
+      'telemetry-plugin',
+      "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] })",
+    ],
   ] as const)(
     'writes %s once, imported, and printed as registered',
     async (_label, argv, pkg, call) => {
@@ -6165,17 +6187,21 @@ describe('the complete registrations are written', () => {
     expect(after).not.toContain('createDatabaseIdempotencyStore, DatabasePlugin');
   });
 
-  it('refuses idempotency beside agent-runs without database-plugin', async () => {
+  // Only a definition with `transactionalTools` needs the transactional store.
+  it.each([
+    ['the plain call', ['idempotency']],
+    ['the Redis arm', ['idempotency', '--store', 'redis']],
+    ['a batch with database after it', ['idempotency', 'database', '--type', 'memory']],
+  ] as const)('writes %s beside agent-runs without database-plugin', async (_label, argv) => {
     const h = harness({
       '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
       '/app/setu.config.ts': FUNCTIONAL_CONFIG,
     });
-    expect(await h.run(['idempotency'])).toBe(1);
-    expect(h.err.join('\n')).toContain(
-      'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
-    );
-    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
-    expect(h.fs.projectWrites).toEqual([]);
+    expect(await h.run([...argv]), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('IdempotencyPlugin(');
+    expect(config).not.toContain('transactional');
+    expect(h.out.join('\n')).not.toContain('transactionalTools');
   });
 
   it('keeps the bare idempotency call when agent-runs is absent', async () => {
@@ -6198,7 +6224,7 @@ describe('the complete registrations are written', () => {
     expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
     const config = flat(h.read('/app/setu.config.ts'));
     // One call carries both keys: the transport's store, then the transactional
-    // store AgentRunsPlugin needs to boot.
+    // store a definition with `transactionalTools` needs to boot.
     expect(config.split('IdempotencyPlugin(').length - 1).toBe(1);
     expect(config).toContain(flat("store: { type: 'redis', namespace: 'app', url:"));
     expect(config).toContain(
@@ -6210,19 +6236,6 @@ describe('the complete registrations are written', () => {
     expect(h.read('/app/setu.config.ts')).toContain(
       "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
     );
-  });
-
-  it('refuses the Redis idempotency arm beside agent-runs without database-plugin', async () => {
-    const h = harness({
-      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
-      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
-    });
-    expect(await h.run(['idempotency', '--store', 'redis'])).toBe(1);
-    expect(h.err.join('\n')).toContain(
-      'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
-    );
-    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
-    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('merges the transactional option into an existing idempotency call beside agent-runs', async () => {
@@ -6273,7 +6286,7 @@ describe('the complete registrations are written', () => {
     expect(h.read('/app/setu.config.ts')).toContain('IdempotencyPlugin({ ...base })');
     const out = h.out.join('\n');
     expect(out).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
     expect(out).toContain(
       "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
@@ -6296,7 +6309,7 @@ describe('the complete registrations are written', () => {
     const out = h.out.join('\n');
     // The note still speaks — the option the call must carry by hand …
     expect(out).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
     // … and so does the transport guidance the note used to swallow: the Redis
     // store this run selected, printed as the preserved call it would set.
@@ -6305,7 +6318,7 @@ describe('the complete registrations are written', () => {
   });
 
   // Beside agent-runs the run wants the transactional write whatever the store
-  // flag says: the bare call AgentRunsPlugin refuses is never the printed one,
+  // flag says: the bare call, which `transactionalTools` cannot use, is never the printed one,
   // for any store arm and for no flag at all.
   it('never prints the bare idempotency call for --store memory beside a spread call', async () => {
     const h = harness({
@@ -6319,7 +6332,7 @@ describe('the complete registrations are written', () => {
     });
     expect(await h.run(['idempotency', '--store', 'memory']), h.err.join('\n')).toBe(0);
     const out = h.out.join('\n');
-    // The memory arm's bare call is the one AgentRunsPlugin refuses; the
+    // The memory arm's bare call is the one `transactionalTools` cannot use; the
     // preserved call printed instead carries the transactional option.
     expect(out).not.toContain('Set IdempotencyPlugin()');
     expect(out).toContain('Set IdempotencyPlugin({ transactional:');
@@ -6404,7 +6417,7 @@ describe('the complete registrations are written', () => {
     expect(h.read('/app/setu.config.ts')).toBe(before);
     const out = h.out.join('\n');
     expect(out).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
     expect(out).toContain(
       "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
@@ -6431,7 +6444,7 @@ describe('the complete registrations are written', () => {
     expect(h.read('/app/setu.config.ts')).toBe(config);
     const out = h.out.join('\n');
     expect(out).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
     expect(out).toContain(
       "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
@@ -6456,7 +6469,7 @@ describe('the complete registrations are written', () => {
     expect(h.read('/app/setu.config.ts')).toBe(before);
     const out = h.out.join('\n');
     expect(out).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to false in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; its transactional option is set to false in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
     expect(out).toContain(
       "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
@@ -6477,7 +6490,7 @@ describe('the complete registrations are written', () => {
     expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
     expect(h.read('/app/setu.config.ts')).toBe(before);
     expect(h.out.join('\n')).toContain(
-      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to undefined in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      '  A run definition with transactionalTools needs a transactional IdempotencyPlugin; its transactional option is set to undefined in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
     );
   });
 
@@ -6501,7 +6514,7 @@ describe('the complete registrations are written', () => {
     expect(out).not.toContain('IdempotencyPlugin');
   });
 
-  // The generated tests boot AgentRunsPlugin, which refuses a non-transactional
+  // The generated tests boot AgentRunsPlugin, whose `transactionalTools` refuse a plain
   // idempotency store: beside agent-runs the offline test hint's override
   // carries the transactional option and the import it reads.
   it('gives the generated-test override the transactional store beside agent-runs', async () => {
@@ -6532,7 +6545,7 @@ describe('the complete registrations are written', () => {
     });
     expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
     const out = h.out.join('\n');
-    // The config's own call meets AgentRunsPlugin's requirement, but the
+    // The config's own call meets the requirement of `transactionalTools`, but the
     // override replaces that call in the generated tests, so it must too.
     expect(out).not.toContain('overrides: [IdempotencyPlugin()]');
     expect(out).toContain(
@@ -6573,20 +6586,6 @@ describe('the complete registrations are written', () => {
     const manifest = h.read('/app/deno.json');
     expect(manifest).toContain('@setu-ts/database-plugin');
     expect(manifest).toContain('@setu-ts/idempotency-plugin');
-  });
-
-  it('refuses a batch that lists idempotency before database beside agent-runs', async () => {
-    const h = harness({
-      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
-      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
-    });
-    expect(await h.run(['idempotency', 'database'])).toBe(1);
-    expect(h.err.join('\n')).toContain(
-      'Cannot add idempotency beside agent-runs before database: list database first (setu add database idempotency).',
-    );
-    // The refusal lands in the dry-run pass, before anything is written.
-    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
-    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('leaves the store import alone when it is already imported', async () => {
@@ -6920,7 +6919,7 @@ describe('the complete registrations are written', () => {
 
   // The gate reads the value the app would actually load: the LAST uncommented
   // assignment, an inline ` #…` comment and one pair of quotes stripped. A value
-  // shorter than the 32 bytes AuthPlugin's validateJwtSecret and SessionPlugin's
+  // shorter than the 32 bytes AuthPlugin's validateJwtSecrets and SessionPlugin's
   // minimum refuse is not a usable secret, so the call is printed, not written.
   it.each([
     [
@@ -7140,7 +7139,10 @@ export function createApp() {
     {
       label: 'telemetry',
       argv: ['telemetry'],
-      writes: { call: 'TelemetryPlugin()', pkg: 'telemetry-plugin' },
+      writes: {
+        call: "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] })",
+        pkg: 'telemetry-plugin',
+      },
     },
     {
       label: 'websocket',
@@ -8018,6 +8020,21 @@ export function createApp() {
       'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
     );
     expect(nested.out.join('\n')).not.toContain('was not merged');
+  });
+
+  it('compares SIGNING_SECRET with each key of a JWT_SECRET rotation', async () => {
+    const OLD = 'o'.repeat(40);
+    for (const [signing, usable] of [
+      [OLD, false],
+      ['s'.repeat(40), true],
+    ] as const) {
+      const h = project({
+        files: { '/app/.env': `JWT_SECRET=${JWT}, ${OLD}\nSIGNING_SECRET=${signing}\n` },
+      });
+      expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+      expect(h.out.join('\n').includes('equals JWT_SECRET')).toBe(!usable);
+      expect(h.read('/app/setu.config.ts').includes('signedValues')).toBe(usable);
+    }
   });
 
   it('recognises signedValues in shorthand, quoted and method entries it cannot split', async () => {
@@ -9345,7 +9362,10 @@ describe('dotenv guidance for provider setup', () => {
         expect(h.out.join('\n')).toContain(`would create /app/${name}`);
         expect(h.fs.has(`/app/${name}`)).toBe(false);
       } else {
-        expect(h.read(`/app/${name}`)).toMatch(/for \(const file of \[['"]\.env['"]\]\)/);
+        // The order `process.loadEnvFile` needs: a value already set stays.
+        expect(h.read(`/app/${name}`)).toMatch(
+          /for \(const file of \[['"]\.env\.local['"], ['"]\.env['"]\]\)/,
+        );
         h.out.length = 0;
         expect(await h.run([...command]), h.err.join('\n')).toBe(0);
         expect(h.out.join('\n')).toContain(`left ${name} unchanged`);

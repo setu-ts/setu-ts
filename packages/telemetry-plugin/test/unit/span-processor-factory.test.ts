@@ -116,7 +116,9 @@ describe('the batch option', () => {
 
   it('is refused where nothing would read it', () => {
     const batch = { maxQueueSize: 100 };
-    expect(() => TelemetryPlugin({ batch })).toThrow("needs spanProcessor: 'batch'");
+    expect(() => TelemetryPlugin({ batch, exporter: 'console' })).toThrow(
+      "needs spanProcessor: 'batch'",
+    );
     expect(() => TelemetryPlugin({ batch, spanProcessor: 'simple' })).toThrow(
       "needs spanProcessor: 'batch'",
     );
@@ -128,5 +130,6 @@ describe('the batch option', () => {
       }),
     ).toThrow('tracerProviderFactory');
     expect(() => TelemetryPlugin({ batch, spanProcessor: 'batch' })).not.toThrow();
+    expect(() => TelemetryPlugin({ batch })).not.toThrow();
   });
 });

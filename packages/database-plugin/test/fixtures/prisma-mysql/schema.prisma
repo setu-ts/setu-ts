@@ -118,6 +118,7 @@ model AgentRun {
   stepChunkStart Int? 
   toolTimeoutKey String? @db.VarChar(191)
   toolTimeouts Int? 
+  crashes Int? 
   cancelRequested Boolean? 
   error String? @db.LongText
   createdAt BigInt? 

@@ -65,9 +65,9 @@ export function createApp(
       StaticPlugin({ root: './public', urlPrefix: '/ui' }),
       // PostgreSQL when DATABASE_URL is set (run `npm run db:setup` first), else memory.
       ...supportDatabase(process.env),
-      // Tool calls run inside tier C idempotency: a tool's database writes
-      // commit with its recorded result, so a resumed run replays the result
-      // instead of executing the tool again.
+      // The refund tool runs in a transaction: its database writes commit with
+      // its recorded result, so a resumed run replays the result instead of
+      // refunding again.
       IdempotencyPlugin({
         transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } },
       }),

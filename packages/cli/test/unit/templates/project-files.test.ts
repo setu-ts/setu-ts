@@ -168,23 +168,26 @@ describe('functional hosts and generated test tasks', () => {
         }
         const env =
           target === 'node'
-            ? `--env-file-if-exists=.env ${name === 'full-stack' ? '--env-file-if-exists=.env.test ' : ''}`
-            : target === 'deno' && files.some(({ path }) => path === '.env')
-              ? `--env-file=.env ${name === 'full-stack' ? '--env-file=.env.test ' : ''}`
+            ? name === 'full-stack'
+              ? '--env-file-if-exists=.env.test '
+              : ''
+            : target === 'deno' && name === 'full-stack'
+              ? '--env-file=.env.test '
               : '';
+        const bunEnv = '--env-file=.env.test --env-file=.env.test.local ';
         const oneAtATime =
           target === 'cloudflare-workers' && name === 'full-stack' ? '--test-concurrency=1 ' : '';
         const unit =
           target === 'deno'
             ? `deno test -A ${env}--ignore='**/*.e2e.test.ts'`
             : target === 'bun'
-              ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
+              ? `bun test ${bunEnv}--path-ignore-patterns='**/*.e2e.test.ts'`
               : `tsx ${env}--test --test-force-exit ${oneAtATime}'**/!(*.e2e).test.ts'`;
         const e2e =
           target === 'deno'
             ? `deno test -A ${env}'**/*.e2e.test.ts'`
             : target === 'bun'
-              ? 'bun test .e2e.test'
+              ? `bun test ${bunEnv}.e2e.test`
               : `tsx ${env}--test --test-force-exit ${oneAtATime}'**/*.e2e.test.ts'`;
         const prefix =
           name !== 'full-stack'
@@ -644,7 +647,10 @@ describe('a template with a frontend build, on a Deno target', () => {
     for (const [runtime, dev] of [
       // M131a: Node runs the OpenTelemetry preload and loads `.env` through the
       // runtime; Bun loads `.env` itself and takes no preload.
-      ['node', 'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts'],
+      [
+        'node',
+        'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local dev.ts',
+      ],
       ['bun', 'bun --watch run dev.ts'],
     ] as const) {
       const files = [
@@ -709,7 +715,7 @@ describe('a template with a frontend build, on a Deno target', () => {
     expect(manifest.tasks['install']).toBeUndefined();
     // But it DOES get a `test` task: `setu generate module` emits a
     // `*.service.test.ts` into every host, and no template ran it (A3).
-    expect(manifest.tasks['test']).toBe("deno test -A --env-file=.env --ignore='**/*.e2e.test.ts'");
+    expect(manifest.tasks['test']).toBe("deno test -A --ignore='**/*.e2e.test.ts'");
     // Every Deno project links node_modules since 0.9, so the Node-hosted CLI
     // can import its config; that is the only one of the three it gains.
     expect(manifest.nodeModulesDir).toBe('auto');

@@ -22,6 +22,7 @@
  */
 import type {
   HandlerResult,
+  IErrorResponder,
   ILogger,
   IRequestContext,
   IRuntimeServices,
@@ -35,8 +36,7 @@ import {
   maskUrlUserinfo,
   optionChecks,
   resolveResponseStatus,
-  ResponseSchemaError,
-  serializeError,
+  requestErrorFields,
   guardLogger,
 } from '@setu-ts/common';
 
@@ -54,8 +54,7 @@ import {
 } from '../formatters/error-formatter.ts';
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
 import { rfc7807Formatter } from '../formatters/rfc7807-formatter.ts';
-import { maskUrlUserinfoDeep, stringifyMasked } from './mask-url-userinfo-deep.ts';
-import { withoutStacks } from './without-stacks.ts';
+import { stringifyMasked } from './mask-url-userinfo-deep.ts';
 
 const checks = optionChecks('exceptions');
 
@@ -133,13 +132,25 @@ export interface ErrorHandlerOptions {
    *
    * The hook owns its returned response's status, headers, and body; that
    * application-owned result is not masked. It is
-   * called only for errors caught by this middleware, not responder-based
-   * terminals such as an unmatched-path `404`.
+   * called for errors caught by this middleware, and for an address without a
+   * route when {@linkcode ErrorHandlerOptions.respondToUnmatched} is `true`;
+   * not for another refusal a middleware writes itself.
    */
   readonly respond?: (
     error: HttpError,
     ctx: IRequestContext,
   ) => HandlerResult | undefined | Promise<HandlerResult | undefined>;
+  /**
+   * A boolean. When `true`, `respond` also answers an address no route
+   * matches, with a `404` error, so an application can show its own page
+   * there. A plain `404` that global middleware answers through the configured
+   * format counts as such, as routes are matched after it. A page that a
+   * middleware writes after `next()` stays. Nothing is logged for it. Defaults
+   * to `false`: the configured format answers. Needs `respond`.
+   *
+   * @since 0.15.0
+   */
+  readonly respondToUnmatched?: boolean;
 }
 
 /** The `application/problem+json` content type for Problem Details responses. */
@@ -162,6 +173,11 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
   rfc9457Formatter,
   rfc7807Formatter,
 ]);
+
+/** The body a response holds now, to see whether something replaced it. */
+function bodyOf(target: object): unknown {
+  return (target as IRequestContext).response.snapshot().body;
+}
 
 /**
  * Creates a global error-handler middleware.
@@ -186,8 +202,9 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
  * @param options - Error handler configuration
  * @returns A middleware function
  * @throws {TypeError} When `options` is not an object, `includeStackTrace`, `maskInternalErrors` or
- *   `logErrors` is not a boolean, `respond` is not a function, or `format` is
- *   neither a built-in format name nor a function
+ *   `logErrors` is not a boolean, `respond` is not a function, `format` is
+ *   neither a built-in format name nor a function, or `respondToUnmatched` is
+ *   not a boolean or is `true` without `respond`
  * @since 0.1.0
  */
 export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction {
@@ -201,11 +218,32 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
     checks.boolean('maskInternalErrors', options?.maskInternalErrors) ?? true;
   const logErrors = checks.boolean('logErrors', options?.logErrors) ?? true;
   const respond = checks.func('respond', options?.respond);
+  const respondToUnmatched =
+    checks.boolean('respondToUnmatched', options?.respondToUnmatched) ?? false;
+  if (respondToUnmatched && respond === undefined) {
+    throw new TypeError(
+      "exceptions: 'respondToUnmatched' needs 'respond', the function that writes the answer.",
+    );
+  }
   const contentType = PROBLEM_DETAILS_FORMATTERS.has(formatter) ? PROBLEM_JSON : JSON_CONTENT_TYPE;
   // The responder is built ONCE at factory time from the formatter and content
   // type already resolved above, and published per request below: one
   // `Map.set` of a pre-built object, not a re-resolution (AI_GUIDELINES §14).
-  const responder = createErrorResponder(formatter, contentType);
+  const formatted = createErrorResponder(formatter, contentType);
+  // The kernel answers an address without a route through the responder, with a
+  // bare 404. A 404 that says more (an unknown tenant) is another refusal.
+  const unmatched = new WeakMap<object, unknown>();
+  const responder: IErrorResponder = respondToUnmatched
+    ? {
+        ...formatted,
+        respond(target, init) {
+          formatted.respond(target, init);
+          if (init.status === 404 && init.detail === undefined && init.problem === undefined) {
+            unmatched.set(target, bodyOf(target));
+          }
+        },
+      }
+    : formatted;
 
   const handleError = async (
     ctx: IRequestContext,
@@ -217,7 +255,6 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
     ctx.state.set(ERROR_RESPONDER_STATE_KEY, responder);
     try {
       await next();
-      return;
     } catch (rawError) {
       // Normalize: HttpError passes through, anything else becomes a 500.
       const isHttpError = rawError instanceof HttpError;
@@ -304,7 +341,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         result = await respond?.(responseError, ctx);
       } catch (hookError) {
         if (logErrors) {
-          logError(ctx, error, responseError.statusCode);
+          logError(ctx, rawError, error.message, responseError.statusCode);
         }
         throw hookError;
       }
@@ -313,7 +350,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         // normalized error (for example a 418 HTML page for a caught 500), so
         // inspect the completed writer rather than reporting the fallback.
         if (logErrors) {
-          logError(ctx, error, ctx.response.snapshot().status);
+          logError(ctx, rawError, error.message, ctx.response.snapshot().status);
         }
         return result;
       }
@@ -323,7 +360,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       // formatter below will actually serve. A hint may change a normalized
       // `500` to `501`, so logging the pre-hint status would mislead operators.
       if (logErrors) {
-        logError(ctx, error, responseError.statusCode);
+        logError(ctx, rawError, error.message, responseError.statusCode);
       }
 
       const body = formatter(responseError, ctx);
@@ -353,6 +390,22 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       ctx.response.status(responseError.statusCode);
       return output;
     }
+    if (
+      respond === undefined ||
+      !unmatched.has(ctx) ||
+      ctx.route !== undefined ||
+      ctx.response.snapshot().status !== 404 ||
+      // A middleware that ran after `next()` has written its own page.
+      bodyOf(ctx) !== unmatched.get(ctx)
+    ) {
+      return;
+    }
+    (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
+    const page = await respond(new HttpError(404, statusTitle(404)), ctx);
+    if (page === undefined) {
+      formatted.respond(ctx, { status: 404, title: statusTitle(404) });
+    }
+    return page;
   };
 
   // Brand the middleware with the SAME responder it publishes into `ctx.state`
@@ -368,75 +421,28 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
  * Logs once through the registered logger, or the runtime sink for 5xx when
  * no logger is registered. Handled 4xx without a logger stays silent.
  *
- * A served status below 500 logs the error's cause WITHOUT any stack — at
- * every depth of the cause chain and inside an aggregate's members — keeping
- * its name, message and classifiers: a client error repeats with every bad
- * request, and the frames cost kilobytes per line while saying nothing about
- * the caller's mistake. A served status of 500 or more keeps the stacks.
- *
  * @param ctx - The request context
- * @param error - The error to log; its message is logged with URL userinfo masked
+ * @param thrown - What was thrown, before it was turned into an `HttpError`
+ * @param message - The error's own text, the message of the line
  * @param statusCode - The status actually served, which a hint may have changed
  */
-function logError(ctx: IRequestContext, error: HttpError, statusCode: number): void {
+function logError(
+  ctx: IRequestContext,
+  thrown: unknown,
+  message: string,
+  statusCode: number,
+): void {
   // A driver error's message can carry a connection URL with its password
-  // (`postgres://u:pw@db`). The logger's redaction masks metadata, not the
-  // message, and the runtime sink has no redaction at all, so the message, the
-  // stack and the cause are masked here before they reach either sink.
-  const message = maskUrlUserinfo(error.message);
-  // A failed response shape is a routing fact, not a body dump: the log adds
-  // the route, the status and the ISSUE PATHS only — never a field value or a
-  // validator message. The raw error reaches here as the built error's cause,
-  // because the handler normalizes every foreign throw into an HttpError.
-  const schemaFailure = responseSchemaFailureOf(error);
-  if (!ctx.services.has(CAPABILITIES.LOGGER)) {
-    if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
-      ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).reportError?.({
-        level: 'error',
-        ...maskUrlUserinfoDeep(serializeError(error)),
-        ...schemaFailure,
-        statusCode,
-        requestId: ctx.id,
-        method: ctx.request.method,
-        path: ctx.request.path,
-      });
-    }
-    return;
+  // (`postgres://u:pw@db`). The logger's redaction masks fields, not the
+  // message, and the runtime sink masks nothing.
+  const msg = maskUrlUserinfo(message);
+  const fields = requestErrorFields(ctx, thrown, statusCode);
+  if (ctx.services.has(CAPABILITIES.LOGGER)) {
+    const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
+    logger[statusCode < 500 ? 'warn' : 'error'](msg, fields);
+  } else if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
+    ctx.services
+      .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
+      .reportError?.({ level: 'error', msg, ...fields });
   }
-  const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
-  // Serialize the cause (X2-5): a raw `Error` in log metadata renders as `{}`
-  // under `JSON.stringify` because `message`/`stack` are non-enumerable.
-  logger[statusCode < 500 ? 'warn' : 'error'](message, {
-    statusCode,
-    requestId: ctx.id,
-    ...(error.cause !== undefined && {
-      cause: maskUrlUserinfoDeep(
-        statusCode < 500 ? withoutStacks(serializeError(error.cause)) : serializeError(error.cause),
-      ),
-    }),
-    ...schemaFailure,
-  });
-}
-
-/**
- * The log-only facts of a response-schema failure: the route, the response's
- * status and the issue field paths — never the body, a value, or a validator
- * message. The field is `responseStatus`, not `status`, so it never reads as
- * a second meaning beside the log line's `statusCode`.
- *
- * @param error - The normalized error the handler built
- * @returns The fields to add, or an empty object for every other error
- */
-function responseSchemaFailureOf(error: HttpError): {
-  readonly route?: string;
-  readonly responseStatus?: number;
-  readonly issues?: readonly string[];
-} {
-  const source = error.cause instanceof ResponseSchemaError ? error.cause : undefined;
-  if (source === undefined) return {};
-  return {
-    route: source.route,
-    responseStatus: source.status,
-    issues: source.issues.map((issue) => issue.path),
-  };
 }

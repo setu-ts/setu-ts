@@ -251,6 +251,10 @@ export function createFakeConnectRuntime(
       return new FakeResourceExhaustedError(message, { cause });
     },
 
+    failure(code: number, message: string, cause?: unknown): Error {
+      return Object.assign(new FakeCodedError(message, { cause }), { code, rawMessage: message });
+    },
+
     isWireError(error: unknown): boolean {
       return error instanceof Error && 'isWireError' in error && error.isWireError === true;
     },
@@ -261,6 +265,7 @@ export function createFakeConnectRuntime(
     // anything else — a plain `Error`, a thrown non-object — carries no code.
     errorCode(error: unknown): number | undefined {
       return error instanceof FakeUnavailableError ||
+        error instanceof FakeCodedError ||
         error instanceof FakeResourceExhaustedError ||
         error instanceof FakeAbortedError ||
         error instanceof FakeInternalError ||
@@ -270,6 +275,7 @@ export function createFakeConnectRuntime(
     },
     errorMetadata(error: unknown): Headers | undefined {
       return error instanceof FakeUnavailableError ||
+        error instanceof FakeCodedError ||
         error instanceof FakeResourceExhaustedError ||
         error instanceof FakeAbortedError ||
         error instanceof FakeInternalError ||
@@ -281,6 +287,12 @@ export function createFakeConnectRuntime(
 }
 
 /** The fake runtime's `Unavailable` error. */
+export class FakeCodedError extends Error {
+  declare readonly code: number;
+  readonly metadata = new Headers();
+}
+
+/** The runtime's `Unavailable`. */
 export class FakeUnavailableError extends Error {
   readonly code = 14;
   readonly metadata = new Headers();

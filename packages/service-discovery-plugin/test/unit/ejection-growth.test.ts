@@ -16,9 +16,10 @@ describe('ejection state reclamation', () => {
     let states: Map<unknown, unknown> | undefined;
     try {
       const pinned = instance({ id: 'pinned' });
+      const pinnedKey = 'billing\u0000pinned\u000010.0.0.1\u00008080';
       tracker.record('billing', pinned, 'failure', 0);
       states = set.mock.contexts.find(
-        (map): map is Map<unknown, unknown> => map instanceof Map && map.has('billing\u0000pinned'),
+        (map): map is Map<unknown, unknown> => map instanceof Map && map.has(pinnedKey),
       );
       tracker.record('billing', pinned, 'failure', 0);
       for (let i = 0; i < 10_000; i++) {
@@ -30,7 +31,7 @@ describe('ejection state reclamation', () => {
       }
       expect(states).toBeDefined();
       expect(states?.size).toBeLessThan(128);
-      expect(states?.has('billing\u0000pinned')).toBe(false);
+      expect(states?.has(pinnedKey)).toBe(false);
       // A recent failure must survive a sweep and combine with the next one.
       const recent = instance({ id: 'recent' });
       tracker.record('billing', recent, 'failure', 0);

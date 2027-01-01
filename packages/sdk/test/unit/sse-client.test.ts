@@ -1257,6 +1257,30 @@ it('delivers a 9 MB event fed in 16 KB chunks well under two seconds', async () 
   expect(elapsed).toBeLessThan(2_000);
 });
 
+it('delivers the events before an oversized one of the same chunk first', async () => {
+  const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\n\n`;
+  const seen: string[] = [];
+  const reported = Promise.withResolvers<void>();
+  const client = createSseClient({
+    url: 'https://example.test/events',
+    reconnect: { maxAttempts: 0 },
+    fetch: () =>
+      Promise.resolve(
+        new Response(`data: "first"\n\n${giant}`, {
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      ),
+    onEvent: (event) => void seen.push(String(event.data)),
+    onError: () => {
+      client.close();
+      reported.resolve();
+    },
+  });
+  await reported.promise;
+
+  expect(seen).toEqual(['first']);
+});
+
 it('reports nothing when the client closes while an oversized event streams', async () => {
   const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\n\n`;
   const errors: unknown[] = [];

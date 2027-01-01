@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/cache-plugin",
   "version": "0.14.1",
-  "description": "Cache over memory (LRU), Redis, or noop, with transparent response caching",
+  "description": "Cache over memory (LRU), Redis, or noop, with response caching",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

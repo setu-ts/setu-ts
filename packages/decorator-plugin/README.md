@@ -25,6 +25,10 @@ supported Zod range is therefore the shared validation contract: `>=4.6.6 <5`.
 import { Controller, DecoratorPlugin, Get } from '@setu-ts/decorator-plugin';
 ```
 
+Install one version of the package. The application refuses to start when it can tell that a class
+decorator came from another installed copy than `DecoratorPlugin`, and the message names the class.
+With `autoDiscover`, a file that exports such a class is skipped with a warning.
+
 ## Usage
 
 ```typescript
@@ -168,9 +172,9 @@ app.register(DecoratorPlugin({ controllers: [SearchController] }));
 ## MCP tools
 
 `@McpTool(meta?)` marks one route method for MCP discovery. It accepts common's
-`RouteMcpToolMetadata`: `name?`, `description?`, `title?`, `repeatable?: true`. The name defaults to
-`@ApiOperation`'s `operationId`, then the method name. Description defaults to the operation
-description, then summary. It has no class-level form.
+`RouteMcpToolMetadata`: `name?`, `description?`, `title?`, `repeatable?: true`, `readOnly?`,
+`destructive?`. The name defaults to `@ApiOperation`'s `operationId`, then the method name.
+Description defaults to the operation description, then summary. It has no class-level form.
 
 ```typescript
 import { requireScopes } from '@setu-ts/auth-plugin';

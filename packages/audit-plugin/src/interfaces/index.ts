@@ -1,18 +1,11 @@
-/**
- * Internal audit storage port — the seam between AuditService and backends.
- *
- * This module is NOT exported from `src/index.ts` directly, but its option
- * types (`AuditPluginOptions`, `AuditStorageType`, `AuditStorageOptions`) are
- * re-exported from the public barrel so apps can type their configuration.
- *
- * @module
- */
+/** Audit storage and plugin options. */
 import type {
   ILogger,
   IOutboxWriteScope,
   IRequestContext,
   IRedactionService,
   RedactionPolicy,
+  RegistryFactory,
 } from '@setu-ts/common';
 
 /**
@@ -27,7 +20,7 @@ import type {
 export interface StoredAuditEntry {
   /** Internally assigned unique identifier (UUID v4). */
   readonly id: string;
-  /** Wall-clock epoch milliseconds, assigned by the storage at append. */
+  /** Wall-clock epoch milliseconds, assigned by the audit service. */
   readonly timestamp: number;
   /** The audited action (e.g. `'user.login'`). */
   readonly action: string;
@@ -52,7 +45,19 @@ export interface StoredAuditEntry {
    *
    * @since 0.14.0
    */
-  readonly integrity?: { readonly keyId: string; readonly mac: string } | undefined;
+  readonly integrity?:
+    | {
+        readonly keyId: string;
+        readonly mac: string;
+        /**
+         * Reserved for a link to the entry before this one. Nothing writes it
+         * yet; an entry that has it verifies only when it was signed with it.
+         *
+         * @since 0.15.0
+         */
+        readonly previous?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -79,50 +84,40 @@ export interface AuditQuery {
 }
 
 /**
- * Internal storage port — each backend implements this shape.
+ * Stores the application’s audit trail.
+ *
+ * @since 0.15.0
  */
 export interface IAuditStorage {
   /**
-   * Appends a fully stamped and frozen entry to the trail.
+   * Writes an entry. Entries arrive stamped, frozen and signed when integrity is enabled.
+   * Preserve `integrity` and `metadata` as supplied so `verifyAuditEntries` can verify the trail.
+   * Reject if the write fails.
    */
   append(entry: StoredAuditEntry): Promise<void>;
-  /** Appends through a caller's transaction; absent on non-transactional sinks. */
+  /**
+   * Writes the same kind of entry using only the given scope. Reject if the write fails.
+   * Leave this method out when the store cannot join the transaction.
+   */
   appendIn?(scope: IOutboxWriteScope, entry: StoredAuditEntry): Promise<void>;
   /**
-   * Returns matching entries ordered ascending by `timestamp`. When `limit`
-   * is set, returns the newest `limit` records still in ascending order.
+   * Returns matching entries oldest first. With `limit`, return only the newest
+   * matching entries up to that count, still oldest first.
+   * Return each entry as it was written: leave out a field that was not set, rather
+   * than `null`, and give `timestamp` as a number. Otherwise `verifyAuditEntries` fails.
    */
   query(criteria?: AuditQuery): Promise<StoredAuditEntry[]>;
-  /** Whether the storage is ready to accept writes. */
+  /** Reports whether the store is ready to accept writes. */
   isReady(): boolean;
   /**
-   * Reports whether the audit SINK is reachable right now, distinct from
-   * whether the backend was constructed.
+   * Reports whether the store answers right now, for the health check. Return
+   * `false` when it was asked and did not answer, and `undefined` when it cannot be
+   * asked. Without this method the health check reports `reachable: 'unknown'`.
    *
-   * `isReady()` cannot answer this: it is a constant `true` for the memory,
-   * database and file backends, so an indicator reading it alone reports `up`
-   * for a database whose connection is gone and a file path whose volume has
-   * been unmounted — H-70c-1.
-   *
-   * A `false` means the sink was contacted and did not answer, and an audit
-   * trail that is silently not being written is the failure this exists to
-   * surface. An `undefined` means the question could not be asked — never
-   * read it as healthy.
-   *
-   * Optional so a third-party backend need not implement it; every backend
-   * this package ships does.
-   *
-   * @returns `true` reachable, `false` contacted and unreachable, `undefined`
-   * when reachability cannot be determined
    * @since 0.6.0
    */
   isHealthy?(): Promise<boolean | undefined>;
-  /**
-   * Drains any in-flight writes on shutdown. Backends that complete each
-   * `append` before its promise resolves (memory/log/database) are no-ops;
-   * `FileAuditStorage` awaits its serialized write chain so a fire-and-forget
-   * `log()` in flight at shutdown is not lost.
-   */
+  /** Drains writes and closes the store. Use a no-op for a store shared with other code. */
   close(): Promise<void>;
 }
 
@@ -158,12 +153,36 @@ export interface AuditStorageOptions {
 
 /** Options accepted by the `AuditPlugin` factory. */
 export interface AuditPluginOptions {
-  /** Storage backend selector; default `'memory'`. */
-  storage?: AuditStorageType;
-  /** Backend-specific options. */
+  /**
+   * Where the trail is kept. Without it the trail is kept in memory and lost
+   * at each restart, and a warning says so at start. `'memory'` chooses that
+   * on purpose, without the warning.
+   *
+   * Since 0.15.0 you can also give a store, or a synchronous factory that receives
+   * the services.
+   * The default database registers before the factory runs. For another capability
+   * such as a named database or cache, keep the registry and look it up when needed.
+   * The plugin calls the store's `close` at stop. Use a no-op for a shared store.
+   */
+  storage?: AuditStorageType | IAuditStorage | RegistryFactory<IAuditStorage>;
+  /** Backend-specific options. The plugin checks their types and ignores them for your own store. */
   options?: AuditStorageOptions;
-  /** Optional policy or service applied to entry bodies before storage. */
+  /**
+   * Masks fields of `before`, `after` and `metadata` before they are stored.
+   * Without it, `DEFAULT_SECRET_FIELD_PATTERNS` of `@setu-ts/common` is
+   * masked: passwords, tokens, keys and cookies. A policy or service of your
+   * own replaces that list; `{ fields: {} }` masks no field.
+   */
   redaction?: RedactionPolicy | IRedactionService;
+  /**
+   * Store the id of the running request as `metadata.requestId`. It is the id
+   * of the request's log lines and of its `X-Request-Id` header. An entry with
+   * a `requestId` of its own keeps it.
+   *
+   * @default true
+   * @since 0.15.0
+   */
+  requestId?: boolean;
   /**
    * Keyed integrity: every stored entry is signed with an
    * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
@@ -270,6 +289,12 @@ export interface AuditPluginIntegrityOptions {
 export interface AuditRecordOptions {
   /** Record repository writes to these entities, inside the write's own transaction. */
   readonly dataChanges?: {
+    /**
+     * The names you pass to `getRepository()`. With Prisma and Drizzle a name
+     * the database does not have refuses the start; other databases have no
+     * list of names, and a warning says so at start.
+     * If you give your own store, leave the entity it writes to out of this list.
+     */
     readonly entities: readonly string[];
     readonly before?: boolean;
     /**

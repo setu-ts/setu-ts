@@ -413,3 +413,40 @@ describe('WorkerPoolPlugin — the undetectable-death warning (X8-7)', () => {
     expect(warnedPools(logged)).toBeUndefined();
   });
 });
+
+describe('WorkerPoolPlugin — a memory limit the runtime cannot apply', () => {
+  const cases = [
+    {
+      name: 'a host without a limit',
+      options: { maxMemoryMb: 64 },
+      limits: undefined,
+      warned: true,
+    },
+    {
+      name: 'a pool entry',
+      options: { pools: { 'file:///tasks/a.ts': { maxMemoryMb: 64 } } },
+      limits: false,
+      warned: true,
+    },
+    { name: 'a host that applies it', options: { maxMemoryMb: 64 }, limits: true, warned: false },
+    { name: 'no limit configured', options: {}, limits: undefined, warned: false },
+  ] as const;
+  for (const { name, options, limits, warned } of cases) {
+    it(`${warned ? 'warns once' : 'is silent'}: ${name}`, async () => {
+      const host = Object.assign(
+        new FakeHost(),
+        limits === undefined ? {} : { limitsMemory: () => limits },
+      );
+      const fake = createFakeContext(createFakeRuntime(new FakeTimers(), host));
+      await WorkerPoolPlugin(options).register(fake.ctx);
+      const warnings = fake.logged.filter(({ message }) => message.includes('maxMemoryMb'));
+      expect(warnings).toHaveLength(warned ? 1 : 0);
+    });
+  }
+
+  it('is silent without a worker host', async () => {
+    const fake = createFakeContext(createFakeRuntime(new FakeTimers()));
+    await WorkerPoolPlugin({ maxMemoryMb: 64 }).register(fake.ctx);
+    expect(fake.logged).toEqual([]);
+  });
+});

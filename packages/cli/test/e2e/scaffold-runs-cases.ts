@@ -883,7 +883,7 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
         ['a custom dotenv', ['--dotenv', 'local.env'], 'local.env'],
         ['the default dotenv', [], '.env'],
       ] as const)(
-        'generated Bun test scripts layer %s, .env.test and .env.test.local, the last winning',
+        'generated Bun test scripts load .env.test and .env.test.local, never %s',
         async (_, flags, appFile) => {
           expect(
             await run(['new', 'svc', '--template', 'rest', '--runtime', 'bun', ...flags]),
@@ -904,7 +904,7 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
           await nodeFs.writeFile(`${probe}/.env.test.local`, 'LOCAL=test-local\n');
           const body =
             "import { expect, test } from 'bun:test';\n" +
-            "test('dotenv layers', () => { expect([process.env.APP_VALUE, process.env.TEST_VALUE, process.env.SHARED, process.env.LOCAL]).toEqual(['app', 'test', 'test', 'test-local']); });\n";
+            "test('dotenv layers', () => { expect([process.env.APP_VALUE, process.env.TEST_VALUE, process.env.SHARED, process.env.LOCAL]).toEqual([undefined, 'test', 'test', 'test-local']); });\n";
           await nodeFs.writeFile(`${probe}/layers.test.ts`, body);
           await nodeFs.writeFile(`${probe}/layers.e2e.test.ts`, body);
           for (const name of ['test', 'test:e2e']) {
@@ -937,7 +937,9 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
           // On Workers, too, `setu add telemetry` writes the registration itself.
           const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
           expect(config).toContain("import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';");
-          expect(config).toContain('TelemetryPlugin(),');
+          expect(config).toContain(
+            "TelemetryPlugin({ excludePaths: ['/live', '/ready', '/health', '/metrics'] }),",
+          );
           expect(output.join('\n')).not.toContain('Register TelemetryPlugin(');
           const overlay = await startOverlay();
           try {
@@ -1818,7 +1820,7 @@ for (const proxies of ['10.0.0.1/', '10.0.0.0/0x20']) {
         const config = await nodeFs.readFile(configPath, 'utf8');
         // The registration is written by `setu add telemetry` itself; the project
         // boots it as it stands, with the peers the run installed.
-        expect(config.split('TelemetryPlugin()').length - 1).toBe(1);
+        expect(config.split('TelemetryPlugin({ excludePaths: [').length - 1).toBe(1);
         expect(config).toContain("import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';");
         const overlay = await startOverlay();
         try {
@@ -4094,7 +4096,7 @@ export default function RenderSyncSuspenseRoute() {
 
               // A form POST without a CSRF token is still verified — at `/` and at
               // a page route shaped like the member's own proto package but not the
-              // member's. Only the health/reflection paths and the member's own
+              // member's. Only the health path and the member's own
               // proto package are excluded.
               for (const path of ['/', '/a.b/c']) {
                 const form = await fetch(`${origin}${path}`, {

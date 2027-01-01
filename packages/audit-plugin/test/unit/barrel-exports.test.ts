@@ -28,6 +28,9 @@ import type {
   AuditVerification,
   IAuditDbClient,
   IAuditLogger,
+  IAuditStorage,
+  IOutboxWriteScope,
+  RegistryFactory,
   StoredAuditEntry,
 } from '../../src/index.ts';
 
@@ -85,6 +88,15 @@ describe('barrel exports', () => {
   it('AuditPluginOptions type compiles', () => {
     const opts: AuditPluginOptions = { storage: 'memory' };
     expect(opts.storage).toBe('memory');
+  });
+
+  it('names the custom storage contract, factory and scope from the barrel', () => {
+    const factory: RegistryFactory<IAuditStorage> = () => new MemoryAuditStorage();
+    const opts: AuditPluginOptions = { storage: factory };
+    type ScopedWrite = (scope: IOutboxWriteScope, entry: StoredAuditEntry) => Promise<void>;
+    const write: ScopedWrite = DatabaseAuditStorage.prototype.appendIn;
+    expect(opts.storage).toBe(factory);
+    expect(write).toBeTypeOf('function');
   });
 
   it('AuditStorageType type compiles', () => {

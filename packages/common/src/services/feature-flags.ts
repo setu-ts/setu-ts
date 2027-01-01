@@ -63,7 +63,7 @@ export interface IFeatureFlags {
    * Evaluates a flag, awaiting the backing provider when it can produce a more
    * accurate answer asynchronously.
    *
-   * Optional, and additive: a provider with a purely local snapshot (config,
+   * Optional, and additive: a provider with a purely local snapshot (static,
    * memory, database polling) has nothing to await, so its implementation
    * simply resolves {@linkcode IFeatureFlags.isEnabled}. The method exists for
    * providers whose SDK evaluates asynchronously — LaunchDarkly's server SDK

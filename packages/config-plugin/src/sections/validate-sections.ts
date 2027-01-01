@@ -9,6 +9,7 @@ import type { IConfig } from '@setu-ts/common';
 import {
   createConfigSectionCacheEntry,
   replaceConfigSectionCache,
+  sectionFailure,
   selectConfigSectionValues,
 } from './config-section.ts';
 import type { ConfigSection, IConfigSectionCacheEntry } from './config-section.ts';
@@ -31,7 +32,7 @@ export function validateConfigSections(
       const selected = selectConfigSectionValues(config, section);
       const value = section.schema.parse(selected);
       entries.set(section, createConfigSectionCacheEntry(section, value));
-    } catch {
+    } catch (error) {
       // Section schema diagnostics can contain configuration values. Never
       // attach their message or cause to an error that crosses startup.
       // An injected snapshot can be reused, so a failed revalidation must not
@@ -40,7 +41,8 @@ export function validateConfigSections(
         config,
         new Map<ConfigSection<unknown>, IConfigSectionCacheEntry<unknown>>(),
       );
-      throw new Error(`Configuration section "${section.prefix}" validation failed.`);
+      // No cause: the caught error may carry values.
+      throw sectionFailure(section.prefix, error);
     }
   }
 

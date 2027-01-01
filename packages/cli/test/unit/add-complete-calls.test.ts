@@ -40,19 +40,27 @@ async function project(...options: readonly string[]) {
   };
 }
 
+/** Source without line breaks, spaces and the trailing commas a wrapped call carries. */
+const unwrapped = (source: string): string =>
+  source.replace(/\s+/g, '').replace(/,(?=[)}\]])/g, '');
+
 describe('setu add writes complete calls', () => {
   const CALLS: readonly [string, string][] = [
     ['http-security', 'HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })'],
     ['config', "ConfigPlugin({ envFilePath: '.env', envFileOptional: true })"],
     ['session', 'SessionPlugin()'],
     ['di', 'DiPlugin()'],
-    ['feature-flags', "FeatureFlagsPlugin({ provider: 'memory' })"],
+    [
+      'feature-flags',
+      "FeatureFlagsPlugin({ provider: 'static', options: { flags: { example: { enabled: false } } } })",
+    ],
   ];
 
   it.each(CALLS)('registers %s, and changes nothing on a second run', async (pkg, call) => {
     const h = await project('--runtime', 'node');
     expect(await h.run(['add', pkg]), h.err.join('\n')).toBe(0);
-    expect(h.config()).toContain(`      ${call},\n`);
+    // A call longer than the line is written wrapped.
+    expect(unwrapped(h.config())).toContain(unwrapped(call));
     expect(h.config()).toContain(` from '@setu-ts/${pkg}-plugin';`);
     expect(h.out).toContain(`  setu.config.ts now registers ${call}.`);
     const after = h.config();

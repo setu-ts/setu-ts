@@ -84,6 +84,7 @@ export class VectorStoreService implements IVectorStore {
       records,
       resolved.spec.dimensions,
       resolved.fields,
+      resolved.stored,
       MAX_RECORDS_PER_CALL,
       'upsert',
     );
@@ -106,6 +107,7 @@ export class VectorStoreService implements IVectorStore {
       records,
       resolved.spec.dimensions,
       resolved.fields,
+      resolved.stored,
       MAX_RECORDS_PER_REPLACE,
       'replaceSource',
     );
@@ -190,7 +192,9 @@ function validateQuery(query: VectorQuery, resolved: ResolvedCollection): Vector
   return {
     vector: validateVector(vector, resolved.spec.dimensions),
     topK,
-    ...(filter === undefined ? {} : { filter: validateFilter(filter, resolved.fields) }),
+    ...(filter === undefined
+      ? {}
+      : { filter: validateFilter(filter, resolved.fields, resolved.stored) }),
     ...(minScore === undefined ? {} : { minScore }),
   };
 }

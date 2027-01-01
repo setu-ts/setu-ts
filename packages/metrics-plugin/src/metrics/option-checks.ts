@@ -44,6 +44,46 @@ export function readAmount(metric: string, method: string, value: unknown, min?:
   return checks.required.number(`${metric}.${method}`, value, min === undefined ? {} : { min });
 }
 
+/** What Prometheus accepts as the name of a metric, and as that of a label. */
+const METRIC_NAME = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
+const LABEL_NAME = /^(?!__)[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+/** The label an instrument kind writes itself, for its buckets or quantiles. */
+const OWN_LABEL: Partial<Record<MetricType, string>> = { histogram: 'le', summary: 'quantile' };
+
+/**
+ * Refuses a metric whose name or labels a Prometheus server cannot read. One
+ * such metric makes it refuse the whole page, every other metric with it.
+ *
+ * @param name - The metric's name
+ * @param type - The instrument kind
+ * @param labels - The label names, when it has any
+ * @throws {TypeError} When a name is not accepted
+ */
+export function checkMetricNames(
+  name: string,
+  type: MetricType,
+  labels: readonly string[] | undefined,
+): void {
+  if (!METRIC_NAME.test(name)) {
+    throw new TypeError(
+      `metrics-plugin: '${name}' is not a metric name. Use letters, digits, '_' and ':', and start with no digit.`,
+    );
+  }
+  for (const label of labels ?? []) {
+    if (label === OWN_LABEL[type]) {
+      throw new TypeError(
+        `metrics-plugin: '${name}.labels' has '${label}', which a ${type} writes itself. Use another name.`,
+      );
+    }
+    if (!LABEL_NAME.test(label)) {
+      throw new TypeError(
+        `metrics-plugin: '${name}.labels' has '${label}', which is not a label name. Use letters, digits and '_', and start with no digit and no '__'.`,
+      );
+    }
+  }
+}
+
 /**
  * Checks a metric's description. It is free text, which the renderers escape:
  * any string is accepted.

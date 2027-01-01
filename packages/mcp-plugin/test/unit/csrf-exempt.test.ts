@@ -17,8 +17,10 @@ describe('M139a exact MCP CSRF marker', () => {
       router: { get: () => {}, delete: () => {}, post: () => {} },
     } as unknown as IPluginContext;
     await McpPlugin({ tools: [], path: '/custom' }).register(ctx);
-    expect(added).toHaveLength(1);
-    expect(added[0]!.options).toEqual({ name: 'mcp-csrf-exempt', priority: 320 });
+    expect(added.map((entry) => entry.options)).toContainEqual({
+      name: 'mcp-csrf-exempt',
+      priority: 320,
+    });
   });
   it.each([
     ['POST', '/mcp', true],

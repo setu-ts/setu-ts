@@ -17,10 +17,13 @@ import {
   MAX_ID_BYTES,
   MAX_IDS_PER_CALL,
   MAX_SCOPE_BYTES,
+  MAX_STORED_STRING_BYTES,
   MAX_STRING_VALUE_BYTES,
+  hasNul,
   isBoundedString,
   listKind,
   readList,
+  stripNul,
   utf8Bytes,
   MAX_FLOAT32,
   shownName,
@@ -34,6 +37,9 @@ import {
  * @throws {VectorScopeInvalidError} When empty, ill-formed or over 64 UTF-8 bytes
  */
 export function validateScope(scope: unknown): string {
+  if (hasNul(scope)) {
+    throw new VectorScopeInvalidError('a vector-store scope must not contain the character U+0000');
+  }
   if (!isBoundedString(scope, MAX_SCOPE_BYTES)) {
     throw new VectorScopeInvalidError(
       `a vector-store scope must be a non-empty, well-formed string of at most ${MAX_SCOPE_BYTES} UTF-8 bytes; received ${describeValueKind(scope)}`,
@@ -51,6 +57,9 @@ export function validateScope(scope: unknown): string {
  * @throws {VectorRecordError} When empty, ill-formed or over 256 UTF-8 bytes
  */
 export function validateId(id: unknown, label: string): string {
+  if (hasNul(id)) {
+    throw new VectorRecordError(`a ${label} must not contain the character U+0000`);
+  }
   if (!isBoundedString(id, MAX_ID_BYTES)) {
     throw new VectorRecordError(
       `a ${label} must be a non-empty, well-formed string of at most ${MAX_ID_BYTES} UTF-8 bytes; received ${describeValueKind(id)}`,
@@ -122,7 +131,8 @@ export function validateIds(ids: unknown): string[] {
  *
  * @param records - The records
  * @param dimensions - The collection's declared length
- * @param fields - The collection's declared fields
+ * @param fields - The collection's declared filterable fields
+ * @param stored - The collection's declared stored fields
  * @param max - The operation's record cap
  * @param operation - The operation the refusal names
  * @returns Validated copies
@@ -133,6 +143,7 @@ export function validateRecords(
   records: unknown,
   dimensions: number,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
   max: number,
   operation: 'upsert' | 'replaceSource',
 ): VectorRecord[] {
@@ -142,7 +153,7 @@ export function validateRecords(
       `${operation === 'upsert' ? 'an upsert' : 'a replaceSource call'} takes at most ${max} records; received ${listKind(records)}`,
     );
   }
-  const valid = list.map((record) => validateRecord(record, dimensions, fields));
+  const valid = list.map((record) => validateRecord(record, dimensions, fields, stored));
   // One write must not name an id twice: adapters disagree on it (PostgreSQL
   // refuses an upsert that touches a key twice; others keep the last copy).
   const ids = new Set<string>();
@@ -159,6 +170,7 @@ function validateRecord(
   record: unknown,
   dimensions: number,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
 ): VectorRecord {
   const source = record as Record<string, unknown>;
   // A promise has no id, so a record with one is never taken for a promise.
@@ -176,28 +188,33 @@ function validateRecord(
   const vector = validateVector(own(source, 'vector'), dimensions);
   const sourceId = own(source, 'sourceId');
   const content = own(source, 'content');
-  if (
-    content !== undefined &&
-    (typeof content !== 'string' ||
-      !content.isWellFormed() ||
-      utf8Bytes(content) > MAX_CONTENT_BYTES)
-  ) {
-    throw new VectorRecordError(
-      `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes; received ${describeValueKind(content)}`,
-    );
+  let contentValue: string | undefined;
+  if (content !== undefined) {
+    const stripped = typeof content === 'string' ? stripNul(content) : undefined;
+    if (
+      stripped === undefined ||
+      !stripped.isWellFormed() ||
+      utf8Bytes(stripped) > MAX_CONTENT_BYTES
+    ) {
+      throw new VectorRecordError(
+        `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes; received ${describeValueKind(content)}`,
+      );
+    }
+    contentValue = stripped;
   }
   return {
     id,
     vector,
     ...(sourceId === undefined ? {} : { sourceId: validateId(sourceId, 'source id') }),
-    ...(content === undefined ? {} : { content: content as string }),
-    metadata: validateMetadata(own(source, 'metadata'), fields),
+    ...(contentValue === undefined ? {} : { content: contentValue }),
+    metadata: validateMetadata(own(source, 'metadata'), fields, stored),
   };
 }
 
 function validateMetadata(
   metadata: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
 ): Record<string, VectorMetadataValue> {
   const copy: Record<string, VectorMetadataValue> = {};
   if (metadata === undefined) return copy;
@@ -215,15 +232,22 @@ function validateMetadata(
       throw new VectorRecordError(`record metadata must be an object; received ${kind}`);
     }
   }
-  const undeclared = keys.find((key) => !fields.has(key));
+  const undeclared = keys.find((key) => !fields.has(key) && !stored.has(key));
   if (undeclared !== undefined) {
     throw new VectorRecordError(
-      `record metadata key '${shownName(undeclared)}' is not declared filterable`,
+      `record metadata key '${shownName(undeclared)}' is declared in neither 'filterable' nor 'stored'`,
     );
   }
   for (const key of keys) {
-    const type = fields.get(key)!;
     const value = (metadata as Record<string, unknown>)[key];
+    if (stored.has(key)) {
+      copy[key] = validateStoredValue(key, stored.get(key)!, value);
+      continue;
+    }
+    const type = fields.get(key)!;
+    if (type === 'string' && hasNul(value)) {
+      throw new VectorRecordError(`record metadata '${key}' must not contain the character U+0000`);
+    }
     const valid =
       type === 'string'
         ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
@@ -240,6 +264,41 @@ function validateMetadata(
     copy[key] = value as VectorMetadataValue;
   }
   return copy;
+}
+
+/**
+ * Checks a stored-field value and returns what is stored. A string is
+ * cleaned of every U+0000 first, then measured and well-formedness-checked,
+ * so the cleaned text — possibly empty — is what the record carries.
+ */
+function validateStoredValue(
+  key: string,
+  type: VectorFieldType,
+  value: unknown,
+): VectorMetadataValue {
+  if (type === 'string') {
+    const cleaned = typeof value === 'string' ? stripNul(value) : undefined;
+    if (
+      cleaned === undefined ||
+      !cleaned.isWellFormed() ||
+      utf8Bytes(cleaned) > MAX_STORED_STRING_BYTES
+    ) {
+      throw new VectorRecordError(
+        `record metadata '${key}' must be a well-formed string of at most ${MAX_STORED_STRING_BYTES} UTF-8 bytes; received ${describeValueKind(value)}`,
+      );
+    }
+    return cleaned;
+  }
+  const valid =
+    type === 'number'
+      ? typeof value === 'number' && Number.isFinite(value)
+      : typeof value === 'boolean';
+  if (!valid) {
+    throw new VectorRecordError(
+      `record metadata '${key}' must be a ${type === 'number' ? 'finite number' : 'boolean'}; received ${describeValueKind(value)}`,
+    );
+  }
+  return value as VectorMetadataValue;
 }
 
 /** Reads an own property only, so nothing is taken from a prototype. */

@@ -1,4 +1,4 @@
-/** Creates the encrypted credentials file `setu credentials init` writes. @module */
+/** Creates the encrypted credentials file, and stores values in it. @module */
 import { ConfigParseTimeoutError } from '../diagnostics/config-ast.ts';
 import { failureMessage } from '../utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -37,6 +37,7 @@ import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
 import { workspaceManifestRefusal, workspaceMemberOf } from '../app-loader.ts';
 import type { EnvVariable } from '../templates/registry.ts';
+import { credentialsTarget, runCredentialsSet, SET_USAGE } from './credentials-set.ts';
 
 /** The credentials file `--file` defaults to, relative to the project directory. */
 const DEFAULT_FILE = 'config/credentials.json';
@@ -68,9 +69,8 @@ function keyVariable(keyName: string): EnvVariable {
 
 /**
  * The refusal an existing target gets, from the early check and from the
- * writer's outcome alike: never overwritten, its values changed with the
- * secrets-plugin README's editing script, or the file deleted and recreated
- * when its key is lost.
+ * writer's outcome alike: never overwritten, its values changed with
+ * `setu credentials set`, or the file deleted and recreated when its key is lost.
  *
  * @param file - The target as the invocation names it
  * @returns The message for the error sink
@@ -78,7 +78,7 @@ function keyVariable(keyName: string): EnvVariable {
 function alreadyExists(file: string): string {
   return (
     `${escapeName(file)} already exists; \`setu credentials init\` never overwrites it. ` +
-    'Change its values with the editing script in the secrets-plugin README, or, if you no ' +
+    'Store a value in it with `setu credentials set <NAME>`, or, if you no ' +
     'longer have its key, delete the file and run this again (its values cannot be recovered ' +
     'without the key).'
   );
@@ -109,7 +109,7 @@ function registrationLine(file: string, keyName: string): string {
 }
 
 /**
- * External effects and the output sinks `setu credentials init` writes through,
+ * External effects and the output sinks `setu credentials` writes through,
  * plus the project lock's liveness probe.
  */
 export interface ICredentialsCommandDependencies extends IProjectLockDependencies {
@@ -123,10 +123,14 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
   readonly error: (line: string) => void;
   /** Cooperative interruption signal supplied by the process boundary. */
   readonly interrupt?: AbortSignal;
+  /** Reads the value for `set`: hidden in a terminal, from standard input otherwise. */
+  readonly readSecret?: (message: string, signal?: AbortSignal) => Promise<string | null>;
+  /** The environment `set` looks for the key in; defaults to `process.env`. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /**
- * Runs `setu credentials init`: creates one encrypted credentials file for
+ * Runs `setu credentials init` and `setu credentials set`. `init` creates one encrypted credentials file for
  * `SecretsPlugin({ provider: 'credentials-file' })` under the project lock,
  * through the same write chokepoint every command uses. The key is generated in
  * this process. A project whose configuration identifies an ignored dotenv file
@@ -136,9 +140,9 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  * dotenv file, requires manual setup. The command prints the key once after
  * creating the sealed file. A workspace member's custom dotenv path is
  * recorded in `setu.workspace.json` when the key is written there, so the
- * root `.dockerignore` lists it. An existing target is refused, never overwritten, so values change only through
- * the editing script in the secrets-plugin README — or, when the key is lost, by
- * deleting the file and running this again.
+ * root `.dockerignore` lists it. An existing target is refused, never overwritten; `set`
+ * ({@linkcode runCredentialsSet}) changes the values in it. When the key is lost, delete the
+ * file and run `init` again.
  *
  * @param args - Parsed arguments after the verb
  * @param deps - Filesystem, output sinks and the lock's liveness probe
@@ -150,7 +154,9 @@ export async function runCredentialsCommand(
 ): Promise<number> {
   if (args.flags.help === true || args.flags.h === true) {
     deps.log(USAGE);
-    deps.log('  --file <path>      Credentials file to create (default config/credentials.json)');
+    deps.log(SET_USAGE);
+    deps.log('  init creates the file and its key; set stores one value, asked for or piped in.');
+    deps.log('  --file <path>      Credentials file (default config/credentials.json)');
     deps.log(
       '  --key-name <name>  Environment variable the key is stored as (default SETU_CREDENTIALS_KEY)',
     );
@@ -158,8 +164,10 @@ export async function runCredentialsCommand(
     deps.log('  --dry-run          Print the write plan, write nothing');
     return EXIT_OK;
   }
-  if (args.positionals[0] !== 'init') {
+  const setting = args.positionals[0] === 'set';
+  if (!setting && args.positionals[0] !== 'init') {
     deps.error(USAGE);
+    deps.error(SET_USAGE);
     return EXIT_USAGE;
   }
   for (const name of ['file', 'key-name', 'dir']) {
@@ -178,9 +186,8 @@ export async function runCredentialsCommand(
     );
     return EXIT_USAGE;
   }
-  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
-  const file = stringFlag(args.flags, 'file') ?? DEFAULT_FILE;
-  const target = resolveDir(dir, file);
+  const at = credentialsTarget(args, deps.cwd, { file: DEFAULT_FILE, keyName });
+  const { dir, target } = at;
   try {
     await assertInsideProject(deps.fs, dir, target);
   } catch (cause) {
@@ -188,6 +195,7 @@ export async function runCredentialsCommand(
     // A path typed outside the project is a mistake in the command; a link is the project's own.
     return /^\.\.(?:[\\/]|$)/.test(relative(dir, target)) ? EXIT_USAGE : EXIT_ERROR;
   }
+  if (setting) return await runCredentialsSet(args, deps, at);
   // The dry run stays outside the lock, as `sync` and `generate` keep theirs out
   // of it; every usage refusal above has already returned, so a held lock cannot
   // turn one into a contention refusal.
@@ -429,6 +437,13 @@ async function credentialsUnlocked(
       );
     }
     deps.log(registrationLine(file, keyName));
+    const inProject = relative(dir, target).replaceAll('\\', '/');
+    if (runtime === 'node' && inProject !== DEFAULT_FILE) {
+      // The other runtimes' images hold the whole source tree.
+      deps.log(
+        `The generated image copies only ${DEFAULT_FILE}: add a COPY line for ${escapeName(inProject)} to the last stage of the Dockerfile.`,
+      );
+    }
     if (stringFlag(args.flags, 'dir') !== undefined && !isAbsolute(file)) {
       // The provider resolves the path against the process's working directory.
       deps.log(`The path is relative to ${escapeName(dir)}: start the application from there.`);

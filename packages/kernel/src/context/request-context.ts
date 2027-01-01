@@ -5,8 +5,8 @@
  *
  * @module
  */
-import { sealRequestIdentity } from '@setu-ts/common';
-import type { IRequest, IRequestContext, IServiceRegistry } from '@setu-ts/common';
+import { CAPABILITIES, guardLogger, sealRequestIdentity } from '@setu-ts/common';
+import type { ILogger, IRequest, IRequestContext, IServiceRegistry } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 
 import type { ServiceRegistry } from '../registry/service-registry.ts';
@@ -95,6 +95,7 @@ class RequestContext implements IRequestContext {
   #route: string | undefined;
   #id: string | undefined;
   #services: IServiceRegistry | undefined;
+  #logger: ILogger | undefined;
   #state: Map<string, unknown> | undefined;
   #query: Readonly<Record<string, string>> | undefined;
   #search: URLSearchParams | undefined;
@@ -139,6 +140,15 @@ class RequestContext implements IRequestContext {
   get id(): string {
     this.#id ??= this.#runtime.uuid();
     return this.#id;
+  }
+
+  /** @inheritdoc */
+  get logger(): ILogger | undefined {
+    if (this.#logger === undefined && this.#registry.has(CAPABILITIES.LOGGER)) {
+      const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
+      this.#logger = logger.child({ requestId: this.id });
+    }
+    return this.#logger;
   }
 
   /** The request-scoped child service registry. */

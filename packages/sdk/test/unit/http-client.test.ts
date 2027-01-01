@@ -6,6 +6,7 @@
  * response-interceptor skip on failure.
  */
 
+import type { CircuitBreakerPolicy } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import { HttpClient } from '../../src/http/http-client.ts';
 import { createClient } from '../../src/sdk.ts';
@@ -731,6 +732,66 @@ describe('HttpClient', () => {
     }
     const res = await client.request<{ ok: boolean }>({ method: 'GET', path: 'x' });
     expect(res.data).toEqual({ ok: true });
+  });
+
+  it('ignores a caller that leaves with a reason of its own', async () => {
+    let sent = 0;
+    const client = new HttpClient({
+      baseUrl: 'https://api.example.com',
+      timing: fakeTiming,
+      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      fetch: (_url, init) => {
+        if (++sent > 3) return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
+        const signal = init!.signal!;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      const caller = new AbortController();
+      const call = client.request({ method: 'GET', path: 'x', signal: caller.signal });
+      const ended = expect(call).rejects.toThrow('tab closed');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      caller.abort(new Error('tab closed'));
+      await ended;
+    }
+    expect((await client.request({ method: 'GET', path: 'x' })).status).toBe(200);
+  });
+
+  it('follows isFailure of the circuit breaker', async () => {
+    const seen: unknown[] = [];
+    const client = new HttpClient({
+      baseUrl: 'https://api.example.com',
+      timing: fakeTiming,
+      circuitBreaker: {
+        threshold: 1,
+        timeout: 10_000,
+        resetTimeout: 10_000,
+        isFailure: (error) => {
+          seen.push(error);
+          return true;
+        },
+      },
+      fetch: () => Promise.resolve(new Response('{}', { status: 404 })),
+    });
+    await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(HttpClientError);
+    await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(
+      ClientCircuitOpenError,
+    );
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses an isFailure that is no function', () => {
+    const circuitBreaker = {
+      threshold: 1,
+      timeout: 1000,
+      resetTimeout: 1000,
+      isFailure: 'yes',
+    } as unknown as CircuitBreakerPolicy;
+    expect(() => new HttpClient({ baseUrl: 'https://api.example.com', circuitBreaker })).toThrow(
+      "'circuitBreaker.isFailure' must be a function",
+    );
   });
 
   it('counts a 5xx as a breaker failure but a 4xx as a user error', async () => {

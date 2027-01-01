@@ -448,10 +448,10 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 
 ## Sign in inside the tests
 
-Tests read `.env.test` after `.env`. `setu add database` named the file `test.db` there. Point the
-database URL at `:memory:` instead, so each test process gets its own empty SQLite database. The
-last `DATABASE_URL` in the file wins, so one more line is enough. A `DATABASE_URL` set in your shell
-wins over both files, so unset it before you run the tests.
+The test scripts load `.env.test` and no other dotenv file. `setu add database` named the file
+`test.db` there. Point the database URL at `:memory:` instead, so each test process gets its own
+empty SQLite database. The last `DATABASE_URL` in the file wins, so one more line is enough. A
+`DATABASE_URL` set in your shell wins over the file, so unset it before you run the tests.
 
 ```bash
 printf 'DATABASE_URL=:memory:\n' >> .env.test

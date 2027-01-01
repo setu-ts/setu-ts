@@ -11,6 +11,7 @@
 import type {
   GrpcClientOptions,
   GrpcServiceDefinition,
+  GrpcServiceRegistration,
   IGrpcService,
   IHealthService,
   ILogger,
@@ -19,7 +20,7 @@ import type {
   RpcReply,
   RpcTransport,
 } from '@setu-ts/common';
-import type { ConnectRuntime } from '../interfaces/connect-runtime.ts';
+import type { ConnectRuntime, ServiceDescriptorLike } from '../interfaces/connect-runtime.ts';
 import type { GrpcClients } from '../client/grpc-client.ts';
 import type { GrpcPluginOptions } from '../interfaces/index.ts';
 import { DEFAULT_READ_MAX_BYTES } from '../interfaces/index.ts';
@@ -30,7 +31,7 @@ import {
   isWithinBasePath,
   normalizeBasePath,
 } from '../transports/rpc-dispatcher.ts';
-import { resolveOptions } from '../plugin/resolve-options.ts';
+import { readServiceMiddleware, resolveOptions } from '../plugin/resolve-options.ts';
 import { buildConnectRouter, type ServiceEntry } from '../transports/connect-router-builder.ts';
 import { callFromRequest, responseFromReply, textReply } from '../transports/rpc-call.ts';
 import type { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
@@ -90,6 +91,8 @@ export class GrpcService implements IGrpcService {
   readonly #serve: boolean;
 
   #dispatchMap: Map<string, DispatchEntry> | null = null;
+  /** The services {@linkcode GrpcService.#warnMissingMethods} has looked at. */
+  readonly #checked = new Set<string>();
   #closed = false;
   /**
    * Procedure paths the router served before shutdown. Retained so a drained
@@ -123,7 +126,11 @@ export class GrpcService implements IGrpcService {
     this.#basePath = normalizeBasePath(this.#options.basePath ?? DEFAULT_BASE_PATH);
 
     for (const entry of this.#options.services ?? []) {
-      this.addService(entry.definition as GrpcServiceDefinition, entry.implementation);
+      this.addService(
+        entry.definition as GrpcServiceDefinition,
+        entry.implementation,
+        entry.middleware === undefined ? undefined : { middleware: entry.middleware },
+      );
     }
   }
 
@@ -132,12 +139,23 @@ export class GrpcService implements IGrpcService {
     return this.#services.length;
   }
 
-  addService<TDef extends GrpcServiceDefinition>(definition: TDef, implementation?: unknown): void {
+  addService<TDef extends GrpcServiceDefinition>(
+    definition: TDef,
+    implementation?: unknown,
+    options?: GrpcServiceRegistration,
+  ): void {
     const { typeName } = definition;
     if (this.#services.some((s) => (s.definition as GrpcServiceDefinition).typeName === typeName)) {
       throw new Error(`Service '${typeName}' has already been registered`);
     }
-    this.#services.push({ definition, implementation });
+    // Checked where the service is added: a guard that is not a function must
+    // not leave the service open.
+    const middleware = readServiceMiddleware(`service '${typeName}'`, options?.middleware);
+    this.#services.push({
+      definition,
+      implementation,
+      ...(middleware === undefined ? {} : { middleware }),
+    });
     // Invalidate the built router so the new service is picked up.
     this.#dispatchMap = null;
   }
@@ -171,13 +189,10 @@ export class GrpcService implements IGrpcService {
   claims(request: Request): boolean {
     if (!this.#serve) return false;
     const path = new URL(request.url).pathname;
-    if (!isWithinBasePath(path, this.#basePath)) {
-      return false;
-    }
-    if (this.#basePath !== '') {
+    if (this.#basePath !== '' && isWithinBasePath(path, this.#basePath)) {
       return true;
     }
-    // Mounted at the root. After `close()` the router is gone and only the
+    // At the root, where the health service is with a base path too. After `close()` the router is gone and only the
     // paths this server actually served may still be claimed — for their 503.
     if (this.#closed) {
       return this.#servedPaths.has(path);
@@ -317,8 +332,8 @@ export class GrpcService implements IGrpcService {
    */
   #fallsThrough(path: string): boolean {
     if (this.#closed) return !this.#servedPaths.has(path);
-    if (!isWithinBasePath(path, this.#basePath)) return true;
-    return this.#basePath === '' && !this.#buildDispatchMap().has(path);
+    if (this.#buildDispatchMap().has(path)) return false;
+    return this.#basePath === '' || !isWithinBasePath(path, this.#basePath);
   }
 
   /**
@@ -390,7 +405,7 @@ export class GrpcService implements IGrpcService {
     this.#dispatchMap ??= buildConnectRouter({
       connectRuntime: this.#connectRuntime,
       basePath: this.#basePath,
-      reflection: this.#options.reflection ?? true,
+      reflection: this.#options.reflection ?? false,
       health: this.#options.health ?? true,
       services: this.#services,
       embeddedDescriptors: this.#embeddedDescriptors,
@@ -399,7 +414,32 @@ export class GrpcService implements IGrpcService {
       interceptors: this.#options.interceptors,
       readMaxBytes: this.#options.readMaxBytes ?? DEFAULT_READ_MAX_BYTES,
     }).dispatchMap;
+    this.#warnMissingMethods();
     return this.#dispatchMap;
+  }
+
+  /**
+   * Names each declared method an implementation does not have, once: a
+   * misspelled one type-checks and would only answer `Unimplemented`.
+   */
+  #warnMissingMethods(): void {
+    const logger = this.#resolveLogger?.();
+    if (logger === undefined) return;
+    for (const { definition, implementation } of this.#services) {
+      const { typeName, methods } = definition as ServiceDescriptorLike;
+      if (typeof implementation !== 'object' || implementation === null) continue;
+      if (this.#checked.has(typeName)) continue;
+      this.#checked.add(typeName);
+      const missing = (methods ?? [])
+        .map((method) => method.localName ?? method.name)
+        .filter((name) => typeof (implementation as Record<string, unknown>)[name] !== 'function');
+      if (missing.length > 0) {
+        logger.warn('gRPC service has methods without a handler; they answer Unimplemented', {
+          service: typeName,
+          missing,
+        });
+      }
+    }
   }
 
   /** Resolves a call against the dispatch map, building the router on demand. */
@@ -409,7 +449,13 @@ export class GrpcService implements IGrpcService {
       // routes must keep answering while the app drains.
       return this.#servedPaths.has(call.path) ? textReply(503, 'Service Unavailable') : null;
     }
-    return dispatchRpc(call, this.#buildDispatchMap(), this.#basePath, transport);
+    return dispatchRpc(
+      call,
+      this.#buildDispatchMap(),
+      this.#basePath,
+      this.#connectRuntime,
+      transport,
+    );
   }
 }
 

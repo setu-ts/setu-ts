@@ -91,7 +91,7 @@ describe('expandVariables | grammar observer (M98e provenance)', () => {
           },
         },
       ),
-    ).toThrow(/is not defined/);
+    ).toThrow(/'A' refers to 'MISSING', which is not set/);
   });
 
   it('never scans or reports an unapproved key, while still expanding it', () => {

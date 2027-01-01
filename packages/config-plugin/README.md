@@ -71,7 +71,7 @@ await app.start();
 | `envFileOptional`  | `boolean`                           | `false`     | Skip only a file that does not exist; an unreadable file still throws. On Deno, grant read permission for the file. |
 | `validationSchema` | `StructuralSchema<T>`               | `undefined` | Zod-compatible whole-snapshot schema for startup validation.                                                        |
 | `sections`         | `readonly ConfigSection<unknown>[]` | `undefined` | Typed, declared-key sections to validate and cache at startup.                                                      |
-| `expandVariables`  | `boolean`                           | `true`      | Expand `${NAME}` references in values.                                                                              |
+| `expandVariables`  | `boolean \| 'all'`                  | `true`      | Fill `${NAME}` references in file values; `'all'` also fills environment values, `false` fills none.                |
 | `instance`         | `IConfig`                           | `undefined` | An already-loaded snapshot to register verbatim; nothing is read.                                                   |
 | `diagnostics`      | `ConfigDiagnosticsOptions`          | `undefined` | Opt-in value-free provenance; absent registers a `disabled` source.                                                 |
 
@@ -85,6 +85,9 @@ Values are merged in the following order (highest precedence first):
 
 `undefined` entries in `runtime.env` are filtered out.
 
+The plugin reads the same files while your tests run. For a value of their own, set it in the
+environment of the test process, for example with a test script that loads `.env.test`.
+
 ## Dotenv Parsing
 
 Configured files are parsed strictly at startup. Blank lines and comments are ignored; `export`
@@ -93,10 +96,16 @@ comments are supported. A value stays on one line; write `\n` inside double quot
 as in a PEM key. Malformed entries, invalid keys, and unterminated quotes fail startup with a line
 number. Error messages never include the rejected value.
 
+`${X:-default}` is not supported: a reference names only `NAME`. A quoted value cannot span several
+lines — write `\n` in double quotes for a line break.
+
 ## Variable Expansion
 
-When `expandVariables` is `true` (default), `${NAME}` references in values are resolved against the
-final merged configuration:
+By default (`expandVariables: true`), `${NAME}` references are filled only in values whose winning
+source is a file. A reference may name a real environment variable, because references resolve
+against the final merged configuration. Environment values arrive exactly as set: they are not
+scanned, and a `${NAME}` in one stays literal. In a file value, `\$` keeps a dollar sign without
+starting a reference.
 
 ```env
 # .env
@@ -107,8 +116,9 @@ DATABASE_URL=postgresql://${DATABASE_HOST}:${DATABASE_PORT}/mydb
 
 - Supports recursive references.
 - Resolves references once, after every file and `runtime.env` have been merged.
-- Detects cycles spanning any combination of sources and throws with a clear error.
-- Fails for missing variable references.
+- Detects cycles and missing references, and fails startup naming the holding setting.
+- `expandVariables: 'all'` also fills references in environment values (without unescaping them);
+  `false` fills none and leaves backslashes unchanged.
 - Never uses `eval` or `Function`.
 
 ## Validation with Zod
@@ -134,13 +144,34 @@ app.register(
 
 - Coercions and defaults are preserved in the stored configuration.
 - The schema's parsed output must be a non-null, non-array object.
-- Validation errors do not disclose secret values.
+- Validation errors name the setting and a code, never a value: up to ten issues, such as
+  `Configuration validation failed: PORT (invalid_type).`
+
+`PORT=` in a file is an empty text, not an absent key. Treat it as not set with `z.preprocess`:
+
+```typescript
+import { z } from 'zod';
+
+const AppConfigSchema = z.object({
+  PORT: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.coerce.number().default(3000),
+  ),
+});
+```
+
+The empty text becomes `undefined`, so the default applies; a present value is still coerced.
 
 ## Typed Configuration Sections
 
 Use a section when related settings should be returned with the type that its schema validated.
-Sections are validated and cached during startup; `getConfigSection` never parses or asserts a value
-at read time.
+Sections are validated and cached during startup, and `getConfigSection` returns that cached output
+for a loader-made snapshot. A configuration object the loader never saw — for example a test's own
+configuration object — is checked on first use, and a successful result is kept for that object; a
+failure throws naming the setting and a code, never a value.
+
+With a `validationSchema`, a section sees a loaded value the schema dropped from its output;
+`config.get()` does not — it answers only from the schema's output.
 
 ```typescript
 import { CAPABILITIES, type IConfig } from '@setu-ts/common';
@@ -228,15 +259,20 @@ Creates the configuration plugin. Consumes `CAPABILITIES.RUNTIME`, provides `CAP
 
 ```typescript
 import type { IConfig } from '@setu-ts/common';
-import type { ConfigSection, StructuralSchema } from '@setu-ts/config-plugin';
+import type {
+  ConfigDiagnosticsOptions,
+  ConfigSection,
+  StructuralSchema,
+} from '@setu-ts/config-plugin';
 
 interface ConfigPluginOptions {
   readonly envFilePath?: string | readonly string[];
   readonly envFileOptional?: boolean;
   readonly validationSchema?: StructuralSchema<unknown>;
   readonly sections?: readonly ConfigSection<unknown>[];
-  readonly expandVariables?: boolean;
+  readonly expandVariables?: boolean | 'all';
   readonly instance?: IConfig;
+  readonly diagnostics?: ConfigDiagnosticsOptions;
 }
 ```
 
@@ -260,6 +296,10 @@ interface IConfig {
   has(key: string): boolean;
 }
 ```
+
+`{ default: null }` returns `null` when the key is absent. A name such as `toString` is absent
+unless it was set as its own key. Printing the configuration or turning it into JSON shows no
+values: the snapshot keeps values in a private field, so `JSON.stringify(config)` is `{}`.
 
 ## Without Schema
 

@@ -36,25 +36,27 @@ export function registerRpcService(
 ## Behaviour the types do not show
 
 - Global client interceptors run first; call overrides replace target lists. Reuse interceptor
-  functions across calls. Pass `contextValues` on to `next`, and rethrow its error to keep the
-  resend; after calling a fallback, throw your own, or the call runs again. Register decorated
-  services in the decorator plugin's `ingress`.
+  functions across calls. Pass `contextValues` on to `next`; after calling a fallback, throw your
+  own error, or the call runs again. Decorated services go in the decorator plugin's `ingress`.
 - `basePath` defaults to `/`; a prefix needs a matching client URL.
-- `reflection` and `health` default to `true`.
+- `health` defaults to `true`, `reflection` to `false`.
+- `services[].middleware` guards a service; `grpcRequestContext(call)` gives a handler the request's
+  `ctx` (user, tenant).
+- Handlers may throw framework errors: the status becomes the code.
 - Native gRPC needs Node/Bun with `RuntimePlugin({ http2 })`; otherwise status 12. Connect and
   gRPC-Web are served.
-- Duplicate service names throw; omit implementation for reflection only.
+- Duplicate service names throw.
 - `grpcClient(services, Definition, target, options)` resolves a typed client by discovery name or
-  absolute URL. Use `grpcClientProvider` for DI.
-- Wire errors carry retry hints. Server answers such as NOT_FOUND are final by default.
-- Stream cancel aborts `ctx.signal`. Pass it to cancellable work.
-- Health works without HealthPlugin; aggregate degraded is not serving.
+  URL; `grpcClientProvider` does so for DI.
+- Only Unavailable is repeated by default. Uncaught in a route: 503; DeadlineExceeded: 504.
+- One-answer calls end after 5 s; streams have no limit unless `timeoutMs` is set.
+- Cancelling aborts `call.signal`. Pass it on, with `timeoutMs: call.timeoutMs()`, to calls you
+  make.
 
 ## Options
 
 - `interceptors` wraps server calls. Set `serve: false` with no services for clients only. Use
   `clients` for target defaults and `clientInterceptors` for global client hooks.
-- `connectModule` injects a loaded runtime; `adaptConnectModule` adapts modules.
-- `GrpcClientOptions` from @setu-ts/common includes basePath, protocol, httpVersion, timeoutMs and
-  interceptors. Plugin `readMaxBytes` bounds inbound messages and client replies.
-  `GrpcUnavailableError` signals service unavailability.
+- `GrpcClientOptions` from @setu-ts/common has basePath, protocol, httpVersion, timeoutMs,
+  pingIntervalMs, tls and interceptors. Plugin `readMaxBytes` bounds inbound messages and client
+  replies.

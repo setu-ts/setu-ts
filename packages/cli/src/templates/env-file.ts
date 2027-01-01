@@ -42,6 +42,36 @@ export function isCoveredDotenvName(name: string): boolean {
   );
 }
 
+/**
+ * The dotenv files a Node project loads, the strongest first.
+ *
+ * A project that loads `.env` alone also loads `.env.local`, whose values win, so one
+ * machine can differ without changing `.env`. A project that names other files loads
+ * exactly those. The start scripts, the devtool script, plugin commands and the
+ * configuration of the database tools all ask here, so they agree on the files.
+ *
+ * @param paths - The files the configuration declares, in ConfigPlugin's order
+ * @returns The files to load, an earlier one overriding a later one
+ * @since 0.15.0
+ */
+export function nodeDotenvFiles(paths: readonly string[] = ['.env']): readonly string[] {
+  return paths.length === 1 && paths[0] === '.env' ? ['.env.local', '.env'] : paths;
+}
+
+/**
+ * The Node flags that load those files. Node lets a later flag win, so the order is reversed.
+ *
+ * @param paths - The files the configuration declares, in ConfigPlugin's order
+ * @returns One flag per file, each with its trailing space
+ * @since 0.15.0
+ */
+export function nodeDotenvFlags(paths?: readonly string[]): string {
+  return nodeDotenvFiles(paths)
+    .toReversed()
+    .map((file) => `--env-file-if-exists=${file} `)
+    .join('');
+}
+
 /** A parsed environment-file path. */
 export type EnvFilePathResult =
   { readonly ok: true; readonly path?: string } | { readonly ok: false; readonly message: string };

@@ -30,7 +30,7 @@ describe('Node standalone devtool scaffold', () => {
     expect(await real.run(['shop', '--devtool']), real.err.text()).toBe(0);
     const manifest = JSON.parse(real.fs.read('/work/shop/package.json'));
     expect(manifest.scripts.dev).toBe(
-      'tsx --import ./instrumentation.mjs --env-file-if-exists=.env main.dev.ts',
+      'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
     );
     expect(manifest.scripts.check).toBe('tsc --noEmit && setu check');
     expect(manifest.devDependencies['@setu-ts/diagnostics-plugin']).toBe(`^${VERSION}`);
@@ -623,7 +623,7 @@ describe('a template with a frontend build, on an npm target', () => {
     // runtime; Bun loads `.env` itself and takes no preload.
     [
       'node',
-      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" --import ./instrumentation.mjs --env-file-if-exists=.env --enable-source-maps dist/main.js`,
+      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local --enable-source-maps dist/main.js`,
     ],
     ['bun', 'NODE_ENV=production bun run main.ts'],
   ] as const) {
@@ -648,7 +648,7 @@ describe('a template with a frontend build, on an npm target', () => {
       scripts: Record<string, string>;
     };
     expect(manifest.scripts['start']).toBe(
-      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" --import ./instrumentation.mjs --env-file-if-exists=.env --enable-source-maps dist/main.js`,
+      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local --enable-source-maps dist/main.js`,
     );
   });
 });
@@ -670,7 +670,7 @@ describe('the Node target can run decorated source', () => {
     // M131a: the dev script runs the OpenTelemetry preload and loads `.env`
     // through the runtime; both flags follow `watch`, tsx's subcommand.
     expect(manifest.scripts['start:dev']).toBe(
-      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env main.ts',
+      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.ts',
     );
     expect(manifest.scripts['start']).not.toContain('experimental-strip-types');
     expect(manifest.scripts['start']).not.toContain('experimental-transform-types');
@@ -1218,7 +1218,7 @@ describe('runNewCommand', () => {
       }
       expect(microConfig).toContain('QueuePlugin({ processors: [...QUEUE_PROCESSORS] })');
       for (const symbol of ['MessagingPlugin', 'ResiliencePlugin', 'TelemetryPlugin']) {
-        expect(microConfig).toContain(`${symbol}()`);
+        expect(microConfig).toContain(`${symbol}(${symbol === 'TelemetryPlugin' ? '{' : ')'}`);
         expect(rest.fs.read('/work/app/setu.config.ts')).not.toContain(symbol);
       }
     });
@@ -1354,8 +1354,8 @@ describe('runNewCommand', () => {
         expect(pkg.devDependencies?.['@std/testing']).toBeUndefined();
         expect(pkg.scripts.test).toBe(
           runtime === 'bun'
-            ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
-            : "tsx --env-file-if-exists=.env --test --test-force-exit '**/!(*.e2e).test.ts'",
+            ? "bun test --env-file=.env.test --env-file=.env.test.local --path-ignore-patterns='**/*.e2e.test.ts'"
+            : "tsx --test --test-force-exit '**/!(*.e2e).test.ts'",
         );
         expect(pkg.scripts.build).toBe(
           runtime === 'node' ? 'tsc --noEmit && setu build' : undefined,

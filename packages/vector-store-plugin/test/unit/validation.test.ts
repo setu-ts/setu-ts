@@ -27,6 +27,12 @@ const FIELDS: ReadonlyMap<string, VectorFieldType> = new Map([
   ['public', 'boolean'],
 ]);
 
+const STORED: ReadonlyMap<string, VectorFieldType> = new Map([
+  ['title', 'string'],
+  ['pages', 'number'],
+  ['archived', 'boolean'],
+]);
+
 describe('resolveCollections', () => {
   it('freezes a copy of each declared collection', () => {
     const filterable: Record<string, VectorFieldType> = { tag: 'string' };
@@ -84,6 +90,91 @@ describe('resolveCollections', () => {
   });
 });
 
+describe('resolveCollections stored', () => {
+  it('freezes a copy of stored and leaves the key out when not given', () => {
+    const stored: Record<string, VectorFieldType> = { title: 'string' };
+    const resolved = resolveCollections([
+      { name: 'documents', dimensions: 3, filterable: { tag: 'string' }, stored },
+    ]);
+    const documents = resolved.get('documents')!;
+    expect(documents.spec).toEqual({
+      name: 'documents',
+      dimensions: 3,
+      filterable: { tag: 'string' },
+      stored: { title: 'string' },
+    });
+    expect(Object.isFrozen(documents.spec.stored)).toBe(true);
+    expect(documents.stored.get('title')).toBe('string');
+    stored['pages'] = 'number';
+    expect(documents.stored.has('pages')).toBe(false);
+    const plain = resolveCollections([{ name: 'plain', dimensions: 1 }]).get('plain')!;
+    expect('stored' in plain.spec).toBe(false);
+    expect(plain.stored.size).toBe(0);
+    expect(Object.keys(plain.spec).sort()).toEqual(['dimensions', 'filterable', 'name']);
+  });
+
+  it('accepts 20 stored fields and refuses 21', () => {
+    const stored = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`s${i}`, 'string']));
+    expect(
+      resolveCollections([{ name: 'docs', dimensions: 3, stored }]).get('docs')!.stored.size,
+    ).toBe(20);
+    const tooMany = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`s${i}`, 'string']));
+    expect(() => resolveCollections([{ name: 'docs', dimensions: 3, stored: tooMany }])).toThrow(
+      'more than 20 stored fields',
+    );
+  });
+
+  it.each([
+    [[{ name: 'docs', dimensions: 3, stored: [] }], 'stored must be an object'],
+    [[{ name: 'docs', dimensions: 3, stored: null }], 'stored must be an object'],
+    [[{ name: 'docs', dimensions: 3, stored: { 'a.b': 'string' } }], 'must match'],
+    [[{ name: 'docs', dimensions: 3, stored: { $title: 'string' } }], 'must match'],
+    [[{ name: 'docs', dimensions: 3, stored: { scope: 'string' } }], 'must match'],
+    [[{ name: 'docs', dimensions: 3, stored: { content: 'string' } }], 'must match'],
+    [[{ name: 'docs', dimensions: 3, stored: { title: 'date' } }], 'type must be'],
+  ])('refuses stored %j (%s)', (collections, message) => {
+    expect(() => resolveCollections(collections)).toThrow(message);
+  });
+
+  it('refuses a name in both filterable and stored', () => {
+    expect(() =>
+      resolveCollections([
+        {
+          name: 'docs',
+          dimensions: 3,
+          filterable: { title: 'string' },
+          stored: { title: 'string' },
+        },
+      ]),
+    ).toThrow(
+      "VectorStorePlugin: collection 'docs' field 'title' is in both 'filterable' and 'stored'.",
+    );
+  });
+});
+
+describe('validateFilter stored', () => {
+  it('refuses a filter on a stored field, including nested', () => {
+    expect(() => validateFilter({ field: 'title', op: 'eq', value: 'x' }, FIELDS, STORED)).toThrow(
+      VectorFilterError,
+    );
+    expect(() => validateFilter({ field: 'title', op: 'eq', value: 'x' }, FIELDS, STORED)).toThrow(
+      "filter field 'title' is declared 'stored', which a filter cannot use; declare it in 'filterable'",
+    );
+    expect(() =>
+      validateFilter(
+        {
+          and: [
+            { field: 'tag', op: 'eq', value: 'x' },
+            { field: 'pages', op: 'gt', value: 1 },
+          ],
+        },
+        FIELDS,
+        STORED,
+      ),
+    ).toThrow("filter field 'pages' is declared 'stored'");
+  });
+});
+
 describe('validateFilter', () => {
   it('returns a frozen copy of a valid filter', () => {
     const input = {
@@ -93,7 +184,7 @@ describe('validateFilter', () => {
         { field: 'public', op: 'eq', value: true },
       ],
     };
-    const copy = validateFilter(input, FIELDS);
+    const copy = validateFilter(input, FIELDS, STORED);
     expect(copy).toEqual(input);
     expect(copy).not.toBe(input);
     expect(Object.isFrozen(copy)).toBe(true);
@@ -127,23 +218,25 @@ describe('validateFilter', () => {
     [{ and: { field: 'tag', op: 'eq', value: 'x' } }, 'at least one clause'],
     [{ and: [{ field: 'tag', op: 'eq', value: 'x' }], field: 'tag' }, 'no other keys'],
   ])('refuses %j (%s)', (filter, message) => {
-    expect(() => validateFilter(filter, FIELDS)).toThrow(VectorFilterError);
-    expect(() => validateFilter(filter, FIELDS)).toThrow(message);
+    expect(() => validateFilter(filter, FIELDS, STORED)).toThrow(VectorFilterError);
+    expect(() => validateFilter(filter, FIELDS, STORED)).toThrow(message);
   });
 
   it('refuses nesting deeper than 4 and more than 32 clauses', () => {
     let deep: unknown = { field: 'tag', op: 'eq', value: 'x' };
     for (let i = 0; i < 5; i++) deep = { and: [deep] };
-    expect(() => validateFilter(deep, FIELDS)).toThrow('nests deeper than 4');
+    expect(() => validateFilter(deep, FIELDS, STORED)).toThrow('nests deeper than 4');
     const wide = {
       and: Array.from({ length: 32 }, () => ({ field: 'tag', op: 'eq', value: 'x' })),
     };
-    expect(() => validateFilter(wide, FIELDS)).toThrow('more than 32 clauses');
+    expect(() => validateFilter(wide, FIELDS, STORED)).toThrow('more than 32 clauses');
   });
 
   it('does not read a field inherited through the prototype', () => {
     const inherited = Object.create({ field: 'tag', op: 'eq', value: 'x' }) as object;
-    expect(() => validateFilter(inherited, FIELDS)).toThrow("exactly 'field', 'op' and 'value'");
+    expect(() => validateFilter(inherited, FIELDS, STORED)).toThrow(
+      "exactly 'field', 'op' and 'value'",
+    );
   });
 
   it('validates the same in-list it returns, read once (audit F6)', () => {
@@ -155,7 +248,7 @@ describe('validateFilter', () => {
         return Reflect.get(target, key, receiver) as unknown;
       },
     });
-    const out = validateFilter({ field: 'tag', op: 'in', value: shifting }, FIELDS) as {
+    const out = validateFilter({ field: 'tag', op: 'in', value: shifting }, FIELDS, STORED) as {
       value: readonly string[];
     };
     expect(out.value).toEqual(['a']);
@@ -165,7 +258,7 @@ describe('validateFilter', () => {
     const long = 'f'.repeat(10_000);
     let message = '';
     try {
-      validateFilter({ field: long, op: 'eq', value: 'x' }, FIELDS);
+      validateFilter({ field: long, op: 'eq', value: 'x' }, FIELDS, STORED);
     } catch (error) {
       message = (error as Error).message;
     }
@@ -176,16 +269,16 @@ describe('validateFilter', () => {
         throw new Error('boom');
       },
     };
-    expect(() => validateFilter({ field: hostile, op: 'eq', value: 'x' }, FIELDS)).toThrow(
+    expect(() => validateFilter({ field: hostile, op: 'eq', value: 'x' }, FIELDS, STORED)).toThrow(
       VectorFilterError,
     );
-    expect(() => validateFilter({ field: null, op: 'eq', value: 'x' }, FIELDS)).toThrow(
+    expect(() => validateFilter({ field: null, op: 'eq', value: 'x' }, FIELDS, STORED)).toThrow(
       "filter field '<null>' is not declared",
     );
-    expect(() => validateFilter({ field: 7, op: 'eq', value: 'x' }, FIELDS)).toThrow(
+    expect(() => validateFilter({ field: 7, op: 'eq', value: 'x' }, FIELDS, STORED)).toThrow(
       "filter field '<number>' is not declared",
     );
-    expect(() => validateFilter({ field: 'tag', op: hostile, value: 'x' }, FIELDS)).toThrow(
+    expect(() => validateFilter({ field: 'tag', op: hostile, value: 'x' }, FIELDS, STORED)).toThrow(
       VectorFilterError,
     );
     let recordMessage = '';
@@ -194,14 +287,237 @@ describe('validateFilter', () => {
         [{ id: 'r', vector: [1, 0, 0], metadata: { [long]: 'x' } }],
         3,
         FIELDS,
+        STORED,
         500,
         'upsert',
       );
     } catch (error) {
       recordMessage = (error as Error).message;
     }
-    expect(recordMessage).toContain('is not declared filterable');
+    expect(recordMessage).toContain("is declared in neither 'filterable' nor 'stored'");
     expect(recordMessage.length).toBeLessThan(200);
+  });
+});
+
+describe('stored record metadata', () => {
+  const one = (metadata: Record<string, unknown>) =>
+    validateRecords([{ id: 'r', vector: [1, 0, 0], metadata }], 3, FIELDS, STORED, 500, 'upsert');
+
+  it('accepts a stored string of 2,048 UTF-8 bytes and refuses 2,049', () => {
+    expect(one({ title: 'x'.repeat(2048) })[0]!.metadata).toEqual({ title: 'x'.repeat(2048) });
+    expect(one({ title: 'é'.repeat(1024) })[0]!.metadata).toEqual({ title: 'é'.repeat(1024) });
+    expect(() => one({ title: 'x'.repeat(2049) })).toThrow(VectorRecordError);
+    expect(() => one({ title: 'x'.repeat(2049) })).toThrow(
+      "record metadata 'title' must be a well-formed string of at most 2048 UTF-8 bytes; received a string",
+    );
+    expect(() => one({ title: 'é'.repeat(1025) })).toThrow('at most 2048 UTF-8 bytes');
+  });
+
+  it('accepts an empty stored string and removes U+0000 before measuring', () => {
+    expect(one({ title: '' })[0]!.metadata).toEqual({ title: '' });
+    expect(one({ title: 'a\u0000b\u0000' })[0]!.metadata).toEqual({ title: 'ab' });
+    expect(one({ title: '\u0000\u0000' })[0]!.metadata).toEqual({ title: '' });
+    expect(one({ title: `${'x'.repeat(2048)}\u0000${'\u0000'.repeat(100)}` })[0]!.metadata).toEqual(
+      {
+        title: 'x'.repeat(2048),
+      },
+    );
+    expect(() => one({ title: `${'x'.repeat(2049)}\u0000` })).toThrow('at most 2048 UTF-8 bytes');
+  });
+
+  it('refuses a stored string that is not well formed or not a string', () => {
+    expect(() => one({ title: '\uD800' })).toThrow(
+      "record metadata 'title' must be a well-formed string of at most 2048 UTF-8 bytes; received a string",
+    );
+    expect(() => one({ title: 7 })).toThrow('at most 2048 UTF-8 bytes; received a number');
+  });
+
+  it('accepts finite numbers and booleans and refuses other values', () => {
+    expect(one({ pages: 12, archived: true })[0]!.metadata).toEqual({ pages: 12, archived: true });
+    expect(() => one({ pages: Number.NaN })).toThrow(
+      "record metadata 'pages' must be a finite number; received NaN",
+    );
+    expect(() => one({ pages: Number.POSITIVE_INFINITY })).toThrow('finite number');
+    expect(() => one({ pages: '12' })).toThrow('finite number; received a string');
+    expect(() => one({ archived: 'yes' })).toThrow(
+      "record metadata 'archived' must be a boolean; received a string",
+    );
+  });
+
+  it('refuses a key in neither map with the neither text', () => {
+    expect(() => one({ other: 'x' })).toThrow(
+      "record metadata key 'other' is declared in neither 'filterable' nor 'stored'",
+    );
+  });
+
+  it('keeps the filterable rules: 64 bytes, non-empty, no U+0000', () => {
+    expect(() => one({ tag: 'x'.repeat(65) })).toThrow('non-empty string of at most 64');
+    expect(() => one({ tag: '' })).toThrow('non-empty string of at most 64');
+    expect(() => one({ tag: 'a\u0000b' })).toThrow("record metadata 'tag' must not contain");
+  });
+
+  it('never puts a record value in a refusal', () => {
+    let message = '';
+    try {
+      one({ title: 'secret-value'.repeat(200) });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).not.toContain('secret-value');
+    expect(message).toContain('at most 2048 UTF-8 bytes');
+  });
+});
+
+describe('U+0000 in text', () => {
+  it('removes U+0000 from content and measures the limit on what is left', () => {
+    const [stripped] = validateRecords(
+      [{ id: 'r', vector: [1, 0, 0], content: 'a\u0000b\u0000' }],
+      3,
+      FIELDS,
+      STORED,
+      500,
+      'upsert',
+    );
+    expect(stripped!.content).toBe('ab');
+    const [onlyNul] = validateRecords(
+      [{ id: 'r', vector: [1, 0, 0], content: '\u0000\u0000' }],
+      3,
+      FIELDS,
+      STORED,
+      500,
+      'upsert',
+    );
+    expect(onlyNul!.content).toBe('');
+    const padded = `${'x'.repeat(8192)}\u0000${'\u0000'.repeat(100)}`;
+    expect(
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: padded }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      )[0]!.content,
+    ).toBe('x'.repeat(8192));
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: `${'x'.repeat(8193)}\u0000` }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      ),
+    ).toThrow(VectorRecordError);
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: `${'x'.repeat(8193)}\u0000` }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      ),
+    ).toThrow('record content must be a well-formed string');
+  });
+
+  it('refuses a scope containing U+0000 without echoing the value', () => {
+    let message = '';
+    try {
+      validateScope('secret-scope\u0000tail');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe('a vector-store scope must not contain the character U+0000');
+    expect(() => validateScope('a\u0000b')).toThrow(VectorScopeInvalidError);
+    expect(validateScope('tenant-a')).toBe('tenant-a');
+  });
+
+  it.each([
+    ['record id', 'r\u0000x', 'a record id must not contain the character U+0000'],
+    ['source id', 's\u0000x', 'a source id must not contain the character U+0000'],
+  ])('refuses a %s containing U+0000', (_label, id, message) => {
+    const label = _label === 'record id' ? 'record id' : 'source id';
+    expect(() => validateId(id, label)).toThrow(VectorRecordError);
+    expect(() => validateId(id, label)).toThrow(message);
+    expect(() => validateId(id, label)).not.toThrow(id);
+  });
+
+  it('refuses record ids and source ids containing U+0000 through records and delete', () => {
+    expect(() =>
+      validateRecords([{ id: 'r\u0000', vector: [1, 0, 0] }], 3, FIELDS, STORED, 500, 'upsert'),
+    ).toThrow('a record id must not contain the character U+0000');
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], sourceId: 's\u0000' }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      ),
+    ).toThrow('a source id must not contain the character U+0000');
+    expect(() => validateIds(['ok', 'bad\u0000'])).toThrow(
+      'a record id must not contain the character U+0000',
+    );
+  });
+
+  it('refuses string metadata containing U+0000, but not other metadata types', () => {
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { tag: 'a\u0000b' } }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      ),
+    ).toThrow(VectorRecordError);
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { tag: 'a\u0000b' } }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      ),
+    ).toThrow("record metadata 'tag' must not contain the character U+0000");
+    expect(
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { year: 1, public: true } }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      )[0]!.metadata,
+    ).toEqual({ year: 1, public: true });
+  });
+
+  it('refuses string filter values containing U+0000 for eq and each in entry', () => {
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'eq', value: 'a\u0000b' }, FIELDS, STORED),
+    ).toThrow(VectorFilterError);
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'eq', value: 'a\u0000b' }, FIELDS, STORED),
+    ).toThrow("filter field 'tag' 'eq' must not contain the character U+0000");
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'in', value: ['ok', 'a\u0000b'] }, FIELDS, STORED),
+    ).toThrow("filter field 'tag' 'in' must not contain the character U+0000");
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'in', value: ['a\u0000b', 'ok'] }, FIELDS, STORED),
+    ).toThrow("filter field 'tag' 'in' must not contain the character U+0000");
+    expect(validateFilter({ field: 'tag', op: 'eq', value: 'plain' }, FIELDS, STORED)).toEqual({
+      field: 'tag',
+      op: 'eq',
+      value: 'plain',
+    });
+    expect(validateFilter({ field: 'year', op: 'in', value: [1, 2] }, FIELDS, STORED)).toEqual({
+      field: 'year',
+      op: 'in',
+      value: [1, 2],
+    });
   });
 });
 
@@ -215,10 +531,12 @@ describe('record validation', () => {
       [500, 'replaceSource', 'a replaceSource call'],
     ] as const;
     for (const [max, operation, named] of cases) {
-      expect(validateRecords(records.slice(0, max), 3, FIELDS, max, operation)).toHaveLength(max);
-      expect(() => validateRecords(records.slice(0, max + 1), 3, FIELDS, max, operation)).toThrow(
-        `${named} takes at most ${max} records`,
-      );
+      expect(
+        validateRecords(records.slice(0, max), 3, FIELDS, STORED, max, operation),
+      ).toHaveLength(max);
+      expect(() =>
+        validateRecords(records.slice(0, max + 1), 3, FIELDS, STORED, max, operation),
+      ).toThrow(`${named} takes at most ${max} records`);
     }
   });
   it('accepts and copies a valid record', () => {
@@ -227,6 +545,7 @@ describe('record validation', () => {
       [{ id: 'r1', vector, sourceId: 's1', content: 'text', metadata: { tag: 'a', year: 1 } }],
       3,
       FIELDS,
+      STORED,
       500,
       'upsert',
     );
@@ -239,13 +558,13 @@ describe('record validation', () => {
     });
     vector[0] = 9;
     expect(record!.vector[0]).toBe(1);
-    expect(validateRecords([{ id: 'r2', vector: [0, 1, 0] }], 3, FIELDS, 500, 'upsert')[0]).toEqual(
-      {
-        id: 'r2',
-        vector: [0, 1, 0],
-        metadata: {},
-      },
-    );
+    expect(
+      validateRecords([{ id: 'r2', vector: [0, 1, 0] }], 3, FIELDS, STORED, 500, 'upsert')[0],
+    ).toEqual({
+      id: 'r2',
+      vector: [0, 1, 0],
+      metadata: {},
+    });
   });
 
   it.each([
@@ -273,12 +592,12 @@ describe('record validation', () => {
     [
       'an undeclared key',
       [{ id: 'r', vector: [1, 0, 0], metadata: { other: 'x' } }],
-      "'other' is not declared",
+      "'other' is declared in neither",
     ],
     [
       'a constructor key',
       [{ id: 'r', vector: [1, 0, 0], metadata: { constructor: 'x' } }],
-      "'constructor' is not declared",
+      "'constructor' is declared in neither",
     ],
     [
       'a mistyped string',
@@ -300,8 +619,10 @@ describe('record validation', () => {
     ],
     ['a string boolean', [{ id: 'r', vector: [1, 0, 0], metadata: { public: 'yes' } }], 'boolean'],
   ])('refuses %s', (_label, records, message) => {
-    expect(() => validateRecords(records, 3, FIELDS, 500, 'upsert')).toThrow(VectorRecordError);
-    expect(() => validateRecords(records, 3, FIELDS, 500, 'upsert')).toThrow(message);
+    expect(() => validateRecords(records, 3, FIELDS, STORED, 500, 'upsert')).toThrow(
+      VectorRecordError,
+    );
+    expect(() => validateRecords(records, 3, FIELDS, STORED, 500, 'upsert')).toThrow(message);
   });
 
   it('reads only own properties of a record', () => {
@@ -309,7 +630,7 @@ describe('record validation', () => {
       id: 'r',
       vector: [1, 0, 0],
     });
-    expect(validateRecords([inherited], 3, FIELDS, 500, 'upsert')[0]!.metadata).toEqual({});
+    expect(validateRecords([inherited], 3, FIELDS, STORED, 500, 'upsert')[0]!.metadata).toEqual({});
   });
 
   it('refuses a promise as metadata with the object text', () => {
@@ -318,14 +639,21 @@ describe('record validation', () => {
         [{ id: 'r', vector: [1, 0, 0], metadata: Promise.resolve() as never }],
         3,
         FIELDS,
+        STORED,
         500,
         'upsert',
       ),
     ).toThrow('record metadata must be an object; received a promise');
     // An explicit empty metadata object is not a promise and stays accepted.
     expect(
-      validateRecords([{ id: 'r', vector: [1, 0, 0], metadata: {} }], 3, FIELDS, 500, 'upsert')[0]!
-        .metadata,
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: {} }],
+        3,
+        FIELDS,
+        STORED,
+        500,
+        'upsert',
+      )[0]!.metadata,
     ).toEqual({});
   });
 
@@ -378,24 +706,25 @@ describe('a refused value names its kind', () => {
   it('names the kind of a filter clause that is no object', () => {
     // A promise is an object, so this refusal never fires for one; the kinds
     // below are the values the clause check actually refuses.
-    expect(() => validateFilter(null, FIELDS)).toThrow(
+    expect(() => validateFilter(null, FIELDS, STORED)).toThrow(
       'a filter clause must be an object; received null',
     );
-    expect(() => validateFilter(['a'], FIELDS)).toThrow(
+    expect(() => validateFilter(['a'], FIELDS, STORED)).toThrow(
       'a filter clause must be an object; received a list',
     );
-    expect(() => validateFilter({ and: 7 } as never, FIELDS)).toThrow(
+    expect(() => validateFilter({ and: 7 } as never, FIELDS, STORED)).toThrow(
       "an 'and' clause must hold at least one clause; received a number",
     );
   });
 
   it("names the kind of an 'in' value that is no list", () => {
     expectRefused(
-      (late) => validateFilter({ field: 'tag', op: 'in', value: late } as never, FIELDS),
+      (late) => validateFilter({ field: 'tag', op: 'in', value: late } as never, FIELDS, STORED),
       "'in' takes 1 to 100 values; received a promise",
     );
     expectRefused(
-      (late) => validateFilter({ field: 'tag', op: 'in', value: ['a', late] } as never, FIELDS),
+      (late) =>
+        validateFilter({ field: 'tag', op: 'in', value: ['a', late] } as never, FIELDS, STORED),
       "'in' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
     );
   });
@@ -410,7 +739,7 @@ describe('a refused value names its kind', () => {
     const clause = { field: 'tag', op: 'eq', value: 'mine' };
     const clauses = new Listed();
     clauses.push(clause);
-    expect(validateFilter({ and: clauses }, FIELDS)).toEqual({ and: [clause] });
+    expect(validateFilter({ and: clauses }, FIELDS, STORED)).toEqual({ and: [clause] });
 
     const ids = new Listed();
     ids.push('a');
@@ -421,7 +750,7 @@ describe('a refused value names its kind', () => {
     const records = new Listed();
     records.push(row);
     records.yielded = [row, { ...row, id: 's' }];
-    expect(validateRecords(records, 3, FIELDS, 1, 'upsert')).toHaveLength(1);
+    expect(validateRecords(records, 3, FIELDS, STORED, 1, 'upsert')).toHaveLength(1);
 
     const vector = new Listed();
     vector.push(1, 0, 0);
@@ -431,7 +760,7 @@ describe('a refused value names its kind', () => {
 
   it('accepts a record that has a then method of its own', () => {
     const record = { id: 'r', vector: [1, 0, 0], then: () => undefined };
-    expect(validateRecords([record], 3, FIELDS, 500, 'upsert')).toEqual([
+    expect(validateRecords([record], 3, FIELDS, STORED, 500, 'upsert')).toEqual([
       { id: 'r', vector: [1, 0, 0], metadata: {} },
     ]);
   });
@@ -440,20 +769,20 @@ describe('a refused value names its kind', () => {
     expect(() => validateVector([1, 2], 3)).toThrow(
       'a vector must have exactly 3 components; received a list of 2',
     );
-    expect(() => validateFilter({ and: [] }, FIELDS)).toThrow('received a list of 0');
+    expect(() => validateFilter({ and: [] }, FIELDS, STORED)).toThrow('received a list of 0');
   });
 
   it('names the kind of a filter value of the wrong type', () => {
     expectRefused(
-      (late) => validateFilter({ field: 'tag', op: 'eq', value: late } as never, FIELDS),
+      (late) => validateFilter({ field: 'tag', op: 'eq', value: late } as never, FIELDS, STORED),
       "'eq' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
     );
     expectRefused(
-      (late) => validateFilter({ field: 'year', op: 'eq', value: late } as never, FIELDS),
+      (late) => validateFilter({ field: 'year', op: 'eq', value: late } as never, FIELDS, STORED),
       "'eq' needs a finite number; received a promise",
     );
     expectRefused(
-      (late) => validateFilter({ field: 'public', op: 'eq', value: late } as never, FIELDS),
+      (late) => validateFilter({ field: 'public', op: 'eq', value: late } as never, FIELDS, STORED),
       "'eq' needs a boolean; received a promise",
     );
   });
@@ -482,11 +811,11 @@ describe('a refused value names its kind', () => {
 
   it('names the kind of refused records, ids and content', () => {
     expectRefused(
-      (late) => validateRecords(late, 3, FIELDS, 500, 'upsert'),
+      (late) => validateRecords(late, 3, FIELDS, STORED, 500, 'upsert'),
       'an upsert takes at most 500 records; received a promise',
     );
     expectRefused(
-      (late) => validateRecords([late] as never, 3, FIELDS, 500, 'upsert'),
+      (late) => validateRecords([late] as never, 3, FIELDS, STORED, 500, 'upsert'),
       'each record must be an object; received a promise',
     );
     expectRefused(
@@ -503,6 +832,7 @@ describe('a refused value names its kind', () => {
           [{ id: 'r', vector: [1, 0, 0], content: late }] as never,
           3,
           FIELDS,
+          STORED,
           500,
           'upsert',
         ),
@@ -519,6 +849,7 @@ describe('a refused value names its kind', () => {
           [{ id: 'r', vector: [1, 0, 0], metadata: { tag: late } }] as never,
           3,
           FIELDS,
+          STORED,
           500,
           'upsert',
         ),
@@ -530,6 +861,7 @@ describe('a refused value names its kind', () => {
           [{ id: 'r', vector: [1, 0, 0], metadata: { year: late, tag: 7 } }] as never,
           3,
           FIELDS,
+          STORED,
           500,
           'upsert',
         ),

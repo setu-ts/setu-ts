@@ -48,7 +48,7 @@ import type {
   WorkerExportRoute,
 } from './registry.ts';
 import { packagesOf } from './registry.ts';
-import { renderConfigOptions } from './env-file.ts';
+import { nodeDotenvFlags, renderConfigOptions } from './env-file.ts';
 import {
   ENV_TEST_FILE,
   ENV_TEST_IGNORE_LINE,
@@ -1367,7 +1367,7 @@ function denoTasks(
   // the platform environment and pass no flag (the image CMD runs the entry
   // directly, never `npm start`), so this flag cannot reach a container.
   const denoEnvFile = dotenvFlag(runtime, manifest);
-  const testSecrets = signingSecretNames(manifest).length === 0 ? '' : envTestFlag(runtime);
+  const testFileFlag = hasTestFile(manifest) ? envTestFlag(runtime) : '';
   const start = `NODE_ENV=production deno run ${denoPermissions(manifest)} ${denoEnvFile}${entry}`;
 
   // A3: every Deno template emits a `test` task now. `setu generate module`
@@ -1381,8 +1381,9 @@ function denoTasks(
   // executes them (V10-23). A `deno test --permit-no-files` task beside it was
   // the defect's visible symptom — a "test" command that ran nothing.
   const test = {
-    test: `deno test -A ${denoEnvFile}${testSecrets}--ignore='**/*.e2e.test.ts'`,
-    'test:e2e': `deno test -A ${denoEnvFile}${testSecrets}'**/*.e2e.test.ts'`,
+    // Tests never load the project's own dotenv file, only `.env.test`.
+    test: `deno test -A ${testFileFlag}--ignore='**/*.e2e.test.ts'`,
+    'test:e2e': `deno test -A ${testFileFlag}'**/*.e2e.test.ts'`,
   };
   const development = {
     'start:dev': `deno run --watch ${denoPermissions(manifest)} ${denoEnvFile}main.ts`,
@@ -1752,6 +1753,20 @@ function signingSecretNames(manifest?: TemplateManifest): readonly string[] {
     .map((variable) => variable.name);
 }
 
+/** The local addresses a template's tests need too: without one they reach the real service. */
+function testAddresses(manifest?: TemplateManifest): Record<string, string> {
+  return Object.fromEntries(
+    (manifest?.envVariables ?? [])
+      .filter((variable) => variable.inTests === true)
+      .map((variable) => [variable.name, variable.develop ?? '']),
+  );
+}
+
+/** Whether a template's project starts with a test dotenv file. */
+function hasTestFile(manifest?: TemplateManifest): boolean {
+  return signingSecretNames(manifest).length > 0 || Object.keys(testAddresses(manifest)).length > 0;
+}
+
 /** The README heading over what a fresh clone needs. */
 export const AFTER_CLONING_HEADING = '## After cloning';
 
@@ -1789,7 +1804,7 @@ function dotenvFlag(runtime: TargetRuntime, manifest?: TemplateManifest): string
     ? path === '.env'
       ? ''
       : `--env-file=${path} `
-    : `--env-file-if-exists=${path} `;
+    : nodeDotenvFlags([path]);
 }
 
 /**
@@ -1812,16 +1827,16 @@ function generatedTestScripts(
   runtime: TargetRuntime,
   manifest?: TemplateManifest,
 ): Record<string, string> {
-  // `bun test` loads `.env`, `.env.test` and `.env.test.local` in that order (the last
-  // wins) until any `--env-file` is named, so a custom dotenv is followed by both test
-  // layers it would otherwise hide (measured on Bun 1.4.5).
-  const startEnv = dotenvFlag(runtime, manifest);
+  // Tests take their values from the test files and the shell, never from the project's
+  // own dotenv file. `bun test` loads `.env` by itself until any `--env-file` is named;
+  // a named file that is missing is skipped in silence (measured on Bun 1.4.5 and 1.5.0).
+  // Node reports a missing file, so its flag waits until the project has a test file.
   const envFile =
-    runtime === 'bun' && startEnv !== ''
-      ? `${startEnv}--env-file=.env.test --env-file=.env.test.local `
-      : signingSecretNames(manifest).length === 0
-        ? startEnv
-        : `${startEnv}${envTestFlag(runtime)}`;
+    runtime === 'bun'
+      ? `--env-file=${ENV_TEST_FILE} --env-file=${ENV_TEST_FILE}.local `
+      : hasTestFile(manifest)
+        ? envTestFlag(runtime)
+        : '';
   // A3 applies to every target, not just the Deno ones: `setu generate module`
   // emits a `<name>.test.ts` here too, and before this nothing could run it.
   // Each runtime's own runner, matching the harness the schematic emits — `bun
@@ -2494,7 +2509,7 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
   const testSecrets = signingSecretNames(manifest);
   // Output folders are anchored: a feature module named `coverage` or `dist` is source.
   const gitignore = `node_modules/\n/coverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
-    testSecrets.length === 0 ? '' : `${ENV_TEST_IGNORE_LINE}\n`
+    hasTestFile(manifest) ? `${ENV_TEST_IGNORE_LINE}\n` : ''
   }${runtime === 'node' ? '/dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
     // A frontend build's output and its typegen directory are generated, so
     // they are ignored like any other build artifact — the generated file used
@@ -2783,7 +2798,12 @@ describe('application composition', () => {
 
   // Committed, unlike the files above: a clone has none of those, and its tests
   // still have to start the application.
-  const testFile = withTestSecrets(undefined, testSecrets, options?.secret ?? generateSecret);
+  const testFile = withTestSecrets(
+    undefined,
+    testSecrets,
+    options?.secret ?? generateSecret,
+    testAddresses(manifest),
+  );
   if (testFile !== undefined) files.push({ path: ENV_TEST_FILE, contents: testFile });
 
   if (runtime === 'cloudflare-workers') {

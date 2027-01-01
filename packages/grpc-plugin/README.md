@@ -18,8 +18,8 @@ drain as every other route. No adapter seam is involved: `GrpcService.available`
   `RuntimePlugin({ http2 })` — so `grpcurl`, `ghz` and grpc-go/grpc-java clients reach the server
   directly. Elsewhere it is refused with a Trailers-Only `UNIMPLEMENTED` — see
   [Limitations](#limitations)
-- Server reflection (v1, default ON), reachable over Connect and gRPC-Web everywhere, and from stock
-  `grpcurl`/`grpcui` wherever native gRPC is served
+- Server reflection (v1, off by default), reachable over Connect and gRPC-Web everywhere, and from
+  stock `grpcurl`/`grpcui` wherever native gRPC is served
 - gRPC Health v1 service bridged to the health plugin (default ON)
 - A client for calling other services (`grpcClient`): targets resolved through service discovery per
   call, one HTTP/2 session per instance, a default deadline and trace propagation — see
@@ -64,7 +64,8 @@ declare const myServiceImpl: Record<string, unknown>;
 
 const app = createApplication({
   plugins: [
-    RuntimePlugin(),
+    // HTTP/2 beside HTTP/1.1 on the same port. grpcClient() needs it by default.
+    RuntimePlugin({ http2: true }),
     GrpcPlugin({
       services: [{ definition: MyServiceDefinition, implementation: myServiceImpl }],
     }),
@@ -74,16 +75,58 @@ const app = createApplication({
 await app.start({ port: 3000 });
 ```
 
+A method of the definition that the implementation does not have answers `Unimplemented`. The plugin
+names such methods in one `warn` line for each service at start, so a misspelled method shows there.
+
+## The user, the tenant and the request
+
+Middleware runs before a call reaches its handler. Read what it found with `grpcRequestContext()`,
+which gives the same `ctx` an HTTP handler gets, or `undefined` for a call that came without one
+(`GrpcService.handleRequest()` in a test).
+
+```typescript
+import { GrpcPlugin, grpcRequestContext } from '@setu-ts/grpc-plugin';
+import type { GrpcServiceDefinition } from '@setu-ts/grpc-plugin';
+import { requireAuth } from '@setu-ts/auth-plugin';
+
+declare const OrderService: GrpcServiceDefinition;
+
+GrpcPlugin({
+  services: [
+    {
+      definition: OrderService,
+      // Runs before every method of this service. Take the middleware you use on routes.
+      middleware: [requireAuth()],
+      implementation: {
+        list(_request: unknown, call: Parameters<typeof grpcRequestContext>[0]) {
+          const user = grpcRequestContext(call)?.request.user;
+          return { owner: user?.id };
+        },
+      },
+    },
+  ],
+});
+```
+
+- A middleware that answers the request ends the call. The code comes from the status it set: 401 is
+  `Unauthenticated`, 403 is `PermissionDenied`, a redirect is `Unauthenticated`.
+- A middleware that neither answers nor calls `next()` ends the call with `PermissionDenied`.
+- Code after `next()` runs before the handler. So a service's middleware can check a call, but not
+  time it or clean up after it.
+- Middleware on the application itself runs for gRPC calls too, and does not need to be repeated.
+
 ## Calling another service
 
 Register the plugin with `serve: false` in a member that only calls (it then claims no request and
-serves no procedure, health or reflection service), name each target's mount in `clients`, and ask
-for a typed client with `grpcClient()`:
+serves no procedure, health or reflection service), and ask for a typed client with `grpcClient()`.
+The server must speak HTTP/2, as in [Usage](#usage). When it has a `basePath`, name the same one
+here in `clients`, such as `clients: { billing: { basePath: '/grpc' } }`.
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { GrpcPlugin, grpcClient } from '@setu-ts/grpc-plugin';
+import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 
 // The generated descriptor of the service billing serves (illustrative stand-in).
 declare const BillingService: Parameters<typeof grpcClient>[1];
@@ -91,10 +134,15 @@ declare const BillingService: Parameters<typeof grpcClient>[1];
 const app = createApplication({
   plugins: [
     RuntimePlugin(),
-    GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' } } }),
+    // The service name is looked up with ServiceDiscoveryPlugin; a URL needs no plugin.
+    ServiceDiscoveryPlugin({
+      provider: 'static',
+      services: { billing: [{ host: 'localhost', port: 3000 }] },
+    }),
+    GrpcPlugin({ serve: false }),
   ],
 });
-await app.start({ port: 3000 });
+await app.start({ port: 3001 });
 
 // In a handler: the same arguments return the same client, so this is a lookup.
 const billing = grpcClient(app.services, BillingService, 'billing');
@@ -172,29 +220,44 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   first, never closed by the client — a call may still be on it. connect-node closes a session once
   it has had no stream for 60 s (its default is 15 minutes), so an evicted session closes 60 s after
   its last stream ends, and the application's stop closes whatever is left. A stream the application
-  drops without cancelling it stays open until its deadline (or, with Connect's `timeoutMs: 0`,
-  until the application stops). Each reply message is bounded by the plugin's `readMaxBytes`, as
-  each request is.
-- **Defaults.** The Connect protocol, binary, over HTTP/2, with a 5 s deadline. Per target in
-  `clients`, or per client in `grpcClient()`'s options: `basePath`, `protocol` (`'connect'`,
-  `'grpc'`, `'grpc-web'`), `httpVersion` (`'2'`, `'1.1'`; native gRPC needs `'2'`) and `timeoutMs`
-  (1 to 2147483647). A call's own `{ timeoutMs }` still overrides. An option out of range throws a
-  `TypeError` at `GrpcPlugin()` or `grpcClient()`.
-- **Tracing.** With telemetry registered, each call carries the active span as `traceparent`, unless
-  the call sets its own.
+  drops without cancelling it stays open until the application stops, or until its `timeoutMs` when
+  you set one. Each reply message is bounded by the plugin's `readMaxBytes`, as each request is.
+- **Defaults.** The Connect protocol, binary, over HTTP/2. Per target in `clients`, or per client in
+  `grpcClient()`'s options: `basePath`, `protocol` (`'connect'`, `'grpc'`, `'grpc-web'`),
+  `httpVersion` (`'2'`, `'1.1'`; native gRPC needs `'2'`), `timeoutMs`, `pingIntervalMs`, `tls` and
+  `interceptors`. An option out of range, or one with an unknown name, throws a `TypeError` at
+  `GrpcPlugin()` or `grpcClient()`.
+- **Time limits.** A call with one answer ends after 5 s with `DeadlineExceeded`. A streaming call
+  has no limit, because it may stay open on purpose. `timeoutMs` (0 to 2147483647) sets one for both
+  kinds, `0` means none, and a call's own `{ timeoutMs }` wins. To keep to the time your own caller
+  gave you, pass on what is left of it:
+  `billing.charge(request, { timeoutMs: call.timeoutMs(), signal: call.signal })`. Without a limit
+  of your caller, the client's own applies.
+- **Silent connections.** When a call ends without an answer, the client sends one HTTP/2 PING on
+  that connection. If no reply comes within 3 s, the connection is closed and the next call opens a
+  new one. The next PING waits until a call has been answered, because servers close a connection
+  that is pinged often. A connection with only quiet streams on it has no such call: set
+  `pingIntervalMs` (1000 or more) to send a PING at that interval.
+- **TLS.** An `https://` target is checked against the authorities the runtime trusts. For your own
+  authority, a client certificate, or a server reached by its address, set `tls`: `ca`, `cert` and
+  `key` (PEM text or bytes) and `serverName` (the name in the server's certificate). A service name
+  with `tls` is always called over `https`.
+- **Tracing.** With telemetry registered **and an exporter set**, each call carries the active span
+  as `traceparent`, unless the call sets its own. Without an exporter there are no spans, so the
+  trace ends at the first service.
 - **Rolling restarts.** A server shutting down refuses a call already on the wire (HTTP/2
   `REFUSED_STREAM`, never processed). The client reports that instance's failure and sends a unary
-  call once more on another pick, within what is left of the call's deadline (its own, or the
-  configured one). That spares most unary calls during a restart; a call whose retry is refused too
-  (by the only instance, say) still fails, and a refused streaming call rejects as `Unavailable`. A
-  refused stream (Node's stream error, connect-node's own reading of the reset code, or Bun's stream
-  refused after `GOAWAY`; never an error a server sent, even one whose message names
-  `REFUSED_STREAM`: that server ran its handler) or an `Unavailable` carrying response metadata
-  `x-setu-unprocessed: shutdown` gets this one resend. With interceptors the rule covers every
-  request they make: see [outgoing interceptors](#decorated-rpcs-and-outgoing-interceptors). The
-  marker comparison is exact and does not depend on the wire flag. The kernel's pre-pipeline drain
-  503 carries it even with a custom error responder. Over HTTP/2 a draining Setu server on Node
-  refuses a new stream instead (its drain `GOAWAY`), so the marked 503 reaches a client over
+  call once more on another instance when there is one, within what is left of the call's deadline
+  (its own, or the configured one). That spares most unary calls during a restart; a call whose
+  retry is refused too (by the only instance, say) still fails, and a refused streaming call rejects
+  as `Unavailable`. A refused stream (Node's stream error, connect-node's own reading of the reset
+  code, or Bun's stream refused after `GOAWAY`; never an error a server sent, even one whose message
+  names `REFUSED_STREAM`: that server ran its handler) or an `Unavailable` carrying response
+  metadata `x-setu-unprocessed: shutdown` gets this one resend. With interceptors the rule covers
+  every request they make: see [outgoing interceptors](#decorated-rpcs-and-outgoing-interceptors).
+  The marker comparison is exact and does not depend on the wire flag. The kernel's pre-pipeline
+  drain 503 carries it even with a custom error responder. Over HTTP/2 a draining Setu server on
+  Node refuses a new stream instead (its drain `GOAWAY`), so the marked 503 reaches a client over
   HTTP/1.1 (`httpVersion: '1.1'` on `connect` or `grpc-web`) or through a proxy that forwards the
   kernel's answer. An unmarked `Unavailable` from a server, other marker values, other codes and
   streaming calls are not resent. A second marked failure surfaces to the caller. Retry setup races
@@ -219,28 +282,20 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   (`could not resolve "billing"`, the backend's error as `cause`), when the connection fails, and
   after the application stops (`the gRPC client is closed`); `DeadlineExceeded` past the deadline;
   otherwise the server's code. A missing `@connectrpc/connect-node` rejects the call with
-  `GrpcRuntimeLoadError`. A WIRE error — the server's own answer — is marked with a retry hint
-  derived from its gRPC code (`withRetryHint` from `@setu-ts/common`), so a retry predicate that
-  reads the marker — `ResiliencePlugin`'s default does — answers from the code without knowing it:
-  connect's code→HTTP table read through the default HTTP rule (a 4xx retried only for 408, 425 and
-  429, a 5xx always) makes `Unknown`, `DeadlineExceeded`, `ResourceExhausted`, `Unimplemented`,
-  `Internal`, `Unavailable` and `DataLoss` retryable, and `Canceled`, `InvalidArgument`, `NotFound`,
-  `AlreadyExists`, `PermissionDenied`, `FailedPrecondition`, `Aborted`, `OutOfRange` and
-  `Unauthenticated` not. A code outside the sixteen reads retryable. A server's wire
-  `ResourceExhausted` for a request over its `readMaxBytes` is marked retryable by the same table;
-  keep a retried request under the server's size limit, as shrinking it is the caller's to do. Wire
-  `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` count as retryable but can arrive after
-  the server ran the call, so wrap only idempotent calls in `retry`, or pass `retryOn` to narrow it.
-  The table is about ANSWERS, so it decides only for wire errors: a fault the server never answered
-  — a connection reset arriving as `Aborted`, a peer stream cancel as `Canceled` — stays unmarked
-  and keeps the answer an unmarked error always gets: the retry repeats it. The client's own
-  known-final refusals are marked `retryable: false`: the closed client, the excessive-load refusal
-  (the call was not resent), and the send-side caller faults (`writeMaxBytes`, binary serialization,
-  a refused header list). An error already carrying a hint keeps it; a non-Connect rejection passes
-  through unmarked; a frozen error is rethrown unmarked; a call whose caller signal aborted is not
-  marked by the call's own marking — the closed-client refusal is the one exception, carrying
-  `retryable: false` from birth, before that guard; and errors raised mid-stream — after a
-  server-streaming call opened — are not marked: only the call's own promise rejection is.
+  `GrpcRuntimeLoadError`.
+
+  Each `ConnectError` a call rejects with says whether it may be repeated (`withRetryHint` from
+  `@setu-ts/common`; `ResiliencePlugin`'s `retry` reads it). Only `Unavailable` may: every other
+  code can arrive after the server did the work. To repeat more, pass `retryOn`, which replaces this
+  rule, so name `Unavailable` too; wrap only calls that are safe to run twice. Three refusals of the
+  client itself are never repeated: the closed client, the excessive-load refusal, and a request it
+  could not send. An error that already has a hint keeps it. A call its own caller cancelled gets
+  none, and neither does an error raised while a stream is being read.
+
+  In a route, an `Unavailable` nobody catches is answered with 503 and a `DeadlineExceeded`
+  with 504. Every other code is answered with 500: which status a `NotFound` of another service
+  means for your caller is yours to decide.
+
 - **Runtimes.** Node and Bun. On Cloudflare Workers `grpcClient()` throws a `TypeError` where it is
   called: connect-node loads there, but `workerd` implements no `node:http2` client, and an HTTP/1.1
   call hangs until its deadline (measured on `workerd`). **Not on Deno yet:** Deno's own Node-style
@@ -281,9 +336,12 @@ The `GrpcPlugin` accepts optional configuration:
   client pointed at `http://host:3000` reaches its procedures without a path prefix). A missing
   leading `/` is added. Detection is still segment-aware: with the default, `/grpcfoo` and other
   prefix-adjacent routes stay yours.
-- `reflection`: Whether to enable server reflection (defaults to `true`)
-- `health`: Whether to enable gRPC Health v1 service (defaults to `true`)
-- `services`: Initial services to register at startup
+- `reflection`: Whether to serve server reflection (defaults to `false`). It lists every service to
+  anyone who can reach the port. Tools such as `grpcurl` and `grpcui` need it, or the `.proto` file
+- `health`: Whether to serve the gRPC Health v1 service (defaults to `true`), under `basePath` and
+  at the root
+- `services`: Initial services to register at startup, each with a `definition`, an `implementation`
+  and optional `middleware` ([more](#the-user-the-tenant-and-the-request))
 - `connectModule`: Injected Connect runtime module (for testing)
 - `interceptors`: Application Connect interceptors, forwarded to Connect router construction
   (`createConnectRouter({ interceptors })`). Composed after the built-in handler-error logging, so a
@@ -314,13 +372,13 @@ GrpcPlugin({
 
 ## Reflection and Health
 
-Reflection (`grpc.reflection.v1.ServerReflection`, default ON) answers `list_services`,
+Reflection (`grpc.reflection.v1.ServerReflection`, off by default) answers `list_services`,
 `file_by_filename`, `file_containing_symbol` and `all_extension_numbers_of_type`. Symbols resolve
 for services, their methods, messages, nested types, enums and extensions — of the plugin's own two
 protos AND of every registered application service's `DescFile` plus its transitive `dependencies`.
 Nothing else is exposed. `file_containing_extension` answers `UNIMPLEMENTED` (the framework
 registers no extensions); an unknown filename, symbol or type answers `NOT_FOUND`. Set
-`reflection: false` to register nothing.
+`reflection: true` to serve it.
 
 <!-- version:history -->
 
@@ -336,6 +394,9 @@ disagreeing, with gRPC clients load-balancing onto a replica HTTP has taken out 
 `service` naming something this server does not serve answers `SERVICE_UNKNOWN`. `List` and `Watch`
 are left to Connect's automatic `unimplemented` responder.
 
+With a `basePath`, health answers there and at the root, because a standard gRPC probe has no
+setting for a path.
+
 ## Errors
 
 <!-- version:history -->
@@ -348,16 +409,31 @@ are left to Connect's automatic `unimplemented` responder.
 | `GrpcHeaderListTooLargeError` | The `cause` of a call over both the peer's advertised header-list limit and 8 KiB, or over the client's 65536-octet threshold when no header-list limit was known when the call started and the stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it); carries `size` and `limit`; no report or resend. At or under 8 KiB, exceeding an advertised limit counts against the instance and is resent once |
 | `GrpcUnavailableError`        | **Deprecated — never thrown since 0.1.0-alpha.9.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                      |
 
+### The code a caller gets
+
+A handler may throw the same errors as an HTTP handler:
+
+| Thrown                                     | Code                                                                                          | Text                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| a `ConnectError`                           | its own                                                                                       | its own                                         |
+| an error of status 400, 401, 403, 404, 410 | `InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `NotFound`, `NotFound`              | its own                                         |
+| an error of status 408, 409, 412, 413, 429 | `DeadlineExceeded`, `Aborted`, `FailedPrecondition`, `ResourceExhausted`, `ResourceExhausted` | its own                                         |
+| an error of status 428, 499                | `FailedPrecondition`, `Canceled`                                                              | its own                                         |
+| `DuplicateKeyError`                        | `AlreadyExists`                                                                               | its own                                         |
+| any other status below 500                 | `InvalidArgument`                                                                             | its own                                         |
+| an error of status 501, 502, 503, 504      | `Unimplemented`, `Unavailable`, `Unavailable`, `DeadlineExceeded`                             | a fixed one, or the `detail` of its status hint |
+| any other error                            | `Internal`                                                                                    | `internal error`                                |
+
 ### What a failing handler logs
 
-A handler that throws is answered with Connect's masked error, and logged as `gRPC handler failed`
-with the procedure:
+The caller gets the code and text of the table above. The log gets `gRPC handler failed` with the
+procedure:
 
-| Level   | When                                                                                                                                                                                                            | Fields                    |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| `warn`  | The handler threw a `ConnectError` with `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
-| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                                                 | name and message          |
-| `error` | Every other failure, also one after the client has left                                                                                                                                                         | the error, with its stack |
+| Level   | When                                                                                                                                                                                         | Fields                    |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `warn`  | The caller's code is `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
+| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                              | name and message          |
+| `error` | Every other failure, also one after the client has left                                                                                                                                      | the error, with its stack |
 
 The second row needs an error that names the cancellation. `context.signal.throwIfAborted()` throws
 one, and so do `fetch` and Node's own calls that take the signal. A library with an abort error of
@@ -398,11 +474,13 @@ its own may use the same one for a lost connection, so it stays an `error`: reth
   bounded per message by `readMaxBytes` — unless middleware already read the body, in which case it
   is dispatched from that read.
 
-- **Timing and `inject()`.** A streamed reply leaves the pipeline at its first byte, so the request
-  logger, metrics and the telemetry span time a streaming RPC to its first message, as they do SSE;
-  time a whole call in a Connect interceptor (`interceptors`). `Application.inject()` reaches unary
-  and client-streaming procedures, whose replies are buffered; a server-streaming or bidi reply is a
-  stream, which `inject()` refuses — use `app.fetch()` with a web `Request` and read the body.
+- **Compression.** A request compressed with gzip is accepted; `readMaxBytes` bounds it after it is
+  unpacked. A request made of several gzip parts is refused. Replies are sent uncompressed.
+- **Timing and `inject()`.** The request logger and the metrics time a streaming RPC to its end. The
+  telemetry span ends at its first message; time a whole call in a Connect interceptor
+  (`interceptors`). `Application.inject()` reaches unary and client-streaming procedures, whose
+  replies are buffered; a server-streaming or bidi reply is a stream, which `inject()` refuses — use
+  `app.fetch()` with a web `Request` and read the body.
 - **Clients on Workers and Deno**: on Workers `grpcClient()` refuses with a `TypeError`; call
   another service with Connect's own `@connectrpc/connect-web` transport, or a service binding. On
   Deno the client is not safe to use until Deno's `node:http2` client stops crashing when its peer
@@ -482,14 +560,14 @@ caught sends the call again. An error of its own ends the attempt and reaches th
 the caught one as its `cause` (one that is no `ConnectError` arrives as the `cause` of an `Unknown`
 one; an `AbortError` or `TimeoutError` arrives as `Canceled`, without a `cause`), so an interceptor
 that calls a fallback service must throw its own error when it gives up. `retry` repeats that error
-too, whatever its code, unless it is a `ConnectError` marked with
-`withRetryHint(error, { retryable: false })`. A streaming call is never sent again. When its HTTP/2
-stream is refused, its caller gets `Unavailable`. An interceptor's own error reaches the caller
-instead when it is `Unavailable` itself or does not have the refusal as its `cause`; otherwise it
-becomes the `cause` of that `Unavailable`. On a refused HTTP/2 stream an interceptor sees
-connect-node's own error, usually `Internal`, because the plugin turns it into `Unavailable` after
-the interceptors have run, so only the caller sees `Unavailable`. To count or time a whole call,
-wrap the client method; do not read an interceptor's `Internal` as the server's answer.
+only when it is `Unavailable` or marked with `withRetryHint(error, { retryable: true })`. A
+streaming call is never sent again. When its HTTP/2 stream is refused, its caller gets
+`Unavailable`. An interceptor's own error reaches the caller instead when it is `Unavailable` itself
+or does not have the refusal as its `cause`; otherwise it becomes the `cause` of that `Unavailable`.
+On a refused HTTP/2 stream an interceptor sees connect-node's own error, usually `Internal`, because
+the plugin turns it into `Unavailable` after the interceptors have run, so only the caller sees
+`Unavailable`. To count or time a whole call, wrap the client method; do not read an interceptor's
+`Internal` as the server's answer.
 
 ## Exports
 
@@ -499,6 +577,7 @@ wrap the client method; do not read an interceptor's `Internal` as the server's 
 | `grpcClient`                  | function  |
 | `grpcClientProvider`          | function  |
 | `GrpcPlugin`                  | function  |
+| `grpcRequestContext`          | function  |
 | `GrpcDescriptorError`         | class     |
 | `GrpcExcessiveLoadError`      | class     |
 | `GrpcHeaderListTooLargeError` | class     |
@@ -508,8 +587,10 @@ wrap the client method; do not read an interceptor's `Internal` as the server's 
 | `CAPABILITIES`                | const     |
 | `ConnectModuleLike`           | interface |
 | `GrpcClientOptions`           | interface |
+| `GrpcClientTlsOptions`        | interface |
 | `GrpcPluginOptions`           | interface |
 | `GrpcServiceDefinition`       | interface |
+| `GrpcServiceRegistration`     | interface |
 | `IGrpcService`                | interface |
 | `GrpcServingStatus`           | type      |
 | `RpcFetchHandler`             | type      |

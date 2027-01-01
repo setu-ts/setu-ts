@@ -4,7 +4,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import { defineAgentRun } from '@setu-ts/agent-runs-plugin';
 import type { AgentRunDefinition } from '@setu-ts/agent-runs-plugin';
-import type { IUnitOfWork } from '@setu-ts/database-plugin';
+import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
 import { SUPPORT_MODEL } from '../../plugins/support-model.plugin.ts';
 import type { ISupportModelService } from '../../plugins/support-model.plugin.ts';
 import { APPROVERS, ownOrder, refundOrder, summarize } from './support.orders.ts';
@@ -19,10 +19,19 @@ export const MAX_STEPS = 8;
 /** The output-token limit every model call is made with. */
 export const MAX_OUTPUT_TOKENS = 1024;
 
-// Server-owned context, never model-settable input: the transaction the tool's
-// writes commit in, the call's idempotency key, the run it belongs to and the
-// customer who started it. The tools act only on that customer's orders.
-const toolContext = z.object({
+// Server-owned context, never model-settable input. A lookup reads through
+// the ordinary database service; a refund runs in its transaction, with the
+// call's idempotency key, the run it belongs to and the customer who started
+// it. The tools act only on that customer's orders.
+const lookupContext = z.object({
+  ownerId: z.string().nullable(),
+  database: z.custom<IDatabaseService>(
+    (value) => typeof value === 'object' && value !== null && 'getRepository' in value,
+  ),
+});
+type LookupContext = z.infer<typeof lookupContext>;
+
+const refundContext = z.object({
   ownerId: z.string().nullable(),
   unitOfWork: z.custom<IUnitOfWork>(
     (value) => typeof value === 'object' && value !== null && 'getRepository' in value,
@@ -31,9 +40,16 @@ const toolContext = z.object({
   runId: z.string(),
   now: z.number(),
 });
-type ToolContext = z.infer<typeof toolContext>;
+type RefundContext = z.infer<typeof refundContext>;
 
-function repositories(context: ToolContext): OrderRepositories {
+function repositoriesFromDatabase(context: LookupContext): OrderRepositories {
+  return {
+    orders: context.database.getRepository<Order>('Order'),
+    refunds: context.database.getRepository<Refund>('Refund'),
+  };
+}
+
+function repositoriesFromUnitOfWork(context: RefundContext): OrderRepositories {
   return {
     orders: context.unitOfWork.getRepository<Order>('Order'),
     refunds: context.unitOfWork.getRepository<Refund>('Refund'),
@@ -45,9 +61,9 @@ export const lookupOrder = tool({
   description:
     'Look up an order by id, with the amount already refunded and what is left to refund. Amounts are in cents.',
   inputSchema: z.object({ orderId: z.string().min(1).max(32) }),
-  contextSchema: toolContext,
+  contextSchema: lookupContext,
   execute: async ({ orderId }, { context }) => {
-    const repos = repositories(context);
+    const repos = repositoriesFromDatabase(context);
     const order = await ownOrder(repos, context.ownerId, orderId);
     return order
       ? (await summarize(repos, order)).summary
@@ -68,9 +84,9 @@ export const issueRefund = tool({
     amountCents: z.number().int().positive(),
     reason: z.string().min(1).max(200),
   }),
-  contextSchema: toolContext,
+  contextSchema: refundContext,
   execute: async ({ orderId, amountCents, reason }, { context }) => {
-    const result = await refundOrder(repositories(context), context.ownerId, {
+    const result = await refundOrder(repositoriesFromUnitOfWork(context), context.ownerId, {
       orderId,
       amountCents,
       reason,
@@ -102,17 +118,27 @@ export function supportAgent(): AgentRunDefinition {
       'Amounts are in cents; show them to the customer in dollars. Be brief. ' +
       'Answer in plain text: no Markdown, no asterisks or headings.',
     tools: { lookupOrder, issueRefund },
-    toolsContext: (run, call) => {
-      const context: ToolContext = {
-        unitOfWork: call.unitOfWork as IUnitOfWork,
-        idempotencyKey: call.idempotencyKey,
-        runId: run.runId,
-        ownerId: run.principalId,
-        // Time comes from the runtime services, like every other clock read.
-        now: run.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).now(),
-      };
-      return { lookupOrder: context, issueRefund: context };
-    },
+    // Only the refund runs in a transaction, so only its context carries a
+    // unit of work; a lookup reads through the ordinary database service.
+    transactionalTools: ['issueRefund'],
+    toolsContext: (run, call) =>
+      call.toolName === 'issueRefund'
+        ? {
+            issueRefund: {
+              unitOfWork: call.unitOfWork as IUnitOfWork,
+              idempotencyKey: call.idempotencyKey,
+              runId: run.runId,
+              ownerId: run.principalId,
+              // Time comes from the runtime services, like every other clock read.
+              now: run.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).now(),
+            } satisfies RefundContext,
+          }
+        : {
+            lookupOrder: {
+              ownerId: run.principalId,
+              database: run.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
+            } satisfies LookupContext,
+          },
     // A customer asks; a support lead decides. The default would let the
     // customer who started the run approve their own refund.
     approval: {
@@ -128,8 +154,8 @@ export function supportAgent(): AgentRunDefinition {
     // A provider that stops answering would otherwise hold the run (renewing
     // its lease) until someone cancels it; a timed-out model call fails the
     // run. Tool timeouts now recover through the sweep, but a timed-out
-    // transaction still open when the run fails can commit afterwards. These short database writes
-    // therefore keep no `toolMs` and only bound the model call.
+    // transaction still open when the run fails can commit afterwards. The refund's short
+    // database write therefore has no `toolMs`; only the model call is bounded.
     timeouts: { modelMs: 120_000 },
   });
 }

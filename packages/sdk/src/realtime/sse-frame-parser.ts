@@ -10,6 +10,9 @@
 /** The largest character count one event may hold before it is skipped. */
 export const MAX_EVENT_CHARS: number = 10 * 1024 * 1024;
 
+/** Stands in the returned frames where an event was larger than the limit. */
+export const OVERSIZED = 'oversized';
+
 /** One complete SSE record parsed at a blank-line boundary. */
 export interface ParsedSseFrame {
   /** The event identifier when the record supplied one. */
@@ -29,8 +32,8 @@ export interface ParsedSseFrame {
  *
  * One event, meaning every line since the last blank line and an unfinished
  * one, may hold at most {@linkcode MAX_EVENT_CHARS} characters. A larger one is
- * dropped up to its blank line, nothing of it is kept, and `onOversize` runs
- * once for it. Each character is searched once, however the text is split.
+ * dropped up to its blank line, nothing of it is kept, and {@linkcode OVERSIZED}
+ * takes its place once. Each character is searched once, however the text is split.
  */
 export class SseFrameParser {
   /** The unfinished line; stays empty while an oversized event is dropped. */
@@ -48,24 +51,15 @@ export class SseFrameParser {
   #data: string[] = [];
   #retry: number | undefined;
   #hasField = false;
-  readonly #onOversize: (() => void) | undefined;
-
-  /**
-   * Creates the parser.
-   *
-   * @param onOversize - Called once for each dropped event; must not throw
-   */
-  constructor(onOversize?: () => void) {
-    this.#onOversize = onOversize;
-  }
 
   /**
    * Feeds one decoded chunk and returns every completed record it contains.
    *
    * @param chunk - Decoded text from a streaming response body.
-   * @returns Complete frames, in wire order.
+   * @returns Complete frames in wire order, with {@linkcode OVERSIZED} where
+   *   an event was dropped for its size.
    */
-  push(chunk: string): readonly ParsedSseFrame[] {
+  push(chunk: string): readonly (ParsedSseFrame | typeof OVERSIZED)[] {
     // Only a chunk that carried text disarms the BOM strip and settles the CR.
     // A streaming decoder returns '' when a transport chunk ends mid-sequence,
     // and the BOM is three bytes, so clearing unconditionally would let a split
@@ -74,14 +68,14 @@ export class SseFrameParser {
     const text = this.#firstChunk ? stripLeadingBom(chunk) : chunk;
     this.#firstChunk = false;
 
-    const frames: ParsedSseFrame[] = [];
+    const frames: (ParsedSseFrame | typeof OVERSIZED)[] = [];
     let index = this.#afterCr && text.startsWith('\n') ? 1 : 0;
     this.#afterCr = false;
     const lineEnding = /\r\n?|\n/g;
     for (;;) {
       lineEnding.lastIndex = index;
       const match = lineEnding.exec(text);
-      this.#appendToLine(text.slice(index, match?.index));
+      this.#appendToLine(text.slice(index, match?.index), frames);
       if (match === null) return frames;
       this.#endLine(frames);
       index = lineEnding.lastIndex;
@@ -89,7 +83,7 @@ export class SseFrameParser {
     }
   }
 
-  #appendToLine(piece: string): void {
+  #appendToLine(piece: string, frames: (ParsedSseFrame | typeof OVERSIZED)[]): void {
     if (piece === '') return;
     this.#lineHasText = true;
     if (this.#skipping) return;
@@ -98,13 +92,17 @@ export class SseFrameParser {
       this.#line += piece;
       return;
     }
+    this.#dropEvent(frames);
+  }
+
+  #dropEvent(frames: (ParsedSseFrame | typeof OVERSIZED)[]): void {
     this.#skipping = true;
     this.#line = '';
     this.#resetEvent();
-    this.#onOversize?.();
+    frames.push(OVERSIZED);
   }
 
-  #endLine(frames: ParsedSseFrame[]): void {
+  #endLine(frames: (ParsedSseFrame | typeof OVERSIZED)[]): void {
     if (!this.#lineHasText) {
       if (!this.#skipping) this.#dispatch(frames);
       this.#skipping = false;
@@ -113,9 +111,13 @@ export class SseFrameParser {
     }
     this.#lineHasText = false;
     if (this.#skipping) return;
+    this.#eventChars++;
+    if (this.#eventChars > MAX_EVENT_CHARS) {
+      this.#dropEvent(frames);
+      return;
+    }
     const line = this.#line;
     this.#line = '';
-    this.#eventChars++;
     this.#consumeField(line);
   }
 
@@ -151,7 +153,7 @@ export class SseFrameParser {
     }
   }
 
-  #dispatch(frames: ParsedSseFrame[]): void {
+  #dispatch(frames: (ParsedSseFrame | typeof OVERSIZED)[]): void {
     if (!this.#hasField) return;
     const frame: ParsedSseFrame = {
       ...(this.#id === undefined ? {} : { id: this.#id }),

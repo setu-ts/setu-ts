@@ -16,6 +16,7 @@
 import type { RpcCall, RpcReply, RpcTransport } from '@setu-ts/common';
 
 import type {
+  ConnectRuntime,
   UniversalServerRequestLike,
   UniversalServerResponseLike,
 } from '../interfaces/connect-runtime.ts';
@@ -114,6 +115,7 @@ export function isWithinBasePath(requestPath: string, basePath: string): boolean
  * @param call - The call, as the kernel or `handleRequest` built it.
  * @param dispatchMap - Entries keyed by `basePath + requestPath`.
  * @param basePath - An already-normalized base path.
+ * @param connectRuntime - Builds the error of a body that cannot be read.
  * @param transport - What the connection can carry, and the client's signal
  *   (M139b). Absent means no trailers and no signal.
  * @returns The RPC reply; a Trailers-Only `UNIMPLEMENTED` refusal for a matched
@@ -137,12 +139,10 @@ export function dispatchRpc(
   call: RpcCall,
   dispatchMap: DispatchMap,
   basePath: string,
+  connectRuntime: ConnectRuntime,
   transport?: RpcTransport,
 ): Promise<RpcReply | null> | null {
-  if (!isWithinBasePath(call.path, basePath)) {
-    return null;
-  }
-
+  // Looked up before the prefix: the health service is at the root too.
   const entry = dispatchMap.get(call.path);
   if (entry !== undefined) {
     const abort = entry.streamsResponse ? new AbortController() : undefined;
@@ -152,7 +152,7 @@ export function dispatchRpc(
         : transport?.signal === undefined
           ? abort.signal
           : AbortSignal.any([transport.signal, abort.signal]);
-    const universal = universalRequest(call, signal);
+    const universal = universalRequest(call, connectRuntime, signal);
     if (isNativeGrpcContentType(call.headers.get('content-type'))) {
       return transport?.trailers === true
         ? entry.handle(universal).then((response) => nativeGrpcReply(response, abort))
@@ -163,7 +163,7 @@ export function dispatchRpc(
       .then((response) => replyFromUniversal(response, entry.streamsResponse, abort));
   }
 
-  if (basePath === '') {
+  if (basePath === '' || !isWithinBasePath(call.path, basePath)) {
     return null;
   }
 

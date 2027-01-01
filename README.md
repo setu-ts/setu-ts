@@ -190,7 +190,7 @@ Every ✅ row is a package in this repository with 90%+ test coverage on branch,
 | Metrics       | ✅     | `metrics-plugin`     | Prometheus counters, gauges, histograms, summaries                                              |
 | Telemetry     | ✅     | `telemetry-plugin`   | OpenTelemetry tracing, W3C propagation, auto-instrumentation                                    |
 | OpenAPI       | ✅     | `openapi-plugin`     | OpenAPI 3.1 from routes, Zod transform, Swagger UI                                              |
-| Audit logging | ✅     | `audit-plugin`       | Immutable trail over memory, log, database, or file                                             |
+| Audit logging | ✅     | `audit-plugin`       | Immutable trail over memory, log, database, file, or your own store                             |
 | Resilience    | ✅     | `resilience-plugin`  | Circuit breaker, retry, timeout, bulkhead                                                       |
 | Idempotency   | ✅     | `idempotency-plugin` | Answers a repeat of completed work from its record or skips it (memory, Redis, Durable Objects) |
 | Secrets       | ✅     | `secrets-plugin`     | Env, AWS KMS, GCP Secret Manager, Azure Key Vault, Vault                                        |

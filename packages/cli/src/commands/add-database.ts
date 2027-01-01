@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
-import { localDotenvPath } from '../templates/env-file.ts';
+import { localDotenvPath, nodeDotenvFiles } from '../templates/env-file.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -263,6 +263,24 @@ export async function existingDrizzleDialect(
 ): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
   return existing === undefined ? undefined : await configString(existing, 'dialect');
+}
+
+/** The Drizzle schema file the CLI's own `drizzle.config.ts` names. */
+export const DRIZZLE_SCHEMA_PATH = 'src/database/schema.ts';
+
+/**
+ * Whether a kept `drizzle.config.ts` names another schema than the CLI's, or names it in a
+ * way the CLI cannot read.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns `false` when there is no config, or it names {@linkcode DRIZZLE_SCHEMA_PATH}
+ */
+export async function namesOtherDrizzleSchema(fs: IFileSystem, dir: string): Promise<boolean> {
+  const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
+  if (existing === undefined) return false;
+  const schema = await configString(existing, 'schema');
+  return schema === undefined || posix.normalize(schema) !== DRIZZLE_SCHEMA_PATH;
 }
 
 /**
@@ -595,7 +613,7 @@ const command =${assigned};
 const result = spawnSync(command, {
   shell: true,
   stdio: 'inherit',
-  env: { ...process.env, DATABASE_URL: url },
+  env: { ...process.env, DATABASE_URL: url, SETU_KEEP_DATABASE_URL: '1' },
 });
 process.exitCode = result.status ?? 1;
 `;
@@ -637,6 +655,8 @@ export function databaseConfig(
   const local = localDotenvPath(envFiles);
   // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
   // against the file's database instead: there the file fills only what is unset.
+  const loaded = runtime === 'node' ? nodeDotenvFiles(envFiles) : envFiles;
+  const undoesDotenv = type === 'drizzle' && runtime === 'node' && loaded[0] !== '.env';
   const loadEnv =
     runtime === 'deno'
       ? `import { existsSync, readFileSync } from 'node:fs';
@@ -644,24 +664,39 @@ import process from 'node:process';
 import { parseEnv } from 'node:util';
 
 // Fills only what is unset, so a DATABASE_URL from the shell wins.
-for (const file of ${JSON.stringify(envFiles)}) {
+for (const file of ${JSON.stringify(loaded)}) {
   if (!existsSync(file)) continue;
   for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
     process.env[name] ??= value;
   }
 }
 `
-      : `import { existsSync } from 'node:fs';
+      : `import { existsSync${undoesDotenv ? ', readFileSync' : ''} } from 'node:fs';
 import process from 'node:process';
+${
+  undoesDotenv
+    ? `import { parseEnv } from 'node:util';
 
-for (const file of ${JSON.stringify(envFiles)}) {
+// drizzle-kit has already read .env. Its values are taken out again, so the files
+// below decide in the order the application reads them. A shell value stays, unless it
+// equals the one in .env: the two cannot be told apart. SETU_KEEP_DATABASE_URL=1 keeps
+// the shell's DATABASE_URL in that case too, as test/support/migrate.ts does.
+const preloaded = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
+for (const [name, value] of Object.entries(preloaded)) {
+  if (name === 'DATABASE_URL' && process.env.SETU_KEEP_DATABASE_URL) continue;
+  if (process.env[name] === value) delete process.env[name];
+}
+`
+    : ''
+}
+for (const file of ${JSON.stringify(loaded)}) {
   if (existsSync(file)) process.loadEnvFile(file);
 }
 `;
   if (type === 'drizzle')
     return {
       path: 'drizzle.config.ts',
-      schema: 'src/database/schema.ts',
+      schema: DRIZZLE_SCHEMA_PATH,
       localUrl: dialect === 'sqlite' ? 'file:./local.db' : LOCAL_POSTGRES_URL,
       contents: `${runtime === 'deno' ? '' : "import { defineConfig } from 'drizzle-kit';\n"}${loadEnv}
 export default ${runtime === 'deno' ? '{' : 'defineConfig({'}

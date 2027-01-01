@@ -476,6 +476,20 @@ function arrayOf(item: string): string {
   return hasTopLevelTypeOperator(item) ? `(${item})[]` : `${item}[]`;
 }
 
+/**
+ * The tuple positions `maxItems` leaves room for, and the schema of the items
+ * after them: `false` when none may follow, `undefined` when it is not stated.
+ */
+function reachableItems(schema: SdkOpenApiSchema): {
+  readonly prefix: readonly SdkOpenApiSchema[];
+  readonly rest: SdkOpenApiSchema['items'] | false;
+} {
+  if (schema.prefixItems === undefined) return { prefix: [], rest: schema.items };
+  const prefix = schema.prefixItems.slice(0, schema.maxItems);
+  const full = schema.maxItems !== undefined && schema.maxItems <= prefix.length;
+  return { prefix, rest: full ? false : schema.items };
+}
+
 function renderArray(schema: SdkOpenApiSchema, context: SchemaContext, depth: number): string {
   const items = schema.items;
   const item =
@@ -487,13 +501,13 @@ function renderArray(schema: SdkOpenApiSchema, context: SchemaContext, depth: nu
           ? 'unknown'
           : QUERY_VALUE_TYPE;
   if (schema.prefixItems === undefined) return arrayOf(item);
-  const prefix = schema.prefixItems.slice(0, schema.maxItems);
+  const { prefix, rest } = reachableItems(schema);
   const parts = prefix.map((entry, index) => {
     const type = renderSchema(entry, context, depth + 1);
     if (index < (schema.minItems ?? 0)) return type;
     return hasTopLevelTypeOperator(type) ? `(${type})?` : `${type}?`;
   });
-  if (items !== false && (schema.maxItems === undefined || schema.maxItems > prefix.length)) {
+  if (rest !== false) {
     parts.push(`...${arrayOf(item)}`);
   }
   const tuple = `[${parts.join(', ')}]`;
@@ -960,11 +974,11 @@ function getBodySchema(
       const value = resolveComponentRef(raw, schemas);
       const valueType = multipartType(value);
       // What the array can hold: its tuple positions and its `items`.
+      const reachable = reachableItems(value ?? {});
       const elements =
         valueType === 'array'
-          ? [...(value?.prefixItems?.slice(0, value.maxItems) ?? []), value?.items].map(
-              (element) =>
-                typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
+          ? [...reachable.prefix, reachable.rest].map((element) =>
+              typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
             )
           : [];
       const contentType = selectJsonPartType(multipart.encoding?.[field]?.contentType);
@@ -1110,14 +1124,13 @@ function renderParameterType(
     for (const type of types) {
       if (type === 'array' && location === 'query' && !item) {
         list = true;
-        if (node.prefixItems !== undefined && (node.minItems ?? 0) < node.prefixItems.length) {
+        const { prefix, rest } = reachableItems(node);
+        if ((node.minItems ?? 0) < prefix.length) {
           refuse('Optional tuple positions cannot be sent as query items');
         }
-        for (const entry of node.prefixItems ?? [])
-          changed = inspect(entry, true, seen).changed || changed;
-        if (typeof node.items === 'object')
-          changed = inspect(node.items, true, seen).changed || changed;
-        else if (node.items !== false) changed = true;
+        for (const entry of prefix) changed = inspect(entry, true, seen).changed || changed;
+        if (typeof rest === 'object') changed = inspect(rest, true, seen).changed || changed;
+        else if (rest !== false) changed = true;
       } else if (!accepts(type) || (type === 'string' && node.format === 'binary')) {
         refuse(`Unsupported ${location} parameter type '${type}'`);
       }

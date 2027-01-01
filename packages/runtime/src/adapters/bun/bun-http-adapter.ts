@@ -183,6 +183,8 @@ export function abortSilentlyOnSourceError(
  * @internal - Not exported from package index
  */
 export class BunHttpServerHandle {
+  /** The close in progress or done; every later `close()` waits for the same one. */
+  closing: Promise<void> | undefined;
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: BunServer | null = null;
   #draining = false;
@@ -485,12 +487,15 @@ export function isBunHttpServerHandle(handle: ServerHandle): handle is BunHttpSe
  * @param host - Injected Bun serve host (defaults to real Bun global)
  */
 export class BunHttpAdapter implements IHttpAdapter {
+  /** The bound of `RuntimePlugin({ maxBodyBytes })`; absent when there is none. */
+  declare readonly maxBodyBytes?: number;
   #host: BunServeHost;
   #handle: BunHttpServerHandle;
 
   constructor(host?: BunServeHost, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultBunServeHost;
     const read = readAdapterOptions(options);
+    if (read.maxBodyBytes !== undefined) this.maxBodyBytes = read.maxBodyBytes;
     this.#handle = new BunHttpServerHandle(read.maxBodyBytes, read.reportError);
   }
 
@@ -537,6 +542,7 @@ export class BunHttpAdapter implements IHttpAdapter {
     });
 
     this.#handle.server = server;
+    this.#handle.closing = undefined;
     return this.#handle;
   }
 
@@ -559,7 +565,13 @@ export class BunHttpAdapter implements IHttpAdapter {
     if (!isBunHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for BunHttpAdapter');
     }
+    await (handle.closing ??= this.#closeHandle(handle, options));
+  }
 
+  async #closeHandle(
+    handle: BunHttpServerHandle,
+    options?: { readonly graceMs?: number },
+  ): Promise<void> {
     const server = handle.server;
     handle.server = null;
     if (server === null) return;

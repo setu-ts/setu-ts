@@ -89,6 +89,14 @@ export class Bulkhead {
   #active = 0;
   /** FIFO queue of waiters awaiting an execution slot. */
   #queue: QueuedWaiter[] = [];
+  /**
+   * Waiters told of a free slot that have not looked at it yet, each with the
+   * number of slots freed since, that one included. Filled on Cloudflare Workers
+   * only. They keep their place in `maxQueue` until they look. One whose request has
+   * ended never looks and loses its place once `maxConcurrent` more slots have been
+   * freed; several slots can be freed before a live one looks.
+   */
+  #told = new Map<QueuedWaiter, number>();
 
   /**
    * @param policy - The concurrency limit and queue bound
@@ -119,9 +127,12 @@ export class Bulkhead {
     return this.#active;
   }
 
-  /** The current number of queued waiters. */
+  /**
+   * The current number of queued waiters. Those told of a free slot count too: they
+   * wait until they have taken it.
+   */
   get queued(): number {
-    return this.#queue.length;
+    return this.#queue.length + this.#told.size;
   }
 
   /**
@@ -154,7 +165,7 @@ export class Bulkhead {
     } catch (reason: unknown) {
       return Promise.reject(reason);
     }
-    if (this.#active >= this.#maxConcurrent && this.#queue.length >= this.#maxQueue) {
+    if (this.#active >= this.#maxConcurrent && this.queued >= this.#maxQueue) {
       return Promise.reject(new BulkheadFullError());
     }
     const work = this.#run(fn, signal);
@@ -173,7 +184,14 @@ export class Bulkhead {
     if (this.#active >= this.#maxConcurrent) {
       const releaseRequest = this.#holdRequest?.();
       try {
-        await this.#waitForSlot(signal);
+        let told = await this.#waitForSlot(signal);
+        this.#told.delete(told);
+        while (!this.#handsOver && this.#active >= this.#maxConcurrent) {
+          // An earlier waiter, or a call that arrived just now, was first.
+          throwIfAborted(signal);
+          told = await this.#waitForSlot(signal);
+          this.#told.delete(told);
+        }
       } finally {
         releaseRequest?.();
       }
@@ -199,8 +217,8 @@ export class Bulkhead {
    * @returns A promise settling on admission
    * @throws {Error} The abort reason when cancelled while queued
    */
-  #waitForSlot(signal: AbortSignal | undefined): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  #waitForSlot(signal: AbortSignal | undefined): Promise<QueuedWaiter> {
+    return new Promise<QueuedWaiter>((resolve, reject) => {
       let settled = false;
       // Replaced below only when there is a signal to detach from, which is
       // what keeps `signal` narrowed inside the listener instead of cast.
@@ -213,7 +231,7 @@ export class Bulkhead {
           }
           settled = true;
           detach();
-          resolve();
+          resolve(waiter);
         },
         cancel: (reason: Error): void => {
           if (settled) {
@@ -248,14 +266,26 @@ export class Bulkhead {
   /**
    * Passes the slot to the next waiter still in the queue, or frees it. `#active`
    * keeps counting a slot that is handed over, so a call arriving before the
-   * waiter starts does not take it as well. Where the platform can end the
-   * waiter's request, the waiter never starts and would keep the slot for good:
-   * there the slot is freed first and the waiter takes it when it starts, even if
-   * a call that arrived in between has taken it too.
+   * waiter starts does not take it as well. Where the platform can end a
+   * waiter's request, that waiter never starts and would keep the slot for good.
+   * There the slot is freed and every waiter is told, in order: the first one
+   * whose request is alive takes it, and the others wait again.
    */
   #releaseSlot(): void {
+    if (!this.#handsOver) {
+      this.#active--;
+      for (const [waiter, freed] of this.#told) {
+        if (freed >= this.#maxConcurrent) this.#told.delete(waiter);
+        else this.#told.set(waiter, freed + 1);
+      }
+      for (const waiter of this.#queue.splice(0)) {
+        this.#told.set(waiter, 1);
+        waiter.grant();
+      }
+      return;
+    }
     const next = this.#queue.shift();
-    if (next === undefined || !this.#handsOver) this.#active--;
+    if (next === undefined) this.#active--;
     next?.grant();
   }
 }

@@ -1,3 +1,6 @@
+import { httpStatusHintOf } from '@setu-ts/common';
+import { UnitOfWorkUnavailableError } from '../loop/unit-of-work-unavailable.ts';
+
 /**
  * The value-free label a log line gives a thrown value: its class name.
  * @module
@@ -23,5 +26,31 @@ export function errorLabel(error: unknown): string {
     return typeof name === 'string' ? name : typeof name;
   } catch {
     return 'object';
+  }
+}
+
+/**
+ * The label and status hint a log line gives a thrown value.
+ *
+ * @param error - The thrown value
+ * @returns The error's class name, with `status` only when the value carries
+ *   an HTTP status hint, and `reason` only for a
+ *   `UnitOfWorkUnavailableError`, whose message names no value
+ * @internal
+ */
+export function errorLabelWithStatus(error: unknown): {
+  readonly error: string;
+  readonly status?: number;
+  readonly reason?: string;
+} {
+  const status = httpStatusHintOf(error)?.status;
+  const label =
+    status === undefined ? { error: errorLabel(error) } : { error: errorLabel(error), status };
+  try {
+    return error instanceof UnitOfWorkUnavailableError
+      ? { ...label, reason: error.message }
+      : label;
+  } catch {
+    return label;
   }
 }

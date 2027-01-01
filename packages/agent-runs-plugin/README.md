@@ -4,7 +4,12 @@ Durable agent runs over AI SDK 7. A run persists model responses before tools ex
 leases across instances, stores approvals with deadlines, and replays retained UI-message chunks.
 The application supplies its model and database. This package owns persistence and recovery.
 
-Install `@setu-ts/agent-runs-plugin`, `ai@^7.0.159`, `@setu-ts/database-plugin` and
+`setu add database agent-runs` installs the packages, writes `src/agent-runs.ts` with one example
+run and registers it. Choose the run's model there. With `--type drizzle` it prints the two
+registrations for you to add, the database first; on PostgreSQL it also writes the four
+[tables](#tables).
+
+By hand, install `@setu-ts/agent-runs-plugin`, `ai@^7.0.159`, `@setu-ts/database-plugin` and
 `@setu-ts/idempotency-plugin` beside your other Setu packages. The SDK is a required peer, loaded
 once at registration with a guarded dynamic import. The supported SDK range is `^7.0.159`.
 
@@ -25,129 +30,204 @@ export function runs(model: LanguageModel) {
 }
 ```
 
-Register `RuntimePlugin`, `DatabasePlugin` and
-`IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })`
-before this plugin. Without the `transactional` option the plugin refuses to start: `register`
-throws a `TypeError` naming the option, because every tool call runs inside `idempotency.within`.
-Scheduled idempotency purging instead needs a scheduler. The run plugin provides
-`CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); no routes are installed automatically. See the
+Register `RuntimePlugin` and `DatabasePlugin` before this plugin. A definition that names a tool in
+`transactionalTools` also needs
+`IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })`;
+without it the application does not start and the error names the option. Scheduled idempotency
+purging needs a scheduler instead. The plugin provides `CAPABILITIES.AGENT_RUNS`
+(`IAgentRunService`) and installs no routes. See the
 [complete route guide](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md) and
 [public API](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#durable-agent-runs-setu-tscommon--setu-tsagent-runs-plugin--setu-tsdatabase-plugin).
 
-## Starting from a job or scheduler
+## The service
 
-<!-- version:history -->
+| Method                                   | What it does                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `start(ctx, definition, { messages })`   | Store a run and work on it in the background; returns `{ runId }`       |
+| `respond(ctx, runId)`                    | Stream the run to the AI SDK's chat client, from `Last-Event-ID` on     |
+| `get(ctx, runId)`                        | Status, messages, `uiMessages` for the chat, and open approvals         |
+| `list(ctx, options?)`                    | The runs of the tenant that the caller may see, newest first            |
+| `listApprovals(ctx, options?)`           | The open approvals the caller may see or decide, soonest deadline first |
+| `decide(ctx, runId, approvalId, answer)` | Approve or refuse one tool call                                         |
+| `cancel(ctx, runId)`                     | Stop a run                                                              |
+| `retry(ctx, runId)`                      | Continue a failed run after its last finished step                      |
+| `sweep()`                                | Expire approvals, take over abandoned runs, delete old ones             |
 
-Since 0.13.0, `runs.startAs({ tenantId: 't1', principalId: 'u1' }, 'assistant', { messages: [] })`
-creates a run without retaining a request context. Resolve `runs` from `CAPABILITIES.AGENT_RUNS`.
-The tenant must be a string (empty means no tenant), and the principal must be a non-empty string or
-`null`; invalid identity fails with `AgentRunStateError` before storage. Request reads, streams and
-decisions retain the same tenant and principal access rules. `startAs` does not invoke
-`background(ctx, work)`: on a runtime that ends work with a request, such as Workers, execution
-continues in that process or is picked up by the next sweep. Custom implementations of
-`IAgentRunService` must add this required member when upgrading.
+`start()` takes model messages. Convert a chat's messages first, with the SDK's
+`convertToModelMessages()`. Anything else is refused with a 400 and no run is stored.
+
+### Who may see a run
+
+- Every method stays within the request's tenant.
+- By default a run belongs to the user who started it. A run started without a user is open to its
+  tenant. A definition's `canAccess(principal, run)` replaces this rule for `get`, `respond`,
+  `cancel`, `retry` and `list`.
+- A run the caller may not see is a 404, like one that does not exist. While authentication itself
+  fails, both are a 503, or a 500 when a callback returned a user without a usable id.
+- `approval.canDecide(principal, run)` says who may decide. The default is the user who started the
+  run. Such a person finds the approval in `listApprovals()` even without `canAccess`, with the
+  tool's name and input, but not the run or its messages.
+
+### Lists
+
+`list()` takes `status`, `principalId`, `limit` (1 to 100, default 25) and `cursor`;
+`listApprovals()` takes `limit` and `cursor`. Pass the returned `cursor` to read on. A page can be
+short or empty and still have a `cursor`, because runs the caller may not see are left out. The list
+is finished when there is no `cursor`.
+
+### From a job or a scheduler
+
+`startAs`, `getAs`, `cancelAs` and `retryAs` take `{ tenantId, principalId }` instead of a request.
+Take both values from your own data, never from a request body. `tenantId` is a string, empty for no
+tenant; `principalId` is a non-empty string or `null`. `getAs`, `cancelAs` and `retryAs` find only a
+run with exactly this tenant and user, and do not ask `canAccess`. None of them calls `background`:
+on Workers the next sweep continues a run that was cut off.
 
 ## Configuration
 
-| Option            | Default  | Meaning                                                                                        |
-| ----------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| `store`           | required | `IAgentRunStore` or registry factory; verified at registration                                 |
-| `definitions`     | required | Nonempty definitions with unique names                                                         |
-| `leaseMs`         | 30000    | Renew every third of the lease and before each model/tool call; must exceed three skew margins |
-| `maxClockSkewMs`  | 5000     | Takeover grace, at most 60000                                                                  |
-| `sweepIntervalMs` | 5000     | Zero disables the interval; call `sweep()` from Workers cron                                   |
-| `sweepBatch`      | 25       | Limit for each sweep query                                                                     |
-| `retentionMs`     | 86400000 | Retain terminal runs and child rows                                                            |
-| `flushIntervalMs` | 100      | Chunk batch timer                                                                              |
-| `flushChunks`     | 64       | Chunk batch count                                                                              |
-| `maxLogBytes`     | 8388608  | Stop retaining text/reasoning deltas beyond this bound; keep structural chunks                 |
-| `pollIntervalMs`  | 250      | Cross-instance stream polling                                                                  |
-| `maxInputBytes`   | 262144   | UTF-8 JSON input bound; refusal carries 413                                                    |
-| `background`      | absent   | Receives `(ctx, work)` for hosts requiring explicit background lifetime                        |
+| Option              | Default  | Meaning                                                                                        |
+| ------------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `store`             | required | `IAgentRunStore` or registry factory; verified at registration                                 |
+| `definitions`       | required | Nonempty definitions with unique names                                                         |
+| `leaseMs`           | 30000    | Renew every third of the lease and before each model/tool call; must exceed three skew margins |
+| `maxClockSkewMs`    | 5000     | Takeover grace, at most 60000                                                                  |
+| `maxCrashes`        | 5        | Fail a run whose process died this often without finishing a step (1 to 1000)                  |
+| `sweepIntervalMs`   | 5000     | Zero disables the interval; call `sweep()` from Workers cron                                   |
+| `sweepBatch`        | 25       | Limit for each sweep query                                                                     |
+| `retentionMs`       | 86400000 | Retain terminal runs and child rows                                                            |
+| `flushIntervalMs`   | 100      | Chunk batch timer                                                                              |
+| `flushChunks`       | 64       | Chunk batch count                                                                              |
+| `maxLogBytes`       | 8388608  | Stop retaining text/reasoning deltas beyond this bound; keep structural chunks                 |
+| `pollIntervalMs`    | 250      | Cross-instance stream polling                                                                  |
+| `maxInputBytes`     | 262144   | UTF-8 JSON input bound; refusal carries 413                                                    |
+| `background`        | absent   | Receives `(ctx, work)` for hosts requiring explicit background lifetime                        |
+| `onApprovalPending` | absent   | Called with `(approval, run)` for each approval a run waits for, for example to send a mail    |
 
-Input messages may be `user` or `assistant`; their parts pass through except tool parts
-(`tool-call`, `tool-result`, `tool-approval-*`), and `role: 'tool'` messages are dropped. `image`
-and `file` parts survive a JSON round trip, so an image part's `image` field and a file part's
-`data` field must already be JSON values: a base64 string or a URL. A `Uint8Array` becomes an
-index-keyed object, not bytes. The whole encoded input counts against `maxInputBytes` (default
-262144; over it, `start` is refused with 413). A tool's result reaches the model as
-`{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot return an image to the model as an
-image.
+`onApprovalPending` does not hold up the run, and an error in it is one warning in the log. It is
+not called again after a crash, so use `listApprovals()` as the list of open work. A stop waits for
+it up to the application's `hookTimeoutMs`. The approval is stored either way, and `listApprovals()`
+still shows it. For slow mail, put the message on a queue inside the callback.
 
-Definitions require `name`, `version`, `model(run)` and `maxOutputTokens`; `maxSteps` defaults to 20
-(1–1000). Optional `system`, `tools`, `toolsContext`, `compatibleVersions`, `approval`,
-`canAccess(principal, run)` and `timeouts: { modelMs?, toolMs?, toolAttempts? }` are consumed on the
-execution and access paths. `model` and `toolsContext` may be asynchronous; the time they take
-counts against `modelMs` and `toolMs`. Another key in `timeouts` is refused. Model timeouts fail
-with `execution-failed`. A timed-out tool call stays `running` and stops renewing its lease; after
-lease expiry plus `maxClockSkewMs`, the sweep resumes it. Transactional idempotency replays a
-committed result or re-runs a rolled-back call; if the timed-out transaction is still open, the
-resumed call gets a 409 and defers to a later sweep (on PostgreSQL it may instead wait on the open
-claim until `toolMs`, holding a second connection), and either counts as another attempt. After
-`toolAttempts` timed-out attempts of the same call (default 3, positive integer, used only with
-`toolMs`), the run fails with `tool-timeout`. A timed-out transaction that is still open can commit
-after the run fails, and it may belong to an earlier attempt, since a conflict can use up the last
-one without running the tool; there is no abandoned-call commit marker. Each timed-out transaction
-that is still open keeps a database connection, and a resumed call waiting on its claim keeps
-another, so recovery needs connections to be free: set a server-side bound so a stuck transaction is
-ended and releases its connection. On PostgreSQL, `idle_in_transaction_session_timeout` ends a
-transaction left idle while the tool waits on something else, and `statement_timeout` bounds a
-single SQL statement that is still running; the first covers a hung tool, the second only a slow
-query. Bound outside calls inside the tool itself. `canAccess` governs `get`, `respond` and
-`cancel`; by default only the starting principal (or, for a run started without one, anyone in the
-tenant) passes, and a refusal is a 404. When nobody could tell who the caller is, because
-authentication itself failed, starting a run, deciding an approval and every refusal answer 503 (or
-500 when a callback answered with an unusable user), the same for a run that exists and one that
-does not; a run anyone in the tenant may read stays readable. Starting a run or deciding an approval
-on a run the caller may see, with a request user whose `id` is not non-empty text throws
-`TypeError`, and nothing is stored. Models are supplied per call, so tenant quotas and budget
-middleware can wrap them using the persisted run identity; see
+### A definition
+
+`name`, `version`, `model(run)` and `maxOutputTokens` are required. Optional:
+
+| Setting                                       | Meaning                                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `system`                                      | The system prompt; a `system` message in the input is refused                        |
+| `tools`                                       | AI SDK tools with `execute`                                                          |
+| `transactionalTools`                          | Names of the tools that run inside a database transaction                            |
+| `toolsContext(run, call)`                     | A record by tool name; each tool gets only its own entry, checked by `contextSchema` |
+| `maxSteps`                                    | Model calls per run, 1 to 1000, default 20                                           |
+| `approval`                                    | `tools`, `timeoutMs` (default a day, at most 30 days) and `canDecide`                |
+| `canAccess(principal, run)`                   | Who may see a run                                                                    |
+| `timeouts: { modelMs, toolMs, toolAttempts }` | Bounds for one model call and one tool call                                          |
+| `compatibleVersions`                          | Older versions whose stored runs this definition may continue                        |
+
+`model` and `toolsContext` may be asynchronous; the time they take counts against `modelMs` and
+`toolMs`. The model is chosen for each call, so budgets can wrap it with the stored identity of the
+run; see
 [Budgeting a run](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md#budgeting-a-run).
-Approval policies map tool names to `true` or an async predicate, with `timeoutMs` default 86400000,
-maximum 2592000000, and optional `canDecide(principal, run)`. The default requires matching, defined
-principal ids. Custom tool context comes only from that tool's entry in `toolsContext(run, call)`.
 
-## Storage and guarantees
+Input messages are `user` or `assistant`. Tool parts and `role: 'tool'` messages are removed. Images
+and files must be text already: base64 or a URL. A tool's result reaches the model as JSON or as an
+error text, so a tool cannot return an image as an image.
 
-`createDatabaseAgentRunStore({ entities?, database? })` defaults to entities `AgentRun`,
-`AgentRunEntry`, `AgentRunChunks`, `AgentRunApproval`. The run row contains identity, input,
-version, lease, committed counters, approval ids, tool timeout key/count and status; child rows
-contain `runId`, `tenantId` and `seq`. Provision tables/models before starting SQL adapters. Drizzle
-needs all four in `drizzleTables`; Prisma needs corresponding models. Use JSON columns for input,
-messages, chunks and tool input, a JSON approvalIds column on runs, string toolTimeoutKey and
-integer toolTimeouts columns on runs (initially empty and zero), a numeric stepChunkStart column on
-entries, 64-bit numeric timestamps, primary keys on `id`, and indexes on run
-status/leaseUntil/updatedAt, approval status/deadline and child runId/seq. Child rows also store the
-writer's `leaseVersion`; a custom `IAgentRunStore` must return it on each `AgentRunChunkBatch`,
-since it is the event-id epoch. A run row the store cannot decode is marked `failed` (`invalid-row`)
-by the sweep, and deleted with its children once past retention, so ill-formed rows cannot fill a
-sweep batch. `verify()` refuses missing native conditional update/delete support, and runs each
-sweep query once: an adapter that cannot serve one is refused at startup with `query-unsupported`.
-DynamoDB and Bigtable are refused that way, since they order by one sort key only and the sweep
-orders overdue approvals by deadline, then id. Backend query support and the idempotency
-transactional store's requirements both apply; this is not a claim that every backend can execute
-every query.
+## Tools
 
-Tool database writes through `call.unitOfWork` commit with their idempotency result. Outside API
-effects may repeat after a crash or a tool timeout before commit: pass `call.idempotencyKey` to the
-outside API. `within` conflicts leave the run for recovery; other idempotency failures fail it. A
-tool exception rolls back and becomes a value-free tool error. SDK tool input deltas are not
-retained. Truncated logs retain one `data-setu-log-truncated` marker, while connected clients still
-receive deltas.
+- **Input.** A tool's `inputSchema` is checked before the tool runs. The tool, `needsApproval` and a
+  function in `approval.tools` get the checked value, with its defaults and conversions, such as a
+  `Date` from `z.iso.datetime().transform((text) => new Date(text))`. A call that fails the check is
+  a failed tool, and the model sees that.
+- **Schema.** Every `inputSchema` must have a JSON Schema. `z.date()`, `z.bigint()`, `z.map()` and
+  `z.set()` have none, and the application does not start with them.
+- **Approval.** `approval.tools` maps a tool name to `true` or to `(input, run) => boolean`. A tool
+  without an entry uses its own `needsApproval`. When such a function throws, the run fails and the
+  tool does not run. The tool runs only with the value that a person or such a function saw. If the
+  schema later produces another one, the call fails and the tool does not run. A call that needs a
+  decision fails as a tool error, without asking anybody, when its value is not plain data: a
+  BigInt, `Map`, `Set`, class instance, `NaN` or `Infinity`. Dates and `undefined` properties are
+  allowed. Convert to such a type inside `execute`.
+- **Errors.** An error in a tool goes to the model as `Agent tool failed.` and the run goes on.
 
-Errors are shared from common: missing/cross-tenant 404, conflicting state 409, forbidden approval
-403, repeated decision 409, input bound 413 and unavailable store 503. Served details contain no
-provider messages or request values. Definition and lease errors are internal.
+### A tool can run twice
 
-A failed model call logs the original error's class and HTTP status hint at `warn` (for example,
-`QuotaExceededError` and 429). It never logs the provider message or inputs. An error chunk with no
-captured cause keeps the generic `Error` fallback.
+| The tool is                   | Database writes                                       | Runs again                                                                  |
+| ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
+| named in `transactionalTools` | commit together with the tool's result, or not at all | not after it committed                                                      |
+| any other tool                | are its own                                           | when its result was not stored: after a crash, an `app.stop()` or a timeout |
 
-Cancelling a replay stream aborts its pump and waits for the store read already in flight. It starts
-no new read after cancellation. A client disconnect does the same: the stream stays open until that
-read settles, so the request's cleanups run after it, and a request that is already aborted starts
-no read. The wait has no separate bound: configure a bound on the store, such as pg `query_timeout`,
-so response cleanup can finish.
+Both get the same `call.idempotencyKey` in `toolsContext` each time. Pass it to the service the tool
+calls, so that service can tell a repeat. A named tool writes through `call.unitOfWork`; reading
+that in another tool is an error that names the setting. A named tool's own `needsApproval` function
+is asked before the transaction starts: it gets no context when `toolsContext` reads
+`call.unitOfWork`.
+
+A tool that ignores its abort signal can still be working on the old instance while the new one
+starts it again.
+
+A named tool holds a database connection for as long as it runs. Name only tools that need it, and
+do not wait for slow services in them.
+
+### Tool timeouts
+
+The check of a tool's input and each function that decides on an approval get `timeouts.toolMs` too.
+A check that takes longer is a tool error. Such a function that takes longer fails the run with
+`execution-failed`, and `retry()` asks it again.
+
+`timeouts.toolMs` aborts the signal a tool gets and gives up on the call. A sweep tries again once
+the lease has run out, up to `toolAttempts` times (default 3); then the run fails with
+`tool-timeout`. A tool that ignores its signal may still be working when the next attempt starts.
+
+A named tool's transaction that is still open can commit after the run failed, and it holds a
+connection until it ends. Set a bound in the database: on PostgreSQL
+`idle_in_transaction_session_timeout` for a tool that hangs, and `statement_timeout` for a slow
+query.
+
+## How a run ends
+
+| `status`    | `error` or `finishReason`                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------ |
+| `completed` | `finishReason`: usually `stop`, `length`, `content-filter`, or `max-steps` when the steps were used up |
+| `failed`    | `error`: `execution-failed`, `tool-timeout`, `crash-limit`, `version-incompatible` or `invalid-row`    |
+| `cancelled` | none                                                                                                   |
+
+- **Retry.** `retry()` continues a failed run after its last finished step. A finished tool does not
+  run again, and an unfinished one gets the same key. The result of a named tool is kept a day
+  longer than `retentionMs`, at most 30 days; a run that no instance continues for longer than that
+  can run the tool again. Of two retries at the same moment one wins; the other gets a 409. A run
+  whose retention time is over cannot be retried.
+- **Clean stop.** `app.stop()` hands every active run back, and another instance continues it at its
+  next sweep. Only a run inside a named tool waits until its lease has run out.
+- **Crash.** Another instance takes the run over after `leaseMs` plus `maxClockSkewMs`. After
+  `maxCrashes` such takeovers without a finished step the run fails with `crash-limit`. A clean stop
+  does not count.
+
+A failed run and a failed tool are each one warning in the log, with the definition, the tool and
+the class of the error, and its HTTP status if it has one. A call whose input is refused while the
+model still answers is not logged; the model gets the reason. The message and the input are not
+logged, except the hint to name a tool in `transactionalTools`, which holds no values.
+
+## Storage
+
+`createDatabaseAgentRunStore({ entities?, database? })` uses the entities `AgentRun`,
+`AgentRunEntry`, `AgentRunChunks` and `AgentRunApproval`. Create their tables before the start.
+Drizzle needs all four in `drizzleTables`, Prisma needs a model for each.
+
+The database must support conditional updates and deletes and sorting by two fields; the plugin
+checks this at the start and refuses with `conditional-writes-unsupported` or `query-unsupported`.
+DynamoDB and Bigtable cannot do it.
+
+A run row that cannot be read is marked `failed` (`invalid-row`) by the sweep and deleted after its
+retention time.
+
+Refusals carry a status and a fixed text without values: 400 for input, a decision or list options
+that are not valid, 403 for a decision by someone who may see the run but not decide, 404 for a run
+that is not there, 409 for an action the run's state does not allow or a wrong identity in a method
+that ends in `As`, 413 for input that is too long, 503 for a store that does not answer.
+
+Cancelling a stream, or a client that disconnects, waits for the store read already under way. Set a
+bound on the store, such as `query_timeout` of pg, so the response can finish.
 
 ## Tables
 
@@ -173,12 +253,14 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   step_chunk_start integer NOT NULL,
   tool_timeout_key text NOT NULL,
   tool_timeouts integer NOT NULL,
+  crashes integer NOT NULL,
   cancel_requested boolean NOT NULL,
   error            text,
   created_at       bigint  NOT NULL,
   updated_at       bigint  NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_runs_status ON agent_runs (status, lease_until, updated_at);
+CREATE INDEX IF NOT EXISTS agent_runs_tenant_created ON agent_runs (tenant_id, created_at, id);
 
 CREATE TABLE IF NOT EXISTS agent_run_entries (
   id               text    PRIMARY KEY,
@@ -221,17 +303,20 @@ CREATE TABLE IF NOT EXISTS agent_run_approvals (
   lease_version bigint  NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_run_approvals_status ON agent_run_approvals (status, deadline);
+CREATE INDEX IF NOT EXISTS agent_run_approvals_tenant_pending
+  ON agent_run_approvals (tenant_id, status, deadline, id);
 CREATE INDEX IF NOT EXISTS agent_run_approvals_run ON agent_run_approvals (run_id, seq);
 ```
 
-- `agent_runs` holds the run row: identity, input, version, lease, committed counters, approval ids
-  and tool-timeout key/count, beside its status — the columns the sweep's status index orders.
+- `agent_runs` holds the run row: identity, input, version, lease, committed counters, approval ids,
+  tool-timeout key and count, and the crashes since the last finished step. The first index serves
+  the sweep, the second `list()`.
 - `agent_run_entries` holds one row per committed model entry (its rebuilt messages, finish reason
   and usage), ordered by `seq`.
 - `agent_run_chunks` holds retained UI-message chunks per batch (`seq`), including the
   `data-setu-log-truncated` marker.
 - `agent_run_approvals` holds pending and decided tool approvals with their deadline, decider and
-  reason — the deadline/status pair its first index orders for the sweep.
+  reason. The first index serves the sweep, the second `listApprovals()`.
 
 The three child tables and the run row all carry `lease_version`; a custom `IAgentRunStore` must
 return it, since it is the event-id epoch.

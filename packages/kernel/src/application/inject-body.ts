@@ -42,7 +42,8 @@ export interface CoercedInjectBody {
   /**
    * The content type to default to when the caller supplied none:
    * `application/x-www-form-urlencoded` for a `URLSearchParams`,
-   * `application/json` for a string or a plain object, a `Blob`'s own `type`
+   * `text/plain;charset=UTF-8` for a string, `application/json` for a plain
+   * object, a `Blob`'s own `type`
    * when that string is non-empty (matching the platform, whose
    * `new Request(url, { body: blob })` sets the header from it and omits it
    * when the blob has none), and NONE for a `Uint8Array` or an `ArrayBuffer`
@@ -72,7 +73,11 @@ export async function coerceInjectBody(body: InjectBody | undefined): Promise<Co
     return { bytes: undefined, defaultContentType: undefined };
   }
   if (typeof body === 'string') {
-    return { bytes: new TextEncoder().encode(body), defaultContentType: 'application/json' };
+    // As the platform sends it: text is not JSON unless the caller says so.
+    return {
+      bytes: new TextEncoder().encode(body),
+      defaultContentType: 'text/plain;charset=UTF-8',
+    };
   }
   if (body instanceof URLSearchParams) {
     return {
@@ -163,6 +168,7 @@ export class InjectedRequest implements IRequest {
   declare tenant?: ITenant;
   declare locale?: string;
   readonly #bodyBytes: Uint8Array | undefined;
+  readonly #maxBodyBytes: number | undefined;
   // The form read is memoized like `json()`'s: the in-flight promise is
   // cached (a rejection with it), so two middleware reading the same
   // injected body trigger one parse, and a body that is not a form keeps
@@ -172,11 +178,11 @@ export class InjectedRequest implements IRequest {
   #taken: Promise<Uint8Array | undefined> | undefined;
   // A stream takes the body, as it does on a served request.
   #streamed = false;
-  // The route's body limit, as the kernel assigned it. An injected request has
-  // no server bound, so the effective bound is the route's alone; a later
-  // assignment can only lower it.
+  // The body limit as a served request keeps it: the first assignment replaces the
+  // adapter's bound with the route's, a later one can only lower it.
   #routeLimit: number | undefined;
   #effective: number | undefined;
+  #assigned = false;
 
   /**
    * @param method - The request method
@@ -186,6 +192,7 @@ export class InjectedRequest implements IRequest {
    * @param ip - The caller-supplied client address, if any
    * @param raw - The web `Request` the handler may inspect, if it could be built
    * @param signal - The request cancellation signal, when supplied
+   * @param maxBodyBytes - The bound the HTTP adapter puts on a served body
    */
   constructor(
     method: HttpMethod,
@@ -195,6 +202,7 @@ export class InjectedRequest implements IRequest {
     ip: string | undefined,
     raw: Request | undefined,
     signal?: AbortSignal,
+    maxBodyBytes?: number,
   ) {
     // Guarded on the prototype like the runtime's served request, so an
     // injected and a served request guard identity the same way. Installed by
@@ -204,6 +212,8 @@ export class InjectedRequest implements IRequest {
     this.url = url;
     this.headers = headers;
     this.#bodyBytes = bodyBytes;
+    this.#maxBodyBytes = maxBodyBytes;
+    this.#effective = maxBodyBytes;
     if (ip !== undefined) (this as { ip?: string }).ip = ip;
     if (raw !== undefined) (this as { raw?: Request }).raw = raw;
     if (signal !== undefined) (this as { signal?: AbortSignal }).signal = signal;
@@ -219,12 +229,14 @@ export class InjectedRequest implements IRequest {
   }
 
   /**
-   * Records the route's body limit. The first assignment sets the bound; a
-   * later one can only lower it, so a version change mid-request never widens
-   * what the body may be.
+   * Records the route's body limit. The first assignment replaces the adapter's
+   * bound; a later one can only lower it, so a version change mid-request never
+   * widens what the body may be.
    */
   set routeMaxBodyBytes(value: number | undefined) {
-    this.#effective = lowerBound(this.#effective, value);
+    const incoming = value ?? this.#maxBodyBytes;
+    this.#effective = this.#assigned ? lowerBound(this.#effective, incoming) : incoming;
+    this.#assigned = true;
     this.#routeLimit = value;
   }
 
@@ -251,8 +263,8 @@ export class InjectedRequest implements IRequest {
   }
 
   /**
-   * The body as a stream (see `IRequest.bodyStream`); the route's bound applies
-   * without `maxBytes`, and an injected request has no server bound.
+   * The body as a stream (see `IRequest.bodyStream`), bounded by `maxBytes`, else
+   * by the route's limit, else by the adapter's.
    */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
@@ -261,28 +273,36 @@ export class InjectedRequest implements IRequest {
         ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
         : this.#effective === undefined
           ? {}
-          : { maxBytes: this.#effective, limitName: ROUTE_LIMIT_NAME };
-    const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
+          : { maxBytes: this.#effective, ...this.#namedLimit() };
+    // After a buffered read the stream has that read's outcome, a refusal included.
+    const source = (this.#taken ?? Promise.resolve(this.#bodyBytes)).then(
+      (bytes) => bytes ?? new Uint8Array(0),
+    );
+    // The stream reports the refusal when it is read; on a stream nobody reads it
+    // would be an unhandled rejection.
+    source.catch(() => {});
+    const stream = boundedBodyStream(source, bound);
     this.#streamed = this.#taken === undefined;
     return stream;
   }
 
-  /** The body for a buffered read, refused once a stream has taken it. */
+  /** The body for a buffered read, refused once a stream has taken it or past the adapter's bound. */
   #take(): Promise<Uint8Array | undefined> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
     this.#taken ??= this.#checked();
     return this.#taken;
   }
 
+  /** Names the route as the source of the bound, when it is not the adapter's own. */
+  #namedLimit(): { readonly limitName?: string } {
+    return this.#effective === this.#maxBodyBytes ? {} : { limitName: ROUTE_LIMIT_NAME };
+  }
+
   /** The body under the bound in force at the first read, as when a socket is read. */
   #checked(): Promise<Uint8Array | undefined> {
     const bound = this.#effective;
-    if (
-      bound !== undefined &&
-      this.#bodyBytes !== undefined &&
-      this.#bodyBytes.byteLength > bound
-    ) {
-      return Promise.reject(new RequestBodyTooLargeError(bound, ROUTE_LIMIT_NAME));
+    if (bound !== undefined && (this.#bodyBytes?.byteLength ?? 0) > bound) {
+      return Promise.reject(new RequestBodyTooLargeError(bound, this.#namedLimit().limitName));
     }
     return Promise.resolve(this.#bodyBytes);
   }

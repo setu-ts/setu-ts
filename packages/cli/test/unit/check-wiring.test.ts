@@ -319,6 +319,25 @@ it('reports every always-registered starter arm duplicated by a hand registratio
   }
 });
 
+it.each(['health', 'metrics', 'openapi'])(
+  'accepts a hand registration beside %s: false, but not beside its default',
+  async (arm) => {
+    const [pkg] = [...STARTER_ARMS[0]!.arms].find(([, name]) => name === arm)!;
+    const symbol = STARTER_ARM_FACTORIES.get(pkg)!;
+    for (const [value, expected] of [
+      ['false', 0],
+      ['undefined', 1],
+      ['{}', 1],
+    ] as const) {
+      const source =
+        `import { createRestApp } from '@setu-ts/rest-starter';\n` +
+        `import { ${symbol} } from '@setu-ts/${pkg}';\n` +
+        `const app = createRestApp({ ${arm}: ${value} });\napp.register(${symbol}());`;
+      expect(await duplicates(source), value).toHaveLength(expected);
+    }
+  },
+);
+
 it('reports a hand registration only when a gated starter arm is set', async () => {
   for (const [options, expected] of [
     ['{ database: {} }', 1],

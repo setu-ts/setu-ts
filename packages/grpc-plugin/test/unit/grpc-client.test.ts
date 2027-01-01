@@ -19,6 +19,7 @@ import type {
 
 import {
   CLIENT_DEFAULTS,
+  DEFAULT_CALL_TIMEOUT_MS,
   CLIENT_IDLE_TIMEOUT_MS,
   CLIENT_MAX_SESSION_MEMORY_MB,
   GrpcClients,
@@ -476,6 +477,17 @@ describe('validateClientOptions', () => {
       validateClientOptions({ basePath: '', timeoutMs: 2_147_483_647 }, 'x'),
     ).not.toThrow();
     expect(() =>
+      validateClientOptions(
+        {
+          basePath: '/',
+          timeoutMs: 0,
+          pingIntervalMs: 1000,
+          tls: { ca: ['a', new Uint8Array([1])], cert: 'c', key: 'k', serverName: 's' },
+        },
+        'x',
+      ),
+    ).not.toThrow();
+    expect(() =>
       validateClientOptions({ protocol: 'grpc-web', httpVersion: '1.1' }, 'x'),
     ).not.toThrow();
   });
@@ -498,13 +510,44 @@ describe('validateClientOptions', () => {
       "where: protocol must be 'connect', 'grpc' or 'grpc-web', received \"rest\"",
     ],
     [{ httpVersion: '3' }, "where: httpVersion must be '2' or '1.1', received \"3\""],
-    [{ timeoutMs: 0 }, 'where: timeoutMs must be an integer from 1 to 2147483647, received 0'],
-    [{ timeoutMs: 1.5 }, 'where: timeoutMs must be an integer from 1 to 2147483647, received 1.5'],
+    [
+      { timeoutMs: -1 },
+      'where: timeoutMs must be an integer from 0 (no limit) to 2147483647, received -1',
+    ],
+    [
+      { timeoutMs: NaN },
+      'where: timeoutMs must be an integer from 0 (no limit) to 2147483647, received NaN',
+    ],
+    [
+      { timeoutMs: 1.5 },
+      'where: timeoutMs must be an integer from 0 (no limit) to 2147483647, received 1.5',
+    ],
     [
       { timeoutMs: 2_147_483_648 },
-      'where: timeoutMs must be an integer from 1 to 2147483647, received 2147483648',
+      'where: timeoutMs must be an integer from 0 (no limit) to 2147483647, received 2147483648',
     ],
     [{ protocol: 'grpc', httpVersion: '1.1' }, "where: protocol 'grpc' needs httpVersion '2'"],
+    [
+      { timeout: 5 },
+      'where: "timeout" is not an option; use one of basePath, protocol, httpVersion, timeoutMs, interceptors, pingIntervalMs, tls',
+    ],
+    [
+      { pingIntervalMs: 999 },
+      'where: pingIntervalMs must be an integer from 1000 to 2147483647, received 999',
+    ],
+    [{ pingIntervalMs: 5000, httpVersion: '1.1' }, "where: pingIntervalMs needs httpVersion '2'"],
+    [
+      { tls: { certificate: 'x' } },
+      'where: tls: "certificate" is not an option; use one of ca, cert, key, serverName',
+    ],
+    [{ tls: { ca: [] } }, 'where: tls.ca must be a PEM certificate, or a list of them'],
+    [{ tls: { ca: 7 } }, 'where: tls.ca must be a PEM certificate, or a list of them'],
+    [{ tls: { cert: 'x' } }, 'where: tls: cert and key belong together; set both or neither'],
+    [{ tls: { cert: 'x', key: '' } }, 'where: tls: cert and key must be PEM text or bytes'],
+    [
+      { tls: { serverName: '' } },
+      "where: tls.serverName must be the name in the server's certificate",
+    ],
   ])('refuses %j', (options, message) => {
     expect(() => validateClientOptions(options as never, 'where')).toThrow(new TypeError(message));
   });
@@ -612,7 +655,6 @@ describe('GrpcClients', () => {
       baseUrl: 'http://127.0.0.1:3410',
       httpVersion: '2',
       useBinaryFormat: true,
-      defaultTimeoutMs: CLIENT_DEFAULTS.timeoutMs,
       readMaxBytes: 4 * 1024 * 1024,
     });
     expect(node.built[0]!.options['sessionManager']).toBeDefined();
@@ -623,9 +665,40 @@ describe('GrpcClients', () => {
       basePath: '',
       protocol: 'connect',
       httpVersion: '2',
-      timeoutMs: 5000,
       interceptors: [],
     });
+  });
+
+  it('reads a base path of / as none', async () => {
+    const { clients: c, node } = clients();
+    await call(c.client(BILLING, 'http://h:1', { basePath: '/' }));
+    expect(node.built[0]!.options['baseUrl']).toBe('http://h:1');
+  });
+
+  // What the client is given · what a call is given · the limit of a call with
+  // one answer · the limit of a stream. `0` is no limit.
+  it.each([
+    [undefined, undefined, DEFAULT_CALL_TIMEOUT_MS, 0],
+    [250, undefined, 250, 250],
+    [0, undefined, 0, 0],
+    [250, 40, 40, 40],
+    [250, 0, 0, 0],
+    // Time that has run out ends the call at once, it never lifts the limit.
+    [250, -1, 1, 1],
+    [undefined, -Infinity, 1, 1],
+    // No number is no limit of its own.
+    [250, NaN, 250, 250],
+    [250, null, 250, 250],
+    [undefined, '40', DEFAULT_CALL_TIMEOUT_MS, 0],
+  ])('client %s, call %s: one answer %s, a stream %s', async (set, own, unary, streamed) => {
+    const { clients: c, node } = clients();
+    const client = c.client(BILLING, 'http://h:1', set === undefined ? {} : { timeoutMs: set }) as {
+      transport: ClientTransportLike;
+    };
+    const none = (async function* () {})();
+    await client.transport.unary({}, undefined, own as number, undefined, {});
+    await client.transport.stream({}, undefined, own as number, undefined, none);
+    expect(node.built[0]!.calls.map(({ timeoutMs }) => timeoutMs ?? 0)).toEqual([unary, streamed]);
   });
 
   it('per-call options override the per-target entry, which overrides the defaults', async () => {
@@ -637,7 +710,6 @@ describe('GrpcClients', () => {
     expect(node.built[0]!.options).toMatchObject({
       baseUrl: 'http://h:1/grpc',
       httpVersion: '1.1',
-      defaultTimeoutMs: 250,
     });
     expect(node.built[0]!.options['sessionManager']).toBeUndefined();
     expect(node.sessions).toEqual([]);
@@ -653,7 +725,6 @@ describe('GrpcClients', () => {
     expect(node.built[0]!.kind).toBe('grpc-web');
     expect(node.built[0]!.options).toMatchObject({
       baseUrl: 'http://h:1',
-      defaultTimeoutMs: 5000,
     });
   });
 
@@ -1237,6 +1308,26 @@ describe('refused streams (REFUSED_STREAM)', () => {
     ]);
   });
 
+  it('sends the second try to another instance, and to the same one when there is no other', async () => {
+    for (const [picks, sent] of [
+      [
+        ['a', 'a', 'a', 'b'],
+        ['a', 'b'],
+      ],
+      [['a'], ['a', 'a']],
+    ] as const) {
+      const port = { a: 1, b: 2 };
+      const discovery = fakeDiscovery(picks.map((id) => instance(id, port[id])));
+      const results = [() => Promise.reject(nodeRefusal()), () => Promise.resolve('ok')];
+      const { clients: c } = clients(
+        { discovery: () => discovery },
+        fakeNode(() => results.shift()!()),
+      );
+      expect(await call(c.client(BILLING, 'billing'))).toBe('ok');
+      expect(discovery.reports.map(([id]) => id)).toEqual(sent);
+    }
+  });
+
   it('a second refusal rejects as Unavailable, keeping the original as its cause', async () => {
     const discovery = fakeDiscovery([instance('a', 1)]);
     const refusal = nodeRefusal();
@@ -1431,10 +1522,10 @@ describe('review fixes (M139b)', () => {
     results.push(() => Promise.reject(nodeRefusal()));
     const { clients: e } = clients({ clock: () => now }, unbounded);
     expect(await call(e.client(BILLING, 'http://h:1'))).toBe('ok');
-    // No per-call deadline: the configured one the transport applied, less what was used.
+    // No per-call deadline: the default of a call with one answer, less what was used.
     expect(unbounded.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([
-      undefined,
-      CLIENT_DEFAULTS.timeoutMs,
+      DEFAULT_CALL_TIMEOUT_MS,
+      DEFAULT_CALL_TIMEOUT_MS,
     ]);
 
     const configured = fakeNode(() =>
@@ -1446,7 +1537,7 @@ describe('review fixes (M139b)', () => {
     });
     const { clients: f } = clients({ clock: () => now }, configured);
     expect(await call(f.client(BILLING, 'http://h:1', { timeoutMs: 500 }))).toBe('ok');
-    expect(configured.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([undefined, 470]);
+    expect(configured.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([500, 470]);
 
     const configuredSpent = fakeNode(() => {
       now += 600;
@@ -1458,8 +1549,12 @@ describe('review fixes (M139b)', () => {
     );
     expect(configuredSpent.built[0]!.calls).toHaveLength(1);
 
-    // timeoutMs <= 0 is Connect's "no deadline": retried with none, however long it took.
-    for (const none of [0, -1]) {
+    // Zero is "no limit": sent again with none, however long it took. A negative
+    // time is one that is over: sent once, with the shortest limit there is.
+    for (const [given, sent] of [
+      [0, [0, 0]],
+      [-1, [1]],
+    ] as const) {
       const noDeadline = fakeNode(() =>
         results.length > 0 ? results.shift()!() : Promise.resolve('ok'),
       );
@@ -1468,8 +1563,12 @@ describe('review fixes (M139b)', () => {
         return Promise.reject(nodeRefusal());
       });
       const { clients: h } = clients({ clock: () => now }, noDeadline);
-      expect(await call(h.client(BILLING, 'http://h:1'), undefined, none)).toBe('ok');
-      expect(noDeadline.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([none, none]);
+      const outcome = await call(h.client(BILLING, 'http://h:1'), undefined, given).catch(
+        (error: unknown) => error,
+      );
+      if (given === 0) expect(outcome).toBe('ok');
+      else expect(outcome).toBeInstanceOf(FakeUnavailableError);
+      expect(noDeadline.built[0]!.calls.map((x) => x.timeoutMs)).toEqual(sent);
     }
   });
 });
@@ -1648,7 +1747,7 @@ describe('retry-hint marking on the delegate transport', () => {
         (e: unknown) => e,
       );
       expect(rejection).toBe(refusal);
-      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
     } finally {
       c.close();
     }
@@ -1669,11 +1768,10 @@ describe('retry-hint marking on the delegate transport', () => {
     }
   });
 
-  it('leaves a non-wire Aborted (a transport reset) unmarked', async () => {
+  it('marks a non-wire Aborted (a transport reset) false', async () => {
     // connect-node reports a connection the server dropped mid-call as a
-    // Connect `Aborted` — a CODE, but not a server answer. The code table is
-    // about answers, so a transport fault keeps the answer an unmarked error
-    // always got: the retry may repeat it.
+    // Connect `Aborted` — a code, but not a server answer. The server
+    // may have done the work, so the default retry must not repeat it.
     const reset = new FakeAbortedError('[aborted] read ECONNRESET');
     const { clients: c } = clients(
       {},
@@ -1682,7 +1780,7 @@ describe('retry-hint marking on the delegate transport', () => {
     try {
       const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
       expect(rejection).toBe(reset);
-      expect(retryHintOf(rejection)).toBeUndefined();
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
     } finally {
       c.close();
     }

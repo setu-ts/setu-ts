@@ -122,6 +122,12 @@ export interface CliDependencies {
    * empty, or `0`/`false` in any letter case.
    */
   readonly ask?: Prompter;
+  /**
+   * Reads one secret without showing it, for `setu credentials set`: hidden in a terminal,
+   * from standard input otherwise. Absent, that command refuses.
+   * @since 0.15.0
+   */
+  readonly readSecret?: (message: string, signal?: AbortSignal) => Promise<string | null>;
   /** Cooperative interruption signal supplied by the process boundary. */
   readonly interrupt?: AbortSignal;
   /** Downloads version-tagged example files; defaults to globalThis.fetch. */
@@ -214,6 +220,7 @@ function printHelp(log: (message: string) => void): void {
   log(`  client                         Generate or check the typed API client`);
   log(`  types                          Generate or check the route names urlFor accepts`);
   log(`  credentials init               Create an encrypted credentials file and its key`);
+  log(`  credentials set <NAME>         Store one value in the encrypted credentials file`);
   log(`  sync                           Regenerate CLI-managed project and workspace files`);
   log(`  agents                         Write or check this project's AGENTS.md brief`);
   log(`  adopt                          Convert this project into a workspace`);

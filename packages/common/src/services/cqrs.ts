@@ -88,10 +88,17 @@ export interface IPipelineBehavior<TRequest extends CqrsRequest = CqrsRequest, T
    * Wraps the next handler in the pipeline.
    *
    * @param request - The request being handled
-   * @param next - The next handler (or terminal handler)
+   * @param next - The next handler (or terminal handler). Each call runs it
+   * again, so a behavior can retry; return without calling it to skip it
+   * @param kind - `'command'` or `'query'`: which bus runs the request. The
+   * framework always passes it (since 0.15.0)
    * @returns The result (sync or async)
    */
-  handle(request: TRequest, next: () => Promise<TResult>): TResult | Promise<TResult>;
+  handle(
+    request: TRequest,
+    next: () => Promise<TResult>,
+    kind?: 'command' | 'query',
+  ): TResult | Promise<TResult>;
 }
 
 /**

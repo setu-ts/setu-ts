@@ -33,6 +33,13 @@ export interface TaskPoolOptions {
    */
   readonly taskTimeoutMs?: number;
   /**
+   * Memory limit of each worker in this pool, in megabytes; overrides the
+   * plugin `maxMemoryMb`. A whole number of at least 16; anything else throws
+   * at construction.
+   * @since 0.15.0
+   */
+  readonly maxMemoryMb?: number;
+  /**
    * The name this pool goes by outside the process: the `task_module` label on
    * `/metrics` and `task` in the `/health` payload. Defaults to the module's
    * file name without its extension (`resize-image` for
@@ -76,8 +83,11 @@ export interface WorkerPoolPluginOptions {
    */
   readonly defaultPoolSize?: number;
   /**
-   * Default pending-queue bound per pool. Defaults to 1024. A whole number of
-   * at least 0, or `Infinity`; anything else throws at construction.
+   * How many tasks may wait for a worker, per pool. Defaults to 1024. A task
+   * that an idle, starting or startable worker will take does not count, so
+   * with `0` a task runs when a worker is free and is refused otherwise. A
+   * whole number of at least 0, or `Infinity`; anything else throws at
+   * construction.
    */
   readonly maxQueue?: number;
   /**
@@ -89,6 +99,18 @@ export interface WorkerPoolPluginOptions {
    * timeout or firing it at once.
    */
   readonly taskTimeoutMs?: number;
+  /**
+   * Memory limit of each worker, in megabytes; no limit by default. It covers
+   * the worker's JavaScript heap, not the bytes of buffers. A worker that
+   * needs more ends, its task rejects with `WorkerTaskError` and the pool
+   * replaces it. Applied on Node, unless Node was started with a heap size
+   * flag such as `--max-old-space-size`; Deno and Bun have no such limit. The
+   * plugin warns at start when it is not applied. One very large allocation can still end the
+   * whole process, so this is no protection against untrusted input. A whole
+   * number of at least 16; anything else throws at construction.
+   * @since 0.15.0
+   */
+  readonly maxMemoryMb?: number;
   /**
    * Per-task-module overrides, keyed by the specifier passed to `run()`. A
    * plain object whose keys are non-empty text; anything else throws at

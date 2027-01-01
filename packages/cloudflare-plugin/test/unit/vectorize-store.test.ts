@@ -134,6 +134,33 @@ describe('VectorizeVectorStore', () => {
     expect(index.vectors.size).toBe(1);
   });
 
+  it('refuses stored text that takes a record over 10 KiB, content and metadata together', async () => {
+    const index = fakeIndex();
+    const store = new VectorizeVectorStore({ index });
+    await store.open(runtime);
+    const storedSpec: VectorCollectionSpec = Object.freeze({
+      ...spec,
+      stored: Object.freeze({ title: 'string' }),
+    });
+    await store.ensureCollection(storedSpec);
+    await expect(
+      store.upsert(storedSpec, 't', [
+        {
+          id: 'big',
+          vector: [1, 0],
+          content: 'x'.repeat(8192),
+          metadata: { title: 'y'.repeat(2048) },
+        },
+      ]),
+    ).rejects.toThrow("record 'big' has more than 10240 bytes of metadata");
+    expect(index.vectors.size).toBe(0);
+    await store.upsert(storedSpec, 't', [
+      { id: 'fits', vector: [1, 0], metadata: { title: 'y'.repeat(2048) } },
+    ]);
+    expect(index.vectors.size).toBe(1);
+    expect([...index.vectors.values()][0]!.metadata).toMatchObject({ title: 'y'.repeat(2048) });
+  });
+
   it('serves one collection: a second name is refused at ensure and on every data call', async () => {
     const { store, index } = await opened();
     const notes: VectorCollectionSpec = { ...spec, name: 'notes' };
@@ -211,6 +238,23 @@ describe('VectorizeVectorStore', () => {
     expect(
       (await store.query(spec, 't', { vector: [1, 0], topK: 5, minScore: 0.5 })).map((m) => m.id),
     ).toEqual(['a', 'b']);
+  });
+
+  it('keeps an identical vector at minScore 1 when its score is rounded down', async () => {
+    const index = fakeIndex();
+    const { store } = await opened({
+      ...index,
+      async query() {
+        return {
+          matches: [
+            { id: 'a', score: 0.99999994, metadata: { _id: 'a' } },
+            { id: 'b', score: 0.9999, metadata: { _id: 'b' } },
+          ],
+        };
+      },
+    } as typeof index);
+    const found = await store.query(spec, 't', { vector: [1, 0], topK: 5, minScore: 1 });
+    expect(found.map((m) => m.id)).toEqual(['a']);
   });
 
   it('falls back to the stored id when metadata lacks one', async () => {

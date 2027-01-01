@@ -162,6 +162,8 @@ export class ResponseBuilder implements IResponse {
   #headers: Headers | undefined;
   /** The framework's own content type, which a later body write replaces; `undefined` for none. */
   #builderContentType: string | undefined;
+  /** The target the last `redirect()` wrote, which an error answer does not keep. */
+  #redirectLocation: string | undefined;
   #responseInit: TerminalResponseInit | undefined;
   #initHeaderName: string | undefined;
   #body: Uint8Array | string | ReadableStream<Uint8Array> | null = null;
@@ -227,13 +229,13 @@ export class ResponseBuilder implements IResponse {
 
   header(name: string, value: string): IResponse {
     this.#materializeHeaders().set(name, value);
-    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
+    this.#callerWrote(name.toLowerCase());
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#materializeHeaders().append(name, value);
-    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
+    this.#callerWrote(name.toLowerCase());
     return this;
   }
 
@@ -250,7 +252,8 @@ export class ResponseBuilder implements IResponse {
     if (template !== undefined && this.#headers === undefined && this.#responseInit === undefined) {
       // Each response gets its own copy; the template itself is never exposed.
       this.#headers = new Headers(template);
-      if (template.has('content-type')) this.#builderContentType = undefined;
+      for (const name of ['content-type', 'location'])
+        if (template.has(name)) this.#callerWrote(name);
       return this;
     }
     const staged = template ?? new Headers();
@@ -260,13 +263,14 @@ export class ResponseBuilder implements IResponse {
       // headers, so the common call allocates one Headers, as it did before.
       if (this.#headers === undefined && this.#responseInit === undefined) {
         this.#headers = staged;
-        if (staged.has('content-type')) this.#builderContentType = undefined;
+        for (const name of ['content-type', 'location'])
+          if (staged.has(name)) this.#callerWrote(name);
         return this;
       }
     }
     const destination = this.#materializeHeaders();
     staged.forEach((value, name) => destination.set(name, value));
-    if (staged.has('content-type')) this.#builderContentType = undefined;
+    for (const name of ['content-type', 'location']) if (staged.has(name)) this.#callerWrote(name);
     return this;
   }
 
@@ -300,7 +304,8 @@ export class ResponseBuilder implements IResponse {
   /**
    * Removes the headers that describe the body this builder was holding, so an
    * error answer written over an earlier (or attempted) body cannot keep them.
-   * A `private` cache policy is reduced to plain `private`.
+   * A `private` cache policy is reduced to plain `private`, and the target of a
+   * `redirect()` goes too.
    * Kernel-internal: not on `IResponse`; the error writers reach it duck-typed,
    * exactly as they reach {@linkcode ResponseBuilder.writeUnshapedJson}.
    *
@@ -312,7 +317,7 @@ export class ResponseBuilder implements IResponse {
       const held: [string, string][] = [];
       this.#headers.forEach((value, name) => held.push([name, value]));
       for (const [name, value] of held) {
-        const kept = keptOnError(name, value);
+        const kept = this.#keptOnError(name, value);
         if (kept === undefined) {
           if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
           this.#headers.delete(name);
@@ -326,7 +331,7 @@ export class ResponseBuilder implements IResponse {
     if (init === undefined) return;
     for (const [name, value] of Object.entries(init.headers)) {
       // The builder writes only a content type or a location here, never a cache policy.
-      if (keptOnError(name, value) === undefined) {
+      if (this.#keptOnError(name, value) === undefined) {
         if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
         this.#responseInit = undefined;
         this.#initHeaderName = undefined;
@@ -362,6 +367,7 @@ export class ResponseBuilder implements IResponse {
     answer.#status = this.#status;
     answer.#headers = this.#headers === undefined ? undefined : new Headers(this.#headers);
     answer.#builderContentType = this.#builderContentType;
+    answer.#redirectLocation = this.#redirectLocation;
     answer.#responseInit = this.#responseInit;
     answer.#initHeaderName = this.#initHeaderName;
     answer.#body = this.#body;
@@ -437,6 +443,7 @@ export class ResponseBuilder implements IResponse {
     assertStatusCode(status);
     const location = encodeRedirectLocation(url);
     this.#setBuiltInHeader('location', location, responseInit({ location }));
+    this.#redirectLocation = location;
     this.#replaceStream();
     this.#status = status;
     this.#body = null;
@@ -572,6 +579,22 @@ export class ResponseBuilder implements IResponse {
     return { headers: { ...init.headers } };
   }
 
+  /**
+   * Adds the request's id as the finished answer leaves the kernel, unless the
+   * application set that header.
+   *
+   * @internal
+   */
+  addRequestId(id: string): void {
+    if (this.#headers !== undefined) {
+      if (!this.#headers.has('x-request-id')) this.#headers.set('x-request-id', id);
+      return;
+    }
+    // Still the plain init a native server takes without a `Headers` object.
+    this.#responseInit = { headers: { ...this.#responseInit?.headers, 'x-request-id': id } };
+    this.#initHeaderName = undefined;
+  }
+
   /** The content type currently held, without materializing native Headers. */
   #presentContentType(): string | undefined {
     if (this.#headers !== undefined) return this.#headers.get('content-type') ?? undefined;
@@ -588,6 +611,18 @@ export class ResponseBuilder implements IResponse {
     if (!force && present !== undefined && present !== this.#builderContentType) return;
     this.#setBuiltInHeader('content-type', value, init);
     this.#builderContentType = value;
+  }
+
+  /** Records that the application wrote a header, so it no longer counts as the framework's own. */
+  #callerWrote(name: string): void {
+    if (name === 'content-type') this.#builderContentType = undefined;
+    else if (name === 'location') this.#redirectLocation = undefined;
+  }
+
+  /** The value a header keeps on an error answer; the target `redirect()` wrote is dropped. */
+  #keptOnError(name: string, value: string): string | undefined {
+    if (name.toLowerCase() === 'location' && value === this.#redirectLocation) return undefined;
+    return keptOnError(name, value);
   }
 
   /** Writes one built-in header without materializing native Headers where possible. */

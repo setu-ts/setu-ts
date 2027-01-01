@@ -52,9 +52,9 @@ export function createOrderPlacedEventHandler(): OrderPlacedEventHandler {
 ## Behaviour the types do not show
 
 - Dispatch defaults to `async: false`: handlers run in subscription order and publishing awaits
-  them. With `async: true`, publishing does not await completion. A publish reaches the handlers
-  subscribed when it was called; changes during dispatch apply from the next one.
-- Handler failures go to `errorHandler`; by default it logs when a logger exists.
+  them. With `async: true`, publishing does not await them, but a stop does. A publish reaches the
+  handlers subscribed when it was called; changes during dispatch apply from the next one.
+- Handler failures go to `errorHandler`; by default they are logged.
 - The bus is process-local. Use `@OnEvent(type)` from @setu-ts/decorator-plugin with
   `DecoratorPlugin({ ingress })` for class-based handlers.
 - A handler factory may take `services`; factories resolve at `onInit`, after capabilities register.

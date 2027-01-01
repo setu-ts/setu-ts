@@ -653,4 +653,14 @@ describe('the email pattern Zod writes by itself', () => {
     expect(new ZodToOpenApi().transform(z4.email({ pattern: /@example\.com$/ }))).toEqual(schema);
     expect(new ZodToOpenApi().transform(withJsonSchema({ ...schema }))).toEqual(schema);
   });
+
+  it("keeps a format of its own beside Zod's pattern", () => {
+    const { pattern } = z4.toJSONSchema(z4.email());
+    const schema = { type: 'string', format: 'work-email', pattern };
+    expect(new ZodToOpenApi().transform(withJsonSchema({ ...schema }))).toEqual(schema);
+    expect(new ZodToOpenApi().transform(withJsonSchema({ type: 'string', pattern }))).toEqual({
+      type: 'string',
+      format: 'email',
+    });
+  });
 });

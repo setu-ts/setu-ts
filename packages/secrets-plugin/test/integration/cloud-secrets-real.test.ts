@@ -16,9 +16,9 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { SecretProviderUnavailableError } from '../../src/errors.ts';
-import { AwsKmsProvider } from '../../src/providers/aws-kms.ts';
-import type { AwsSdkModule } from '../../src/providers/aws-kms.ts';
-import { adaptAwsModule } from '../../src/providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../../src/providers/aws-secrets-manager.ts';
+import type { AwsSdkModule } from '../../src/providers/aws-secrets-manager.ts';
+import { adaptAwsModule } from '../../src/providers/aws-secrets-manager.ts';
 import { GcpSecretManagerProvider } from '../../src/providers/gcp-secret-manager.ts';
 import type { GcpSdkModule } from '../../src/providers/gcp-secret-manager.ts';
 import { adaptGcpModule } from '../../src/providers/gcp-secret-manager.ts';
@@ -78,11 +78,11 @@ async function expectUnavailableWithin(
   expect(performance.now() - started).toBeLessThan(limitMs);
 }
 
-describe('aws-kms on the real SDK (V13-216, V13-217)', () => {
+describe('aws-secrets-manager on the real SDK', () => {
   const base = { region: 'us-east-1', accessKeyId: 'k', secretAccessKey: 's' } as const;
 
   it('a hung endpoint is a 503 within the bound, for get and set', async () => {
-    const provider = new AwsKmsProvider({
+    const provider = new AwsSecretsManagerProvider({
       ...base,
       endpoint: `http://127.0.0.1:${port}`,
       requestTimeoutMs: BOUND_MS,
@@ -94,13 +94,13 @@ describe('aws-kms on the real SDK (V13-216, V13-217)', () => {
   });
 
   it('a refused endpoint is a 503', async () => {
-    const provider = new AwsKmsProvider({ ...base, endpoint: 'http://127.0.0.1:1' });
+    const provider = new AwsSecretsManagerProvider({ ...base, endpoint: 'http://127.0.0.1:1' });
     await provider.connect();
     await expectUnavailableWithin(() => provider.get('s'), 30_000);
   });
 });
 
-describe('gcp on the real SDK (V13-216, V13-217)', () => {
+describe('gcp on the real SDK', () => {
   it('a hung endpoint is a 503 within the bound', async () => {
     const provider = new GcpSecretManagerProvider({
       projectId: 'p',
@@ -123,7 +123,7 @@ describe('gcp on the real SDK (V13-216, V13-217)', () => {
   }, 20_000);
 });
 
-describe('azure on the real SDK (V13-216, V13-217)', () => {
+describe('azure on the real SDK', () => {
   it('a hung vault is a 503 within the bound', async () => {
     const provider = new AzureKeyVaultProvider({
       vaultUrl: `https://127.0.0.1:${port}`,
@@ -146,7 +146,7 @@ describe('azure on the real SDK (V13-216, V13-217)', () => {
 
 describe('construction refuses an out-of-range bound', () => {
   it('on all three arms', () => {
-    expect(() => new AwsKmsProvider({ requestTimeoutMs: -1 })).toThrow(RangeError);
+    expect(() => new AwsSecretsManagerProvider({ requestTimeoutMs: -1 })).toThrow(RangeError);
     expect(() => new GcpSecretManagerProvider({ requestTimeoutMs: Number.NaN })).toThrow(
       RangeError,
     );
@@ -264,7 +264,7 @@ describe('the adapted clients probe without reading a value (V13-215)', () => {
 
 describe('an injected client is bounded and classified too', () => {
   it('a never-settling facade is a 503 within the bound; a refusal names the provider', async () => {
-    const provider = new AwsKmsProvider({
+    const provider = new AwsSecretsManagerProvider({
       requestTimeoutMs: 50,
       client: {
         getSecretValue: () => new Promise<null>(() => undefined),
@@ -273,7 +273,9 @@ describe('an injected client is bounded and classified too', () => {
     });
     await provider.connect();
     await expectUnavailableWithin(() => provider.get('s'), 3000);
-    await expect(provider.set('s', 'v')).rejects.toThrow('AwsKmsProvider set failed: AccessDenied');
+    await expect(provider.set('s', 'v')).rejects.toThrow(
+      'AwsSecretsManagerProvider set failed: AccessDenied',
+    );
     expect(provider.isHealthy).toBeUndefined();
   });
 });

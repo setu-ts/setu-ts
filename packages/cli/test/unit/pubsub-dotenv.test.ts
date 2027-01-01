@@ -114,7 +114,7 @@ it.each(['node', 'bun', 'deno'])(
 );
 
 it.each(['node', 'bun', 'deno', 'cloudflare-workers'] as const)(
-  'V13-143 start and test scripts agree on the dotenv fragment for %s',
+  'loads the dotenv file in the start scripts and never in the test scripts for %s',
   async (runtime) => {
     for (const custom of [false, true]) {
       if (runtime === 'cloudflare-workers' && custom) continue;
@@ -147,11 +147,51 @@ it.each(['node', 'bun', 'deno', 'cloudflare-workers'] as const)(
           : runtime === 'deno' || (runtime === 'bun' && custom)
             ? `--env-file=${path}`
             : undefined;
-      for (const name of ['start:dev', 'test', 'test:e2e']) {
-        expect(scripts[name]?.match(/--env-file(?:-if-exists)?=\S+/)?.[0], name).toBe(expected);
+      const flag = (name: string) => scripts[name]?.match(/--env-file(?:-if-exists)?=\S+/)?.[0];
+      expect(flag('start:dev')).toBe(expected);
+      for (const name of ['test', 'test:e2e']) {
+        expect(flag(name), name).toBe(runtime === 'bun' ? '--env-file=.env.test' : undefined);
       }
       expect(scripts.test).not.toContain('instrumentation.mjs');
       expect(scripts['test:e2e']).not.toContain('instrumentation.mjs');
     }
   },
 );
+
+it.each([
+  ['pubsub', ['PUBSUB_PROJECT_ID', 'PUBSUB_EMULATOR_HOST']],
+  ['service-bus', ['SERVICE_BUS_CONNECTION_STRING', 'SERVICE_BUS_ADMIN_CONNECTION_STRING']],
+  ['redis', []],
+] as const)('gives the tests the emulator address of %s', async (broker, names) => {
+  const rows = new Map(brokerEnvVariables(brokerSpec(broker)).map((r) => [r.name, r.develop]));
+  for (const added of [false, true]) {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const fs = createFakeFs();
+      const errors = createRecorder();
+      const deps = { fs, now: () => 0, log: () => {}, error: errors.sink };
+      const create = ['new', 'svc', '--yes', '--runtime', runtime];
+      const flags = ['--template', 'microservice', '--broker', broker];
+      const run = (argv: readonly string[], cwd: string) => runCli(argv, { ...deps, cwd });
+      expect(await run(added ? create : [...create, ...flags], '/work'), errors.text()).toBe(0);
+      if (added) expect(await run(['add', 'messaging', '--broker', broker], '/work/svc')).toBe(0);
+      const manifest = JSON.parse(
+        fs.read(`/work/svc/${runtime === 'deno' ? 'deno.json' : 'package.json'}`),
+      );
+      const { test } = manifest[runtime === 'deno' ? 'tasks' : 'scripts'];
+      const file = await fs.readFile('/work/svc/.env.test').then(
+        (bytes) => new TextDecoder().decode(bytes),
+        () => undefined,
+      );
+      if (names.length === 0) {
+        expect(file).toBeUndefined();
+        if (runtime !== 'bun') expect(test).not.toContain('.env.test');
+        continue;
+      }
+      const assigned = (text: string) =>
+        names.map((name) => new RegExp(`^${name}=.+$`, 'm').exec(text)?.[0]);
+      expect(assigned(file ?? '')).toEqual(names.map((name) => `${name}=${rows.get(name)}`));
+      expect(test).toContain('.env.test');
+      expect(fs.read('/work/svc/.gitignore')).toContain('!/.env.test');
+    }
+  }
+});

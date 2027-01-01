@@ -20,6 +20,7 @@ import {
   storeConfigProvenance,
 } from '../diagnostics/provenance.ts';
 import type { ConfigPluginOptions } from '../options.ts';
+import { storeConfigSectionFallback } from '../sections/config-section.ts';
 import { validateConfigSections } from '../sections/validate-sections.ts';
 import { ConfigService } from './config-service.ts';
 import type { EnvLoaderOptions } from './env-loader.ts';
@@ -32,7 +33,8 @@ import { validateConfig } from '../validators/config-validator.ts';
  * Builds an immutable configuration snapshot from the environment.
  *
  * Sources are merged (runtime environment over `.env` files), `${NAME}`
- * references are expanded unless disabled, and a supplied schema validates and
+ * references are expanded in file-sourced values (in all values with
+ * `expandVariables: 'all'`, never when disabled), and a supplied schema validates and
  * coerces the result — in that order, so references observe final values and
  * the schema sees expanded ones.
  *
@@ -92,7 +94,11 @@ export async function loadConfig(
 
   // Load raw string values from environment and files — the ONE pass, with
   // provenance observed as each existing merge step wins when enabled.
-  const { values: loaded, sources } = await loadEnvWithProvenance(
+  const {
+    values: loaded,
+    sources,
+    fileKeys,
+  } = await loadEnvWithProvenance(
     runtime,
     loaderOptions,
     policy === null
@@ -103,9 +109,11 @@ export async function loadConfig(
   // names are mapped (and unapproved ones dropped) inside the observer, so
   // no raw key name outlives the expansion step.
   const expansions = new Map<string, readonly string[]>();
+  const expansion = given.expandVariables ?? true;
   const raw =
-    (given.expandVariables ?? true)
-      ? expandConfigVariables(
+    expansion === false
+      ? loaded
+      : expandConfigVariables(
           loaded,
           policy === null
             ? undefined
@@ -115,16 +123,23 @@ export async function loadConfig(
                   expansions.set(key, approvedReferenceAliases(policy, references));
                 },
               },
-        )
-      : loaded;
+          { fileKeys, expandEnvironment: expansion === 'all' },
+        );
 
   // If a validation schema is provided, validate and coerce.
   const validationSchema = given.validationSchema;
+  // Copied first: a schema may edit the object it is given.
+  const loadedValues = validationSchema === undefined ? raw : { ...raw };
   const data: Record<string, unknown> = validationSchema
     ? validateConfig(raw, validationSchema)
     : raw;
 
   const config = new ConfigService(data);
+  if (validationSchema !== undefined) {
+    // Sections may still read loaded text a schema dropped, while
+    // `config.get()` keeps answering only the schema's output.
+    storeConfigSectionFallback(config, loadedValues, data);
+  }
   if (policy !== null) {
     // Provenance is derived once, from the structures this pass already
     // produced — never from a second pass over values.

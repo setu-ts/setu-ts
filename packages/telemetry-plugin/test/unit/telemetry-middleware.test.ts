@@ -225,7 +225,7 @@ describe('telemetryMiddleware', () => {
     expect(storedSpan).toBeDefined();
   });
 
-  it('should set http.method attribute', async () => {
+  it('should set http.request.method attribute', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
     const middleware = telemetryMiddleware(service, tracerHost);
@@ -233,10 +233,10 @@ describe('telemetryMiddleware', () => {
     const ctx = createMockContext('DELETE', '/items/1');
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('DELETE');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('DELETE');
   });
 
-  it('should set http.url attribute', async () => {
+  it('should set the address attributes', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
     const middleware = telemetryMiddleware(service, tracerHost);
@@ -244,7 +244,15 @@ describe('telemetryMiddleware', () => {
     const ctx = createMockContext('PUT', '/items/1');
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.url']).toBe('http://localhost/items/1');
+    const { attributes } = recordedSpans[0]!;
+    expect(attributes).toMatchObject({
+      'url.scheme': 'http',
+      'url.path': '/items/1',
+      'server.address': 'localhost',
+    });
+    for (const old of ['http.method', 'http.url', 'http.status_code']) {
+      expect(attributes).not.toHaveProperty([old]);
+    }
   });
 
   it('retains repeated query values while redacting each protected value', async () => {
@@ -261,8 +269,8 @@ describe('telemetryMiddleware', () => {
 
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.url']).toBe(
-      'http://localhost/search?tag=first&tag=second&token=%5BRedacted%5D&token=%5BRedacted%5D',
+    expect(recordedSpans[0]!.attributes['url.query']).toBe(
+      'tag=first&tag=second&token=%5BRedacted%5D&token=%5BRedacted%5D',
     );
   });
 
@@ -374,7 +382,7 @@ describe('telemetryMiddleware', () => {
     expect(recordedSpans[0]!.name).toBe('HTTP');
     expect(recordedSpans[0]!.finalName).toBe('HTTP');
     // The attribute is bounded too; the raw method moves to method_original.
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('_OTHER');
     expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('xq7z');
   });
 
@@ -388,7 +396,7 @@ describe('telemetryMiddleware', () => {
     const ctx = createMockContext(method, '/probe');
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('_OTHER');
     expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('X'.repeat(64));
   });
 
@@ -416,7 +424,7 @@ describe('telemetryMiddleware', () => {
 
     expect(recordedSpans[0]!.finalName).toBe('HTTP /users/:id');
     expect(recordedSpans[0]!.attributes['http.route']).toBe('/users/:id');
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('_OTHER');
     expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('xq7z');
   });
 
@@ -435,7 +443,7 @@ describe('telemetryMiddleware', () => {
     });
 
     expect(recordedSpans[0]!.finalName).toBe('HTTP /users/:id');
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('_OTHER');
     expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('patch');
   });
 
@@ -450,11 +458,11 @@ describe('telemetryMiddleware', () => {
     });
 
     expect(recordedSpans[0]!.finalName).toBe('PATCH /users/:id');
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('PATCH');
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('PATCH');
     expect(recordedSpans[0]!.attributes['http.request.method_original']).toBeUndefined();
   });
 
-  it('should set http.status_code from response snapshot', async () => {
+  it('should set http.response.status_code from response snapshot', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
     const middleware = telemetryMiddleware(service, tracerHost);
@@ -462,7 +470,7 @@ describe('telemetryMiddleware', () => {
     const ctx = createMockContext('GET', '/data', {}, 201);
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.status_code']).toBe(201);
+    expect(recordedSpans[0]!.attributes['http.response.status_code']).toBe(201);
   });
 
   for (const [status, expected] of [
@@ -480,7 +488,7 @@ describe('telemetryMiddleware', () => {
       await middleware(createMockContext('GET', '/x', {}, status) as never, async () => {});
 
       expect(recordedSpans[0]!.status).toBe(expected);
-      expect(recordedSpans[0]!.attributes['http.status_code']).toBe(status);
+      expect(recordedSpans[0]!.attributes['http.response.status_code']).toBe(status);
     });
   }
 
@@ -508,7 +516,7 @@ describe('telemetryMiddleware', () => {
 
       expect(recordedSpans).toHaveLength(1);
       const span = recordedSpans[0]!;
-      expect(span.attributes['http.status_code']).toBe(status);
+      expect(span.attributes['http.response.status_code']).toBe(status);
       expect(span.status).toBe(expected);
       // The exception goes with the error: a refused request is not one.
       expect(span.exceptions).toEqual(
@@ -758,6 +766,7 @@ describe('telemetryMiddleware', () => {
         async withSpan<T>(_name: string, fn: (span: ISpan) => Promise<T>): Promise<T> {
           return await fn({
             setAttribute: () => undefined,
+            setAttributes: () => undefined,
             setStatus: () => undefined,
             spanContext: () => context,
             end: () => undefined,

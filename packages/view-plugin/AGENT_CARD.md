@@ -42,6 +42,7 @@ export function views(view: IViewEngine) {
 - Rendering buffers the complete result; it does not stream.
 - Plain string components are returned unchanged. Escape dynamic text in the producer; the numeric
   conversion above is deliberate. JSX and the template runtime perform their own escaping.
+- A returned list renders like a fragment: its text is escaped.
 - `null`, `false`, `true` and an empty string render empty; `undefined` throws `ViewRenderError`.
 - A pending suspense boundary throws `UnresolvedSuspenseError` instead of serving a permanent
   fallback.
@@ -49,6 +50,7 @@ export function views(view: IViewEngine) {
 ## Other options
 
 - `raw` inserts trusted HTML without escaping.
+- `scriptData(value)` writes data inside a `<script>`; never use `raw(JSON.stringify(value))`.
 - `engine: 'hono-html'` selects template authoring in plain TypeScript; both built-in modes use one
   engine.
 - `engine: 'hono-jsx'` selects JSX authoring; configure the application's JSX runtime accordingly.

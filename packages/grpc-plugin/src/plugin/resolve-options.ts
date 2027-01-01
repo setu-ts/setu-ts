@@ -10,6 +10,7 @@
  */
 
 import { describeValueKind, optionChecks } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
 
 import type { GrpcPluginOptions } from '../interfaces/index.ts';
 import { targetBase, validateClientOptions, validateInterceptors } from '../client/grpc-client.ts';
@@ -18,6 +19,22 @@ const checks = optionChecks('grpc-plugin');
 
 /** What the `interceptors` check establishes each element to be. */
 type AnyInterceptor = (...args: never[]) => unknown;
+
+/**
+ * Checks the middleware a service is registered with.
+ *
+ * @param where - The service, for the message
+ * @param middleware - The list as given
+ * @returns The checked list, or `undefined` when none was given
+ * @throws {TypeError} When it is not a list of functions
+ * @since 0.15.0
+ */
+export function readServiceMiddleware(
+  where: string,
+  middleware: readonly MiddlewareFunction[] | undefined,
+): readonly MiddlewareFunction[] | undefined {
+  return checks.functionList<MiddlewareFunction>(`${where}.middleware`, middleware);
+}
 
 /**
  * Checks every option and returns a copy that carries only the members that
@@ -59,6 +76,7 @@ export function resolveOptions(options: GrpcPluginOptions): GrpcPluginOptions {
   }
   for (const [index, entry] of (services ?? []).entries()) {
     checks.required.object(`services[${index}]`, entry);
+    readServiceMiddleware(`services[${index}]`, entry.middleware);
   }
   const clients = checks.record('clients', options.clients);
 

@@ -67,6 +67,8 @@ interface Subscription {
   readonly handler: EventHandler;
 }
 
+const ignore = (): void => {};
+
 /**
  * In-memory publish/subscribe event bus.
  *
@@ -96,7 +98,7 @@ export class InMemoryEventBus implements IEventBus {
    * @param logger - Optional logger for failures in the error handler
    * @throws {TypeError} When an option has the wrong type
    */
-  constructor(options: EventDispatchOptions, logger?: ILogger) {
+  constructor(options: EventDispatchOptions, logger?: Pick<ILogger, 'error'>) {
     const dispatch = readEventDispatch(checks.required.object('options', options));
     const errorHandler = dispatch.errorHandler;
     this.handlers = new Map();
@@ -104,11 +106,27 @@ export class InMemoryEventBus implements IEventBus {
     this.errorHandler = (error, event) => {
       if (errorHandler === undefined) return;
       observeCallback(
-        () => errorHandler(error, event),
+        () => {
+          const result: unknown = errorHandler(error, event);
+          // `publish` does not wait for it; a stop does.
+          if (typeof (result as PromiseLike<unknown> | undefined)?.then !== 'function') return;
+          // One promise: a query builder runs again at each `then`.
+          const work = Promise.resolve(result);
+          this.#track(work.then(ignore, ignore));
+          return work;
+        },
         (failure) => logger?.error('Event errorHandler failed', { error: serializeError(failure) }),
       );
     };
     this.pending = new Set();
+  }
+
+  /** Counts work nobody awaits, for {@linkcode InMemoryEventBus.whenIdle}. */
+  #track(work: Promise<void>): void {
+    const tracked = work.then(() => {
+      this.pending.delete(tracked);
+    });
+    this.pending.add(tracked);
   }
 
   /**
@@ -279,13 +297,24 @@ export class InMemoryEventBus implements IEventBus {
   }
 
   /**
-   * Resolves once all in-flight fire-and-forget handlers settle.
+   * Resolves once no fire-and-forget handler or asynchronous `errorHandler` runs, including the ones started
+   * by events that running handlers publish meanwhile.
    *
-   * Internal test seam (concrete-class only, NOT on `IEventBus`).
+   * Internal (concrete class only, NOT on `IEventBus`): the plugin waits for it
+   * at shutdown.
    */
-  whenIdle(): Promise<void> {
-    if (this.pending.size === 0) return Promise.resolve();
-    return Promise.all(this.pending).then(() => {});
+  async whenIdle(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all(this.pending);
+  }
+
+  /**
+   * How many published events still run their fire-and-forget handlers, and how
+   * many `errorHandler` calls are not finished.
+   *
+   * Internal (concrete class only, NOT on `IEventBus`).
+   */
+  get pendingCount(): number {
+    return this.pending.size;
   }
 
   /**

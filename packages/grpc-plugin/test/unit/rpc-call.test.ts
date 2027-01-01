@@ -1,6 +1,7 @@
 import { checkResponseCancel } from '../fixtures/response-cancel.ts';
 import { iterableStream as cancelStream } from '../../src/transports/rpc-call.ts';
 import { describe, expect, it } from 'vitest';
+import { createFakeConnectRuntime } from '../fixtures/fake-connect-runtime.ts';
 
 import {
   bodyIterable,
@@ -11,6 +12,8 @@ import {
   textReply,
   universalRequest,
 } from '../../src/transports/rpc-call.ts';
+
+const runtime = createFakeConnectRuntime();
 
 async function collect(iterable: AsyncIterable<Uint8Array>): Promise<number[][]> {
   const out: number[][] = [];
@@ -24,10 +27,10 @@ async function* chunks(...parts: number[][]): AsyncIterable<Uint8Array> {
 
 describe('rpc-call conversions', () => {
   it('yields whole bytes once, an empty body never, and a stream chunk by chunk', async () => {
-    expect(await collect(bodyIterable(new Uint8Array([1, 2])))).toEqual([[1, 2]]);
-    expect(await collect(bodyIterable(new Uint8Array(0)))).toEqual([]);
+    expect(await collect(bodyIterable(new Uint8Array([1, 2]), runtime))).toEqual([[1, 2]]);
+    expect(await collect(bodyIterable(new Uint8Array(0), runtime))).toEqual([]);
     const stream = iterableStream(chunks([1], [2, 3]));
-    expect(await collect(bodyIterable(stream))).toEqual([[1], [2, 3]]);
+    expect(await collect(bodyIterable(stream, runtime))).toEqual([[1], [2, 3]]);
   });
 
   it('builds a universal request carrying the signal only when one is handed', () => {
@@ -39,8 +42,8 @@ describe('rpc-call conversions', () => {
       body: new Uint8Array(0),
     };
     const signal = new AbortController().signal;
-    expect(universalRequest(call, signal).signal).toBe(signal);
-    const plain = universalRequest(call);
+    expect(universalRequest(call, runtime, signal).signal).toBe(signal);
+    const plain = universalRequest(call, runtime);
     expect('signal' in plain).toBe(false);
     expect(plain.header).toBe(call.headers);
     expect(plain.httpVersion).toBe('');

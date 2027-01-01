@@ -157,7 +157,8 @@ describe('quota refusals', () => {
       const response = await app.fetch(new Request('http://localhost/limited'));
       expect({
         status: response.status,
-        headers: [...response.headers],
+        // The request's id differs on every answer.
+        headers: [...response.headers].filter(([name]) => name !== 'x-request-id'),
         body: await response.text(),
       }).toEqual({ status: fixture.status, headers: fixture.headers, body: fixture.body });
     } finally {

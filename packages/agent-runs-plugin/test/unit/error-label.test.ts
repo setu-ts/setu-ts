@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { errorLabel } from '../../src/log/error-label.ts';
+import { errorLabel, errorLabelWithStatus } from '../../src/log/error-label.ts';
+import { UnitOfWorkUnavailableError } from '../../src/loop/unit-of-work-unavailable.ts';
 
 describe('errorLabel', () => {
   it('names an error by its string name and anything else by its type', () => {
@@ -32,6 +33,30 @@ describe('errorLabel', () => {
       },
     });
     expect(errorLabel(error)).toBe('object');
+  });
+});
+
+describe('errorLabelWithStatus', () => {
+  it('adds reason only for a UnitOfWorkUnavailableError', () => {
+    const error = new UnitOfWorkUnavailableError('act', 'demo');
+    expect(errorLabelWithStatus(error)).toEqual({
+      error: 'UnitOfWorkUnavailableError',
+      reason: `agent-runs-plugin: tool 'act' has no transaction. Add 'act' to 'transactionalTools' of definition 'demo' to use 'call.unitOfWork'.`,
+    });
+    expect(errorLabelWithStatus(new Error('secret'))).toEqual({ error: 'Error' });
+    expect(errorLabelWithStatus('secret')).toEqual({ error: 'string' });
+  });
+
+  it('labels a hostile Proxy without throwing', () => {
+    const trap = new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          throw new Error('boom');
+        },
+      },
+    );
+    expect(errorLabelWithStatus(trap)).toEqual({ error: 'object' });
   });
 });
 

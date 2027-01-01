@@ -259,11 +259,14 @@ export function brokerEnvVariables(spec: BrokerSpec): readonly EnvVariable[] {
         `${connection.variable} configures the ${spec.name} connection. The local start scripts ` +
         `read this value; a deployment sets it in its own environment.`,
       develop: connection.localDefault,
+      // Beside an emulator row, so that tests use one service for both.
+      ...(connection.emulator === undefined ? {} : { inTests: true }),
     },
     ...(connection.emulator ?? []).map((entry) => ({
       name: entry.variable,
       description: entry.description,
       develop: entry.localDefault,
+      inTests: true,
     })),
   ];
 }

@@ -112,7 +112,7 @@ it imports.
 | `secrets-plugin`            | `@aws-sdk/client-secrets-manager`, `@google-cloud/secret-manager`, `@azure/identity`, `@azure/keyvault-secrets`                                                                            | the matching cloud provider                                                                                            |
 | `storage-plugin`            | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, `@google-cloud/storage`, `@azure/storage-blob`                                                                                      | the matching provider                                                                                                  |
 | `metrics-plugin`            | `@opentelemetry/{sdk-metrics,exporter-metrics-otlp-http,resources}`                                                                                                                        | optional OTLP/HTTP export                                                                                              |
-| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs,pg,mysql2,mongodb}` | any non-noop exporter, or `instrumentations`                                                                           |
+| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs,pg,mysql2,mongodb}` | any non-noop exporter, `instrumentations`, or your own OpenTelemetry provider                                          |
 
 The three `always` rows — `graphql-plugin`, `grpc-plugin` and `react-router-plugin` — have no
 zero-driver arm, and none of them claims one. Everything else here is genuinely optional: the arm
@@ -619,11 +619,11 @@ carry no parameter type information).
 | ---- | ---- | --- | ----------------------------------------------- |
 | ✅   | ✅   | ✅  | ✅ (host background lifetime and cron required) |
 
-Persists model/tool runs with fenced leases, transactional idempotency, timed approvals and
-UI-message SSE replay. Provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); requires runtime,
-idempotency, a supplied run store and the `ai@^7.0.159` peer. Install manually and register
-`AgentRunsPlugin({ store, definitions })`. See [durable runs](./durable-runs.md), the
-[README](../packages/agent-runs-plugin/README.md),
+Persists model/tool runs with timed approvals, lists, retry and UI-message SSE replay. Provides
+`CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); requires runtime, a supplied run store and the
+`ai@^7.0.159` peer, and `IdempotencyPlugin` when a tool needs a database transaction.
+`setu add database agent-runs` installs it with one example run. See
+[durable runs](./durable-runs.md), the [README](../packages/agent-runs-plugin/README.md),
 [agent card](../packages/agent-runs-plugin/AGENT_CARD.md) and
 [API Reference](./api/modules/agent-runs-plugin_src.html).
 
@@ -817,6 +817,7 @@ rather than ignored.
 - File (JSONL)
 - Database (an injected client)
 - Log (routes each entry to the logger; `query()` returns `[]`)
+- Your own store: an `IAuditStorage`, or a function that returns one
 
 **Links:**
 
@@ -945,7 +946,7 @@ rather than ignored.
 
 **Providers:**
 
-- Config (inline, immutable)
+- Static (inline, immutable)
 - Memory (mutable)
 - Database (polling)
 - LaunchDarkly (lazy-loads the Node server SDK)
@@ -1296,7 +1297,7 @@ RuntimePlugin)
 
 | Deno | Node | Bun | Workers |
 | ---- | ---- | --- | ------- |
-| ✅   | ❌   | ❌  | ❌      |
+| ✅   | ✅   | ❌  | ❌      |
 
 **Links:**
 

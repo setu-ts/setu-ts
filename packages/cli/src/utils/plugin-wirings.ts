@@ -45,7 +45,7 @@ export const ZERO_CONFIG_WIRINGS: ReadonlyMap<string, IPluginWiring> = new Map([
  * call: `database-plugin`, `auth-plugin` and `telemetry-plugin`
  * are written when their registration needs no application-owned value
  * (`DatabasePlugin({ type: 'memory' })`,
- * `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`, a bare `TelemetryPlugin()`),
+ * `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`, a `TelemetryPlugin` that skips the probe paths),
  * and `mail-plugin` for the providers whose options the CLI can render (smtp
  * and ses — never sendgrid, whose empty API key stops the app at startup).
  * The rest are still printed: their options name values only the project has.
@@ -71,6 +71,7 @@ export const CONFIGURED_PROVIDERS: ReadonlyMap<string, IPluginWiring> = new Map(
   ['database-plugin', { symbol: 'DatabasePlugin' }],
   ['vector-store-plugin', { symbol: 'VectorStorePlugin' }],
   ['mcp-plugin', { symbol: 'McpPlugin' }],
+  ['agent-runs-plugin', { symbol: 'AgentRunsPlugin' }],
   ['di-plugin', { symbol: 'DiPlugin' }],
   ['cloudflare-plugin', { symbol: 'CloudflarePlugin' }],
   ['react-router-plugin', { symbol: 'ReactRouterPlugin' }],

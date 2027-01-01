@@ -10,6 +10,7 @@ import type { DeadlineOptions, MailSendResult } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ISesClient, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { readSesOptions } from '../option-checks.ts';
+import { toAsciiAddress } from './encoding.ts';
 import { hasMethods } from './shape.ts';
 import type { MailDeadline } from './bounded-send.ts';
 import { resolveMailDeadline, runMailCall, toMailError } from './bounded-send.ts';
@@ -160,13 +161,14 @@ function sesHeader([Name, Value]: [string, string]): { Name: string; Value: stri
  * @throws {Error} When a header value is not printable ASCII
  */
 export function toSesInput(message: OutgoingMail): Record<string, unknown> {
-  const toAddresses = Array.isArray(message.to) ? [...message.to] : [message.to as string];
-  const destination: Record<string, unknown> = { ToAddresses: toAddresses };
+  // SES sends the addresses as they are, so text outside ASCII is encoded here.
+  const to = Array.isArray(message.to) ? message.to : [message.to as string];
+  const destination: Record<string, unknown> = { ToAddresses: to.map(toAsciiAddress) };
   if (message.cc !== undefined) {
-    destination.CcAddresses = [...message.cc];
+    destination.CcAddresses = message.cc.map(toAsciiAddress);
   }
   if (message.bcc !== undefined) {
-    destination.BccAddresses = [...message.bcc];
+    destination.BccAddresses = message.bcc.map(toAsciiAddress);
   }
   const body: Record<string, unknown> = {};
   if (message.text !== undefined) {
@@ -176,7 +178,7 @@ export function toSesInput(message: OutgoingMail): Record<string, unknown> {
     body.Html = { Data: message.html };
   }
   return {
-    FromEmailAddress: message.from,
+    FromEmailAddress: toAsciiAddress(message.from),
     Destination: destination,
     ...(message.replyTo === undefined
       ? {}

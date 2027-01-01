@@ -2171,6 +2171,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../logger-plugin
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime
@@ -2327,6 +2330,9 @@ importers:
         specifier: ^4.23.0
         version: 4.23.16
     devDependencies:
+      '@setu-ts/audit-plugin':
+        specifier: workspace:^
+        version: link:../audit-plugin
       '@setu-ts/auth-plugin':
         specifier: workspace:^
         version: link:../auth-plugin
@@ -2555,6 +2561,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../runtime
       '@types/node':
         specifier: ^24
         version: 24.19.5
@@ -4366,6 +4375,9 @@ importers:
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime
+      '@setu-ts/scheduler-plugin':
+        specifier: workspace:^
+        version: link:../scheduler-plugin
       '@types/node':
         specifier: ^24
         version: 24.19.5

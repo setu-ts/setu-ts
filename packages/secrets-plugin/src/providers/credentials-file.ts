@@ -5,7 +5,7 @@
  * @module
  */
 import { checks } from './options.ts';
-import type { IFileSystem } from '@setu-ts/common';
+import type { IConfig, IFileSystem } from '@setu-ts/common';
 import { CredentialsFileError, ReadOnlySecretProviderError } from '../errors.ts';
 import type { CredentialsFileOptions, SecretProvider } from '../interfaces/index.ts';
 import { openCredentials } from '../services/credentials-envelope.ts';
@@ -16,6 +16,14 @@ export const DEFAULT_CREDENTIALS_KEY_NAME = 'SETU_CREDENTIALS_KEY';
 /** What the provider reads from the runtime. */
 export interface CredentialsFileDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
+  /**
+   * The registered configuration, consulted for the key under the same
+   * variable name when the environment has none. Only a non-empty string is
+   * accepted; anything else counts as not set.
+   *
+   * @since 0.15.0
+   */
+  readonly config?: Pick<IConfig, 'get'> | undefined;
   readonly fs: IFileSystem | undefined;
   readonly subtle: SubtleCrypto;
 }
@@ -77,13 +85,17 @@ export class CredentialsFileProvider implements SecretProvider {
   /**
    * Reads and decrypts the file once.
    *
+   * The key is read from the environment first; when it is not set there,
+   * from the registered configuration under the same variable name, text
+   * only. Empty text counts as not set in either source.
+   *
    * @throws {CredentialsFileError} When the key is missing or wrong, or the file cannot be read or opened
    */
   async connect(): Promise<void> {
     const where = this.#options.path === undefined ? 'contents' : `'${this.#options.path}'`;
     const keyName = this.#options.keyName ?? DEFAULT_CREDENTIALS_KEY_NAME;
-    const key = this.#deps.env[keyName];
-    if (key === undefined || key === '') {
+    const key = this.#credentialsKey(keyName);
+    if (key === undefined) {
       throw new CredentialsFileError(
         'key',
         `credentials file ${where}: ${keyName} is not set; it holds the key that opens the file.`,
@@ -107,6 +119,24 @@ export class CredentialsFileProvider implements SecretProvider {
       }
       throw error;
     }
+  }
+
+  /**
+   * Reads the key from the environment first, then the registered
+   * configuration under the same variable name. Only a non-empty string
+   * counts; an empty text is not set in either source.
+   *
+   * @param keyName - The variable holding the key
+   * @returns The key, or `undefined` when neither source supplies one
+   */
+  #credentialsKey(keyName: string): string | undefined {
+    const fromEnv = this.#deps.env[keyName];
+    if (fromEnv !== undefined && fromEnv !== '') return fromEnv;
+    const config = this.#deps.config;
+    if (config === undefined) return undefined;
+    // A replacement `IConfig` may throw; the throw becomes connect()'s rejection.
+    const fromConfig: unknown = config.get<unknown>(keyName);
+    return typeof fromConfig === 'string' && fromConfig !== '' ? fromConfig : undefined;
   }
 
   /** Forgets the decrypted values. */

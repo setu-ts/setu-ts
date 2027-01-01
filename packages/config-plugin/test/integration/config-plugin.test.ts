@@ -209,9 +209,9 @@ describe('ConfigPlugin — file loading', () => {
     expect(config.get<string>('RUNTIME_URL')).toBe('https://runtime.example/runtime');
   });
 
-  it('allows runtime.env values to reference file values', async () => {
+  it("allows runtime.env values to reference file values with 'all'", async () => {
     const fs = createFakeFileSystem({ '.env': 'HOST=example.test' });
-    const plugin = ConfigPlugin({ envFilePath: '.env' });
+    const plugin = ConfigPlugin({ envFilePath: '.env', expandVariables: 'all' });
     const { ctx, registeredServices } = createFakeContext(
       createRuntime({ env: { URL: 'https://${HOST}' }, fs }),
     );
@@ -244,9 +244,9 @@ describe('ConfigPlugin — file loading', () => {
     expect(config.get<string>('B')).toBe('${A}');
   });
 
-  it('detects cycles spanning files and runtime.env', async () => {
+  it("detects cycles spanning files and runtime.env with 'all'", async () => {
     const fs = createFakeFileSystem({ '.env': 'A=${B}' });
-    const plugin = ConfigPlugin({ envFilePath: '.env' });
+    const plugin = ConfigPlugin({ envFilePath: '.env', expandVariables: 'all' });
     const { ctx } = createFakeContext(createRuntime({ env: { B: '${A}' }, fs }));
 
     await expect(plugin.register!(ctx)).rejects.toThrow(/A -> B -> A/);

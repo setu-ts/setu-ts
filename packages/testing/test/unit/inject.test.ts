@@ -23,6 +23,9 @@ function createFakeApp(): {
     get body() {
       return 'ok';
     },
+    get bytes() {
+      return new TextEncoder().encode('ok');
+    },
     json<T>(): T {
       return { ok: true } as T;
     },

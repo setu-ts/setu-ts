@@ -362,7 +362,7 @@ describe('Pipeline runs for upgrade requests (M70a)', () => {
     expect(result.statusCode).toBe(500);
     expect(errors).toHaveLength(1);
     expect(errors[0]?.message).toBe('WebSocket upgrade router threw and was refused');
-    expect((errors[0]?.meta as { error: string }).error).toBe('route selection blew up');
+    expect((errors[0]?.meta as { error: string }).error).toBe('Error: route selection blew up');
 
     await app.stop();
   });

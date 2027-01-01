@@ -211,14 +211,15 @@ processor stay waiting, and one `process()` per job name: a second throws `Dupli
 `getJob()` to read progress and outcomes. The fake awaits progress, completion, and failure
 callbacks. It clears job state on `clear()` and retains registered processors.
 
-The fakes record and do not check. Options the real queue refuses — an invalid cron, a `timeoutMs`,
+A payload is stored as JSON, as in the real queue. The recorded entry and the processor each get a
+copy: a `Date` arrives as text and a function is missing. `add()` rejects a value JSON cannot write.
+
+The fakes check nothing else. Options the real queue refuses — an invalid cron, a `timeoutMs`,
 `priority`, or `limiter` out of range — are recorded as given, and `sendSettled()` reports success
 for a channel no provider serves. Test those refusals with the real `QueuePlugin` and
-`NotificationPlugin`. Each entry copies the top-level fields of the message, the notification (and
-its channel list), or an array or plain-object job payload, so reassigning a field of a reused
-object leaves one entry per send. Nested values such as a recipient record, an address list or
-attachments are shared, and any other payload is recorded as it is. A processor receives the payload
-as added, not the recorded copy.
+`NotificationPlugin`. Each mail and notification entry copies the top-level fields of the message
+(and the channel list), so reassigning a field of a reused object leaves one entry per send. Nested
+values such as a recipient record, an address list or attachments are shared.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -302,8 +303,8 @@ const res2 = await inject(app, {
   body: { name: 'test' },
 });
 
-// The response headers are a web `Headers`.
-console.log(res.headers.get('content-type'));
+// The response headers are a web `Headers`. `bytes` holds a file undamaged; `body` is its text.
+console.log(res.headers.get('content-type'), res.bytes.length);
 
 // Web Request
 const req = new Request('http://localhost/users', {
@@ -313,6 +314,14 @@ const req = new Request('http://localhost/users', {
 const res3 = await inject(app, req);
 ```
 
+An injected request follows the rules of the running server:
+
+- A body longer than `maxBodyBytes` of the runtime plugin is refused when it is read.
+- `host` and `content-length` are filled in when the test gives none.
+- A text body has the type `text/plain;charset=UTF-8`, as in `fetch()`. Pass an object to send JSON,
+  or set `content-type` yourself.
+- An answer to `HEAD`, and a 204, 205 or 304, has no body.
+
 > A `Request` body is a one-shot stream. Injecting one consumes it, so the same `Request` cannot be
 > injected twice or injected and then handed to `app.fetch()` — the second call throws and names the
 > cause rather than quietly sending no body. Build a separate `Request` per call.
@@ -320,6 +329,53 @@ const res3 = await inject(app, req);
 On Node, an in-process oversized `FormData` passed to `app.fetch(new Request(...))` now receives the
 same 413 refusal. The runtime releases the in-process undici reader without cancelling its producer;
 no `Blob` or `inject()` workaround is needed. Served uploads still cancel at the cap.
+
+### createCookieJar
+
+Carries cookies from one answer to the next request, for example after a sign-in:
+
+```typescript
+import { createCookieJar } from '@setu-ts/testing';
+import type { IKernelApplication } from '@setu-ts/testing';
+
+export async function checkProfile(app: IKernelApplication): Promise<void> {
+  const jar = createCookieJar();
+  jar.store(await app.inject({ method: 'POST', url: '/login', body: { name: 'ada' } }));
+  const res = await app.inject({
+    method: 'GET',
+    url: '/profile',
+    headers: { cookie: jar.header() },
+  });
+  if (res.statusCode !== 200) throw new Error('Expected the profile');
+}
+```
+
+`get(name)` reads one value. An answer that deletes a cookie removes it from the jar. The jar
+matches names only: path, domain and a later expiry are not simulated.
+
+### createTestClock
+
+Stands still until the test moves it, so a job that runs every hour is tested at once:
+
+```typescript
+import { createTestApp, createTestClock } from '@setu-ts/testing';
+import type { IKernelApplication } from '@setu-ts/testing';
+
+export async function checkReports(app: IKernelApplication): Promise<void> {
+  const clock = createTestClock('2026-01-01T00:00:00Z');
+  const testApp = await createTestApp({ app, overrides: [clock.plugin] });
+  try {
+    await clock.advance(3 * 60 * 60 * 1000); // three hours: an hourly job runs three times
+  } finally {
+    await testApp.stop();
+  }
+}
+```
+
+It replaces `runtime.now()`, `runtime.hrtime()` and the runtime's timers together. `Date.now()` and
+the global `setTimeout` keep the real time. After each timer, `advance` waits one turn of the event
+loop. Work that waits for a network answer may need longer, so wait for its result yourself. The
+time limits of `stop()` use this clock too, so they do not pass on their own.
 
 ### createMockPlugin
 
@@ -437,8 +493,10 @@ in PUBLIC_API.md for the full option tables and notes.
 | Export                | Kind      |
 | --------------------- | --------- |
 | `collectStream`       | function  |
+| `createCookieJar`     | function  |
 | `createMockPlugin`    | function  |
 | `createTestApp`       | function  |
+| `createTestClock`     | function  |
 | `createTestContext`   | function  |
 | `fakeMailer`          | function  |
 | `fakeNotifier`        | function  |
@@ -449,6 +507,7 @@ in PUBLIC_API.md for the full option tables and notes.
 | `FixtureManager`      | class     |
 | `MockResponse`        | class     |
 | `MockServiceRegistry` | class     |
+| `CookieJar`           | interface |
 | `FakeMailer`          | interface |
 | `FakeNotifier`        | interface |
 | `FakeQueue`           | interface |
@@ -459,6 +518,7 @@ in PUBLIC_API.md for the full option tables and notes.
 | `StreamingBody`       | interface |
 | `TestAppFromApp`      | interface |
 | `TestAppFromPlugins`  | interface |
+| `TestClock`           | interface |
 | `TestContextOptions`  | interface |
 | `FakeMailEntry`       | type      |
 | `FakeQueueEntry`      | type      |

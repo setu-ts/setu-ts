@@ -174,6 +174,102 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — websocket-plugin** (#675) — When an event handler throws a 4xx `HttpError`, the reply
   also carries its message and `details`
   ([upgrade step](docs/upgrading.md#check-the-text-of-a-4xx-httperror-in-event-handlers)).
+- **BREAKING — agent-runs-plugin** (#676) — Only tools named in `transactionalTools` get
+  `call.unitOfWork` and a database transaction; reading it in another tool fails that call. The
+  idempotency plugin is needed only when a tool is named
+  ([upgrade step](docs/upgrading.md#name-the-tools-that-need-a-transaction-transactionaltools)).
+- **BREAKING — agent-runs-plugin** (#676) — A tool's own `needsApproval` makes the run wait for a
+  decision. An entry in `approval.tools` still decides first
+  ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
+- **BREAKING — agent-runs-plugin** (#676) — A tool whose `inputSchema` cannot be described as JSON
+  Schema, such as one with `z.date()`, is refused at start; its runs failed before
+  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-a-tools-inputschema)).
+- **BREAKING — agent-runs-plugin** (#676) — A tool, its `needsApproval` and a function in
+  `approval.tools` get the value the `inputSchema` produces; they got the model's raw input. A call
+  that needs a decision fails when its value is not plain data
+  ([upgrade step](docs/upgrading.md#stop-converting-inputschema-tool-input-yourself)).
+- **BREAKING — agent-runs-plugin** (#676) — `timeouts.toolMs` also bounds the check of a tool's
+  input and each function that decides on an approval
+  ([upgrade step](docs/upgrading.md#allow-approval-functions-and-input-checks-their-time-in-timeoutstoolms)).
+- **BREAKING — agent-runs-plugin** (#676) — `start` and `startAs` refuse an empty list and anything
+  that is no model message with a 400, before a run is stored
+  ([upgrade step](docs/upgrading.md#send-model-messages-to-start-and-startas)).
+- **BREAKING — agent-runs-plugin** (#676) — `decide` answers a decision that is not well formed with
+  a 400; it got a 409
+  ([upgrade step](docs/upgrading.md#expect-a-400-from-decide-for-a-malformed-decision)).
+- **BREAKING — agent-runs-plugin, database-plugin, common** (#676) — The runs table needs the column
+  `crashes`, which counts takeovers after a crash; two indexes serve the new lists
+  ([upgrade step](docs/upgrading.md#add-the-crashes-column-to-the-agent-runs-table)).
+- **BREAKING — common** (#676) — `IAgentRunService` and `IAgentRunStore` have new required members,
+  and `AgentRunView.pendingApprovals` items have no `tenantId`, `seq`, `decidedBy`, `decidedAt` or
+  `reason` ([upgrade step](docs/upgrading.md#complete-a-custom-iagentrunservice-or-iagentrunstore)).
+- **BREAKING — mcp-plugin** (#676) — An expired or invalid Bearer token gets `401`; it was treated
+  as no token. A request without a token still sees the public tools
+  ([upgrade step](docs/upgrading.md#renew-the-token-when-mcp-answers-401)).
+- **BREAKING — mcp-plugin** (#676) — A tool has an `outputSchema` only when its route declares
+  exactly one success status
+  ([upgrade step](docs/upgrading.md#declare-one-success-status-for-a-tools-outputschema)).
+- **BREAKING — vector-store-plugin** (#676) — An id, scope, filter value or filterable value with
+  the character U+0000 is refused in every store, and it is removed from `content`
+  ([upgrade step](docs/upgrading.md#remove-u0000-from-vector-ids-scopes-and-filterable-values)).
+- **BREAKING — config-plugin** (#676) — `${NAME}` references are filled only in values that come
+  from files, where `\$` now gives a plain `$`; a value from the real environment arrives as it was
+  set. Set `expandVariables: 'all'` to fill both
+  ([upgrade step](docs/upgrading.md#fill-name-references-in-environment-values-only-with-all)).
+- **BREAKING — config-plugin** (#676) — `JSON.stringify(config)` gives `{}`, `default: null` is
+  returned as `null`, and names such as `toString` read as missing
+  ([upgrade step](docs/upgrading.md#read-settings-with-get-not-by-printing-the-configuration)).
+- **BREAKING — feature-flags-plugin** (#676) — A flag load from a store ends after 5 seconds, the
+  first one at start included; `requestTimeoutMs` changes that
+  ([upgrade step](docs/upgrading.md#raise-requesttimeoutms-when-flags-take-over-five-seconds-to-load)).
+- **BREAKING — feature-flags-plugin** (#676) — A `percentage` rollout places users by a MurmurHash3
+  hash over 10,000 steps, so shares down to 0.01% work and two flags place users independently; the
+  users a share holds change once on upgrade
+  ([upgrade step](docs/upgrading.md#expect-a-percentage-rollouts-membership-to-change-once)).
+- **BREAKING — feature-flags-plugin** (#676) — A flag with `enabled: false` is off for everyone,
+  listed `users` included; test with a few using `percentage: 0`
+  ([upgrade step](docs/upgrading.md#test-with-a-few-users-using-percentage-0)).
+- **BREAKING — feature-flags-plugin** (#676) — A flag with an unknown field or an empty list is
+  refused in code; loaded from a store it is off, the other flags still load, and the problem is
+  logged once instead of at every poll
+  ([upgrade step](docs/upgrading.md#remove-unknown-fields-and-empty-lists-from-a-featureflagsplugin-flag)).
+- **BREAKING — feature-flags-plugin** (#676) — The flags provider `config` is now `static`, with
+  class `StaticProvider` and options type `StaticProviderOptions`; the old names are refused
+  ([upgrade step](docs/upgrading.md#rename-the-config-flag-provider-to-static)).
+- **BREAKING — feature-flags-plugin** (#676) — `FeatureFlagsPlugin` refuses an unknown option, in
+  the plugin options and in a provider's, by name
+  ([upgrade step](docs/upgrading.md#remove-unknown-featureflagsplugin-options)).
+- **BREAKING — feature-flags-plugin** (#676) — Once connected to LaunchDarkly, `isEnabledAsync` and
+  the route guard answer `false` for an unknown flag, whatever `fallbackValue` says
+  ([upgrade step](docs/upgrading.md#expect-false-from-isenabledasync-for-an-unknown-launchdarkly-flag)).
+- **BREAKING — secrets-plugin** (#676) — The provider `aws-kms` is now `aws-secrets-manager`, with
+  class `AwsSecretsManagerProvider` and options type `AwsSecretsManagerProviderOptions`, and
+  `cacheTtl` is now `cacheTtlSeconds`; the old names are refused with the new one
+  ([upgrade step](docs/upgrading.md#rename-aws-kms-to-aws-secrets-manager-and-cachettl-to-cachettlseconds)).
+- **BREAKING — secrets-plugin** (#676) — Each provider takes only its own options beside
+  `cacheTtlSeconds` and `staleOnOutage`; another provider's options and any unknown key are refused
+  by name, and the type `SecretsProviderOptions` is removed for one options type per provider
+  ([upgrade step](docs/upgrading.md#replace-secretsprovideroptions-with-the-per-provider-options-types)).
+- **BREAKING — secrets-plugin** (#676) — The `secrets` health check no longer takes the application
+  out of `/ready`; it stays in `/health`, where the last cached values keep serving during an outage
+  ([upgrade step](docs/upgrading.md#include-secrets-in-readiness-when-an-outage-must-withdraw-a-replica)).
+- **BREAKING — secrets-plugin** (#676) — In a Vault secret name `#` names one field of the item:
+  `db/main#password` reads the field `password`, a name without `#` the field `value`; a path that
+  itself has a `#` needs the field added
+  ([upgrade step](docs/upgrading.md#name-one-vault-field-with-)).
+- **BREAKING — secrets-plugin** (#676) — A Vault write reads the item first and keeps its other
+  fields, so the token needs read as well as create/update rights
+  ([upgrade step](docs/upgrading.md#give-the-secrets-plugin-vault-token-read-as-well-as-write-rights)).
+- **BREAKING — secrets-plugin** (#676) — The Vault client follows one redirect, and only to the
+  configured `address`; a cluster that answers with a redirect to another address is refused
+  ([upgrade step](docs/upgrading.md#point-address-at-the-active-node-or-a-load-balancer)).
+- **BREAKING — secrets-plugin** (#676) — A Vault write is refused when a field it must keep holds a
+  number that cannot be written back exactly
+  ([upgrade step](docs/upgrading.md#store-large-secrets-plugin-vault-numbers-as-text)).
+- **BREAKING — auth-plugin** (#676) — A `JWT_SECRET` that holds commas resolves as a rotation list,
+  and spaces around a key are ignored; `jwt.secret` in code is never split
+  ([upgrade step](docs/upgrading.md#split-jwt_secret-on-commas-into-a-rotation-list)).
+
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -648,6 +744,79 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (#675) — `setu check` warns about a plugin that cannot work on Cloudflare
   Workers (`setu.W011`) and a `@Gateway` class nothing serves (`setu.W012`), so `--strict` runs can
   fail ([upgrade step](docs/upgrading.md#repair-what-setuw011-and-setuw012-name)).
+- **BREAKING — common, resilience-plugin** (#676) — A 4xx answer, a matching gRPC code and a
+  cancelled call no longer open a circuit breaker; `isFailure` in the policy decides otherwise
+  ([upgrade step](docs/upgrading.md#count-4xx-answers-as-failures-with-isfailure)).
+- **BREAKING — grpc-plugin** (#676) — A framework error thrown in a handler of `GrpcPlugin` reaches
+  the caller with the code of its status and no longer as `Internal`
+  ([upgrade step](docs/upgrading.md#read-errors-of-a-grpcplugin-service-by-their-new-code)).
+- **BREAKING — grpc-plugin** (#676) — A streaming call has no time limit unless `timeoutMs` sets
+  one, and an unknown name in the options of `grpcClient()` or `clients` throws
+  ([upgrade step](docs/upgrading.md#set-timeoutms-for-streaming-grpc-calls)).
+- **BREAKING — grpc-plugin** (#676) — `retry` repeats only `Unavailable` of a gRPC call by default;
+  `retryOn` repeats more
+  ([upgrade step](docs/upgrading.md#pass-retryon-to-repeat-more-grpc-errors)).
+- **BREAKING — grpc-plugin** (#676) — A route that lets an error of `grpcClient()` pass answers 503
+  for `Unavailable` and 504 for `DeadlineExceeded` instead of 500
+  ([upgrade step](docs/upgrading.md#expect-503-and-504-from-routes-that-call-with-grpcclient)).
+- **BREAKING — grpc-plugin** (#676) — `reflection` of `GrpcPlugin` is off by default
+  ([upgrade step](docs/upgrading.md#switch-on-reflection-in-grpcplugin-where-you-need-it)).
+- **BREAKING — common, logger-plugin, audit-plugin** (#676) — `LoggerPlugin` and `AuditPlugin` mask
+  passwords, tokens, keys and cookies under about 60 names, however they are spelled; a list of your
+  own replaces them
+  ([upgrade step](docs/upgrading.md#check-which-fields-loggerplugin-and-auditplugin-mask)).
+- **BREAKING — audit-plugin** (#676) — A name in `record.dataChanges.entities` that a Prisma or
+  Drizzle database does not have refuses the start
+  ([upgrade step](docs/upgrading.md#correct-the-names-in-recorddatachangesentities)).
+- **BREAKING — exceptions** (#676) — The error line of `errorHandler()` has `status` instead of
+  `statusCode`, and the error as text in `error` instead of `cause`
+  ([upgrade step](docs/upgrading.md#read-the-status-field-of-error-log-lines)).
+- **BREAKING — telemetry-plugin** (#676) — Spans are sent in batches by default;
+  `spanProcessor: 'simple'` sends each at once
+  ([upgrade step](docs/upgrading.md#set-spanprocessor-simple-in-tests-that-read-spans-at-once)).
+- **BREAKING — telemetry-plugin** (#676) — Request spans use the current OpenTelemetry names, such
+  as `http.request.method` for `http.method`, and `service.version` is sent only when it is set
+  ([upgrade step](docs/upgrading.md#rename-the-request-span-attributes-such-as-httpmethod)).
+- **BREAKING — metrics-plugin** (#676) — The HTTP metrics have a `route` label with the route's
+  pattern; `routeLabel: false` leaves it out
+  ([upgrade step](docs/upgrading.md#sum-the-new-route-label-of-the-http-metrics)).
+- **BREAKING — metrics-plugin** (#676) — A metric name or label that Prometheus cannot read, an
+  undeclared label, and two metrics that would write the same line are refused by `MetricsPlugin`
+  ([upgrade step](docs/upgrading.md#correct-metric-names-and-labels-that-metricsplugin-refuses)).
+- **BREAKING — metrics-plugin** (#676) — `defaultMetrics` is gone; `httpMetrics` does the same
+  ([upgrade step](docs/upgrading.md#replace-defaultmetrics-with-httpmetrics)).
+- **BREAKING — view-plugin** (#676) — A component that returns a list renders like the same list
+  inside `<>…</>`: its text is escaped and no commas are added; keep HTML you wrote with `raw()`. A
+  function, or an object without its own text, is refused
+  ([upgrade step](docs/upgrading.md#wrap-ready-made-html-in-a-returned-list-with-raw)).
+- **BREAKING — worker-pool-plugin** (#676) — A request that does not catch `WorkerQueueFullError`
+  answers 503, and one that does not catch `WorkerTaskTimeoutError` answers 504; both answered 500
+  ([upgrade step](docs/upgrading.md#expect-503-and-504-from-a-full-worker-pool-plugin-pool)).
+- **BREAKING — cqrs-plugin, decorator-plugin** (#676) — Two handlers for one command or one query
+  stop the start with both names; before, only the last one ran
+  ([upgrade step](docs/upgrading.md#give-each-command-and-query-of-cqrs-plugin-one-handler)).
+- **BREAKING — kernel, testing** (#676) — `inject()` sends a string body as
+  `text/plain;charset=UTF-8`, as `fetch()` does; before, as JSON
+  ([upgrade step](docs/upgrading.md#send-json-from-inject-as-an-object)).
+- **BREAKING — rest-starter, microservice-starter, full-stack-starter** (#676) — A name that is not
+  a starter option stops the start
+  ([upgrade step](docs/upgrading.md#correct-the-option-names-of-rest-starter-and-the-other-starters)).
+- **BREAKING — scheduler-plugin, testing** (#676) — Fake timers that leave the steady clock standing
+  still no longer run interval jobs; `createTestClock()` moves both
+  ([upgrade step](docs/upgrading.md#move-time-in-scheduler-tests-with-createtestclock)).
+- **BREAKING — idempotency-plugin** (#676) — Multipart forms are compared by their fields, so a key
+  stored before the update answers `422` for the same form until it expires
+  ([upgrade step](docs/upgrading.md#let-idempotency-plugin-keys-of-multipart-forms-run-out)).
+- **BREAKING — decorator-plugin** (#676) — The start is refused for a class decorated by another
+  installed copy of `@setu-ts/decorator-plugin`, with the class and version named
+  ([upgrade step](docs/upgrading.md#install-one-version-of-setu-tsdecorator-plugin)).
+- **BREAKING — cli** (#676) — A Node project whose configuration loads `.env`, or names no file,
+  also reads `.env.local`, whose values win. This covers new start scripts, plugin commands,
+  `setu client`, `setu types` and the `dev` script `setu devtool` expects
+  ([upgrade step](docs/upgrading.md#load-envlocal-in-a-generated-node-project)).
+- **BREAKING — cli** (#676) — A generated gRPC member no longer exempts the reflection path from
+  form CSRF, because reflection is off by default
+  ([upgrade step](docs/upgrading.md#exempt-grpc-reflection-from-form-csrf-yourself)).
 
 ### Added
 
@@ -707,6 +876,23 @@ All notable changes to this project are documented here. The format follows
   columns are written and read as such.
 - **common, cloudflare-plugin** (#675) — `putStream` takes `contentLength`, so that R2 stores a
   stream that does not state its length.
+- **mcp-plugin, decorator-plugin, common** (#676) — `mcpTool()` and `@McpTool()` take the hints
+  `readOnly`, for a `POST` tool that only reads, and `destructive`.
+- **vector-store-plugin, common** (#676) — A collection's `stored` declares up to 20 fields of up to
+  2,048 bytes that come back with a match and cannot be filtered on, such as a title.
+- **auth-plugin** (#676) — `jwt.secret` takes a list of keys: the first signs, all verify.
+  `jwt.secretName` changes the name `JWT_SECRET`.
+- **secrets-plugin** (#676) — `loadSecrets(runtime, options)` returns a ready manager built outside
+  an application, from the same options `SecretsPlugin` takes; `SecretsPlugin({ instance })`
+  registers it.
+- **secrets-plugin** (#676) — The `'custom'` provider serves secrets from your own store:
+  `options.instance` is a `SecretProvider` with `connect`, `disconnect`, `isReady`, `get` and `set`.
+- **secrets-plugin** (#676) — Each provider arm has its own options type: `EnvSecretsOptions`,
+  `AwsSecretsOptions`, `GcpSecretsOptions`, `AzureSecretsOptions`, `VaultSecretsOptions`,
+  `CredentialsFileSecretsOptions`, `CustomSecretsOptions`.
+- **feature-flags-plugin** (#676) — A store load never overlaps another and ends after
+  `requestTimeoutMs` (5,000 ms by default, `0` for no limit); a late answer changes nothing. The
+  guard's `context` may be a function, also asynchronous; if it fails, the route stays closed.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -911,6 +1097,76 @@ All notable changes to this project are documented here. The format follows
   database.
 - **cli** (#675) — Generated modules have a delete, name one record in the singular, count the whole
   list as `total`, and describe every status they answer. Existing modules stay as they are.
+- **agent-runs-plugin, common** (#676) — `retry(ctx, runId)` and `retryAs(identity, runId)` continue
+  a failed run after its last finished step; `getAs` and `cancelAs` serve jobs.
+- **agent-runs-plugin, database-plugin, common** (#676) — `list(ctx)` returns the runs a caller may
+  see and `listApprovals(ctx)` the open approvals they may see or decide, page by page
+  (`AgentRunListOptions`, `AgentRunList`, `AgentRunSummary`, `AgentRunApprovalListOptions`,
+  `AgentRunApprovalList`, `AgentRunPendingApproval`, `AgentRunApprovalView`, `AgentRunListQuery`,
+  `AgentRunListPage`, `AgentRunPendingQuery`, `AgentRunPendingPage`).
+- **vector-store-plugin** (#676) — `PgVectorStore({ exactSearchLimit })` compares every record that
+  fits a search, up to that many; default 20,000.
+- **agent-runs-plugin** (#676) — `maxCrashes` (default 5) fails a run whose process keeps dying with
+  `crash-limit`; `onApprovalPending` is called for each approval a run waits for.
+- **agent-runs-plugin, common** (#676) — `get()` returns the conversation as `uiMessages` for the
+  chat, and `finishReason` for a completed run.
+- **common** (#676) — `breakerOutcomeOf()`, with `BreakerOutcome` and `BreakerOutcomeContext`, says
+  how a circuit breaker records a rejected call.
+- **service-discovery-plugin** (#676) — `discoveryFetch()` picks an instance, sends one request and
+  reports the result, so a failing instance is taken out of use.
+- **grpc-plugin** (#676) — `grpcRequestContext(call)` gives a gRPC handler the request's `ctx`, with
+  the user and the tenant.
+- **common, grpc-plugin** (#676) — `middleware` on a service (`services[]`, or the third argument of
+  `addService()`, `GrpcServiceRegistration`) runs before each of its methods.
+- **common, grpc-plugin** (#676) — `tls` in the client options (`GrpcClientTlsOptions`) sets a
+  private authority, a client certificate and the server's name.
+- **common, grpc-plugin** (#676) — A lost connection is noticed after a call without an answer, and
+  on quiet streams with `pingIntervalMs`.
+- **grpc-plugin** (#676) — Requests compressed with gzip are accepted, and `readMaxBytes` bounds
+  them after they are unpacked.
+- **common, kernel** (#676) — Answers carry the request's id as `X-Request-Id`, and `ctx.logger`
+  writes lines with it; `requestIdHeader: false` leaves the header out.
+- **audit-plugin** (#676) — Entries written during a request store its id as `metadata.requestId`;
+  `requestId: false` leaves it out.
+- **audit-plugin** (#676) — `verifyAuditEntries()` reports a copy of an entry as `repeated`, and
+  `integrity.previous` is reserved for linking entries.
+- **common, database-plugin** (#676) — `hasEntity()` on a data-change source says whether the
+  database has an entity.
+- **common** (#676) — `requestErrorFields()`, `requestTraceFields()` and `onResponseEnd()`
+  (`ResponseEnd`) give a plugin the fields of an error line and the end of a streamed answer.
+- **telemetry-plugin** (#676) — `excludePaths` keeps requests such as probes out of the traces, and
+  `OTEL_RESOURCE_ATTRIBUTES` is read.
+- **sdk** (#676) — `isFailure` in `circuitBreaker` decides which errors open the breaker.
+- **health-plugin** (#676) — A failing health check logs its reason once, and once when it recovers;
+  so does a change of `/ready`.
+
+- **audit-plugin** (#676) — `AuditPlugin` accepts an application-owned `IAuditStorage` instance or a
+  synchronous `RegistryFactory`. Stores can use `IOutboxWriteScope` to join a write transaction.
+- **telemetry-plugin** (#676) — `tracerProviderFactory` accepts a standard OpenTelemetry provider
+  through the structural `OtelTracerProvider` type. The plugin wraps it for request and application
+  spans.
+- **view-plugin** (#676) — `scriptData(value)` writes a value as JSON for the inside of a `<script>`
+  element.
+- **worker-pool-plugin, common, runtime** (#676) — `maxMemoryMb` limits the memory of each worker on
+  Node, through `WorkerSpawnOptions`. `WorkerTaskError` keeps the task error's code as `remoteCode`,
+  and its `cause`.
+- **common, cqrs-plugin, decorator-plugin** (#676) — A pipeline behavior receives `'command'` or
+  `'query'` as its third argument.
+- **testing** (#676) — `createTestClock()` moves wall time, steady time and timers together, and
+  `createCookieJar()` carries cookies between injected requests; their types are `TestClock` and
+  `CookieJar`.
+- **kernel, testing** (#676) — `InjectResponse.bytes` holds the answer's body undamaged.
+- **exceptions** (#676) — `respondToUnmatched: true` lets `respond` show your own page for an
+  address without a route.
+- **localization-plugin** (#676) — `{name:plain}` prints a number without grouping, and the start
+  warns about unknown placeholders and missing plural forms.
+- **rest-starter** (#676) — `false` leaves out `health`, `metrics` or `openapi`.
+- **cli** (#676) — `setu add agent-runs` writes `src/agent-runs.ts` with one example run and
+  registers it after `DatabasePlugin`, or prints the registration when that one is not in the
+  configuration yet. Drizzle on PostgreSQL also gets the four tables.
+- **cli** (#676) — `setu add audit --storage log|memory|file` chooses where the audit trail goes.
+- **cli** (#676) — `setu credentials set <NAME>` stores one value in the encrypted credentials file.
+  It asks for the value without showing it, or reads it from standard input.
 
 ### Changed
 
@@ -936,6 +1192,26 @@ All notable changes to this project are documented here. The format follows
 - **kernel** (#675) — `app.fetch()` before `app.start()` names the missing start.
 - **websocket-plugin** (#675) — `sendJson` and `broadcastJson` throw a `TypeError` for a value JSON
   cannot write, such as `undefined`.
+- **agent-runs-plugin** (#676) — `app.stop()` hands active runs back, so another instance continues
+  them at its next sweep, not after the lease.
+- **agent-runs-plugin, common** (#676) — A 409 for a decision says whether it is already decided,
+  past its deadline or unknown.
+- **agent-runs-plugin** (#676) — A failed tool logs a warning with the definition, the tool and the
+  class of the error, never its input.
+- **mcp-plugin** (#676) — An answer replayed from the idempotency store tells the model that nothing
+  ran this time, and carries `_meta: { 'setu-ts.dev/replayed': true }`.
+- **mcp-plugin** (#676) — An argument that cannot be used is named with what was expected, never
+  with its value, and start errors name the route and the tool.
+- **secrets-plugin** (#676) — Reads of one secret share one running provider read, except on Workers
+  where each request reads for itself. While the provider cannot be reached, the last value stays in
+  use and is asked again every 10 seconds; not found or denied ends it. `staleOnOutage: false` turns
+  that off.
+- **secrets-plugin** (#676) — The Vault token is visible ASCII characters without spaces, supplied
+  as text or by a function; the function is asked again only after Vault refuses a token.
+- **secrets-plugin** (#676) — An AWS secret marked for deletion reads as absent, and a stored value
+  that is not text — AWS `SecretBinary`, GCP bytes that are not UTF-8 — is refused by name.
+- **secrets-plugin** (#676) — The credentials file key is also read from the configuration under
+  `credentialsFile.keyName` when the environment has none.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -1066,6 +1342,29 @@ All notable changes to this project are documented here. The format follows
   `wrangler.toml` that is not valid.
 - **kernel** (#675) — The error for a route registered twice also names the plugin that registered
   it second.
+- **audit-plugin** (#676) — Without a `storage`, a warning at start says that the trail is kept in
+  memory and lost at each restart.
+- **telemetry-plugin** (#676) — `app.stop()` no longer fails when the last spans cannot be sent; it
+  logs one warning with the reason.
+- **logger-plugin, metrics-plugin** (#676) — A streamed answer is logged and measured when its body
+  ends; a body that broke counts as an error.
+- **metrics-plugin** (#676) — The OTLP export sends a `service.instance.id`, so several copies of an
+  app no longer overwrite each other's values.
+- **grpc-plugin** (#676) — With a `basePath`, the health service answers at the root too, where a
+  standard probe asks.
+- **localization-plugin** (#676) — A visitor gets an offered language of the same language and
+  script before the default: `en-GB` finds `en-US`, `zh-TW` finds `zh-Hant`.
+- **testing** (#676) — `fakeQueue()` stores payloads as JSON, as the real queue does.
+- **cli** (#676) — `setu add feature-flags` writes an editable flag map, starting with one example
+  flag that is off.
+- **cli** (#676) — `setu add vector-store --adapter pgvector` sets a connection limit of 5 seconds
+  and a query limit of 15 seconds on the generated pool.
+- **cli** (#676) — `setu add telemetry` and the microservice template record no spans for `/live`,
+  `/ready`, `/health` and `/metrics`.
+- **cli** (#676) — `setu add audit` now writes `storage: 'log'`, which needs `LoggerPlugin`. It
+  wrote the memory store before.
+- **cli** (#676) — A new project's test scripts no longer load `.env`; they load `.env.test` when
+  the project has one. `ConfigPlugin` still reads `.env` during tests.
 
 ### Fixed
 
@@ -1146,6 +1445,22 @@ All notable changes to this project are documented here. The format follows
   an unsendable code becomes `1000`, and the reason is cut to 123 bytes.
 - **sse-plugin** (#675) — `lastEventId` is decoded from UTF-8, and a backplane outage logs one line
   when it starts and one when it ends.
+- **mcp-plugin** (#676) — When a call succeeds with another result than the tool declares, the model
+  is told that it succeeded and must not be repeated; it read as a failure. The same holds for a
+  result that is too large or cannot be delivered.
+- **vector-store-plugin** (#676) — pgvector finds the right matches when tenants share a table. Up
+  to `exactSearchLimit` fitting records are compared one by one; above it, the index collects more
+  candidates.
+- **vector-store-plugin** (#676) — Several replicas can start at once with pgvector's
+  `ensure: 'create'`, and two upserts of the same records no longer deadlock.
+- **vector-store-plugin, cloudflare-plugin** (#676) — `minScore: 1` finds a vector of the same
+  direction in every store, although scores are rounded.
+- **vector-store-plugin** (#676) — The error of a failed pgvector statement carries no values of the
+  statement.
+- **feature-flags-plugin** (#676) — One edited LaunchDarkly flag falls back alone until its refill;
+  the other flags keep their values. Collected events are sent before the client closes.
+- **config-plugin** (#676) — A schema or section failure names up to ten settings with their codes
+  and never a value, and sections see values a schema dropped.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
@@ -1693,6 +2008,69 @@ All notable changes to this project are documented here. The format follows
   keeps its Windows line ends.
 - **cli** (#675) — A mistyped command in a project whose application does not start says that the
   command is unknown, not only why the start failed.
+- **resilience-plugin** (#676) — On Workers without `waitUntil`, calls waiting in a bulkhead queue
+  no longer hang behind clients that left.
+- **resilience-plugin** (#676) — On Workers, a bulkhead keeps to `maxConcurrent` and `maxQueue` when
+  new calls arrive while a waiting one is about to start.
+- **service-discovery-plugin** (#676) — A refused Kubernetes or Consul watch waits longer after each
+  refusal, and an endpoint listed twice is picked as often as the others.
+- **service-discovery-plugin** (#676) — DNS mode `srv` uses the configured `servers` for the
+  addresses too.
+- **grpc-plugin** (#676) — The second try of a refused call goes to another instance when there is
+  one.
+- **grpc-plugin** (#676) — A request over the size limit is answered with `ResourceExhausted`, and
+  an error in the middle of a stream has the handler's code.
+- **grpc-plugin** (#676) — Methods without a handler, such as a misspelled one, are named in one
+  warning at start.
+- **grpc-plugin** (#676) — A client accepts `basePath: '/'`, as the server does.
+- **grpc-plugin** (#676) — The log line of a server fault uses the same masking as the other error
+  lines.
+- **logger-plugin** (#676) — Metadata cannot replace the level, time or message of a log line, and a
+  pretty line has no line breaks.
+- **audit-plugin** (#676) — A damaged record is returned and reported as unreadable instead of being
+  skipped or failing the whole query.
+- **audit-plugin** (#676) — The `log` storage keeps an entry when `LOG_LEVEL` is above its level,
+  and `Map` and `Set` values are stored with their content.
+- **telemetry-plugin** (#676) — The user name and password in an address are masked in every span,
+  `tracestate` is passed on, and a newer `traceparent` version continues the trace.
+- **metrics-plugin** (#676) — A label value that is not text no longer breaks the metrics page.
+- **runtime** (#676) — The process keeps running when the reader of its log output closes.
+- **exceptions, kernel** (#676) — Error lines carry the trace id.
+- **diagnostics-plugin** (#676) — The devtool shows traces when `pg`, `mysql2` or `mongodb` is
+  instrumented.
+- **worker-pool-plugin** (#676) — `maxQueue` counts only tasks that no worker is about to take, so
+  `maxQueue: 0` runs a task when a worker is free; it refused every task.
+- **events-plugin** (#676) — With `async: true`, a stop waits for running event handlers, at most
+  `hookTimeoutMs`, and logs how many events were cut off.
+- **events-plugin** (#676) — Without a logger, a failing event handler prints one error line.
+- **kernel, runtime** (#676) — `inject()` follows the server's body limit, fills in `host` and
+  `content-length`, and gives no body for `HEAD`, 204, 205 and 304.
+- **mail-plugin** (#676) — `ses` encodes names and domains outside ASCII in every address.
+- **common, static-plugin** (#676) — `Range: bytes=5-2` is ignored instead of answering 416, and
+  `gzip;Q=0` with a capital `Q` refuses gzip.
+- **sdk** (#676) — An SSE chunk's events before an oversized one are delivered first, and line
+  endings count toward the size limit.
+- **sdk** (#676) — The client generator ignores tuple items `maxItems` leaves no room for, and the
+  retry ignores a `Retry-After` date that does not exist, such as 30 February.
+- **kernel** (#676) — An error answer after `redirect()` drops its `location`, and a service factory
+  whose promise failed runs again on the next lookup.
+- **kernel** (#676) — The start also warns about a second wildcard route that ends in `/` when only
+  its parameter names differ.
+- **runtime** (#676) — A second `close()` of an HTTP server waits for the first one.
+- **websocket-plugin** (#676) — A route path outside ASCII, such as `/ws/ü`, is matched.
+- **validation-plugin** (#676) — A wrapped list schema used twice in one union accepts a single
+  value.
+- **openapi-plugin** (#676) — A body without a declared schema is documented as required when any of
+  its validators needs one, and a `format` of your own beside Zod's email pattern is kept.
+- **react-router-plugin** (#676) — A page form with thousands of names without a value is read much
+  faster.
+- **cli** (#676) — `setu add idempotency` works beside `agent-runs-plugin` without
+  `database-plugin`; only run definitions with `transactionalTools` need the transactional store.
+- **cli** (#676) — The generated Node image contains `config/credentials.json`, so a project with
+  encrypted credentials starts in a container.
+- **cli** (#676) — `setu add auth --signed-values` compares `SIGNING_SECRET` with each key of a
+  comma-separated `JWT_SECRET`.
+- **cli** (#676) — The layout `setu add view` writes takes the page's `lang` and `dir`.
 
 ## [0.14.1] — 2026-12-24
 

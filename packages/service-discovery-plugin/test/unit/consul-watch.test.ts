@@ -162,6 +162,78 @@ describe('watchConsulService', () => {
   });
 });
 
+describe('watchConsulService — answers that come at once', () => {
+  async function run(http: FakeHttp, cycles: number): Promise<number[]> {
+    const started = start(http);
+    const unsubscribe = await started.unsubscribe;
+    for (let i = 0; i < cycles; i++) {
+      await flush(60);
+      started.runtime.runTimeouts();
+    }
+    unsubscribe();
+    return started.runtime.timeouts.slice(0, cycles).map((timer) => timer.ms);
+  }
+
+  it('waits longer each time when the index header is missing', async () => {
+    expect(await run(createFakeHttp([{ text: '[]' }]), 6)).toEqual([
+      250, 500, 1000, 2000, 4000, 5000,
+    ]);
+  });
+
+  it('waits longer each time when the index does not move', async () => {
+    const http = createFakeHttp([{ text: '[]', headers: { 'X-Consul-Index': '7' } }]);
+    expect(await run(http, 3)).toEqual([250, 500, 1000]);
+  });
+
+  it('lets a few changes follow each other, then pauses between them', async () => {
+    const http = createFakeHttp(
+      Array.from({ length: 12 }, (_, i) => ({
+        text: '[]',
+        headers: { 'X-Consul-Index': String(i + 1) },
+      })),
+    );
+    const started = start(http);
+    const unsubscribe = await started.unsubscribe;
+    await flush(200);
+    expect(http.calls).toHaveLength(5);
+    expect(started.runtime.timeouts.map((timer) => timer.ms)).toEqual([250]);
+    started.runtime.runTimeouts();
+    await flush(60);
+    unsubscribe();
+    expect(http.calls).toHaveLength(6);
+  });
+
+  it('asks again without a wait after a request that blocked', async () => {
+    const runtime = createFakeRuntime();
+    let calls = 0;
+    const unsubscribe = await watchConsulService({
+      serviceName: 'billing',
+      listener: () => {},
+      http: {
+        request: () => {
+          if (++calls > 20) return new Promise(() => {});
+          runtime.advance(1_000);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'X-Consul-Index': '7' }),
+            text: '[]',
+          });
+        },
+        stream: () => Promise.reject(new Error('unused')),
+      },
+      runtime,
+      url: () => 'http://consul',
+      headers: {},
+      map: () => [],
+    });
+    await flush(300);
+    unsubscribe();
+    expect(calls).toBe(21);
+    expect(runtime.timeouts).toEqual([]);
+  });
+});
+
 describe('watchConsulService — signal hygiene', () => {
   it('does not accumulate an abort listener per backoff retry', async () => {
     // The watch signal lives as long as the watch. A sleep that registers an

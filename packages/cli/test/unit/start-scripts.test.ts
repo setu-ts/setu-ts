@@ -165,23 +165,21 @@ describe('generated local start scripts load .env (M131a X88-2)', () => {
         expect(scripts[name], name).toContain(flag);
         expect(scripts[name], name).not.toContain('=.env ');
       }
-      // Bun drops its automatic `.env.test` and `.env.test.local` once a file is
-      // named, so the test scripts name both after the custom dotenv (the last wins).
-      for (const name of ['test', 'test:e2e']) {
-        expect(scripts[name], name).toContain(
-          runtime === 'bun'
-            ? '--env-file=local.env --env-file=.env.test --env-file=.env.test.local '
-            : flag,
-        );
-      }
+      // Tests never read the values the application runs with.
+      for (const name of ['test', 'test:e2e'])
+        expect(scripts[name], name).not.toContain('local.env');
     },
   );
 
-  it('keeps Bun test scripts free of env-file flags for the default dotenv', async () => {
+  // Without a flag Bun would load `.env` into the tests by itself.
+  it('names the test files alone in the Bun test scripts', async () => {
     const h = harness();
     expect(await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'bun'])).toBe(0);
     const scripts = readScripts(h, '/work/svc/package.json');
     for (const name of ['test', 'test:e2e'])
-      expect(scripts[name], name).not.toContain('--env-file');
+      expect(scripts[name]!.match(/--env-file=\S+/g), name).toEqual([
+        '--env-file=.env.test',
+        '--env-file=.env.test.local',
+      ]);
   });
 });

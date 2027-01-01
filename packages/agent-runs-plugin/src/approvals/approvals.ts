@@ -8,16 +8,141 @@ import {
 import type { CallbackAnswers } from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
+  AgentRunApprovalView,
   AgentRunEntryRow,
+  AgentRunJson,
+  AgentRunPendingApproval,
   AgentRunRow,
   IAgentRunStore,
   IRequestContext,
 } from '@setu-ts/common';
-import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
+import type {
+  AgentRunContext,
+  AgentRunDefinition,
+  AgentRunToolCall,
+} from '../definitions/define-agent-run.ts';
 import type { Lease } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
-import { calls } from '../loop/messages.ts';
+import type { ModelMessage } from 'ai';
+import { json } from '../loop/messages.ts';
+import { timed } from '../loop/timed.ts';
+import type { CheckedCall } from '../loop/tool-input.ts';
+import { UnitOfWorkUnavailableError } from '../loop/unit-of-work-unavailable.ts';
+import { buildToolContext, toolKey } from '../loop/tool-runner.ts';
 
+/** What a person who may see or decide an approval gets of its row. @internal */
+export function approvalView(row: AgentRunApprovalRow): AgentRunApprovalView {
+  return {
+    id: row.id,
+    runId: row.runId,
+    toolCallId: row.toolCallId,
+    toolName: row.toolName,
+    input: row.input,
+    status: row.status,
+    deadline: row.deadline,
+  };
+}
+/** The input an approval shows: the value the tool's schema produced, as JSON. */
+function inputOf(call: CheckedCall & { readonly ok: true }): AgentRunJson {
+  try {
+    return json(call.value);
+  } catch {
+    return call.input;
+  }
+}
+/** Whether two JSON values are equal; a store may return object keys in another order. */
+function sameJson(a: AgentRunJson, b: AgentRunJson): boolean {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Readonly<Record<string, AgentRunJson>>;
+  const right = b as Readonly<Record<string, AgentRunJson>>;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameJson(left[key]!, right[key]!))
+  );
+}
+/** The tool's schema gave another value than the one a person or a policy saw. @internal */
+export class ApprovedInputChangedError extends Error {
+  override readonly name = 'ApprovedInputChangedError';
+}
+/** A call needs a decision, but its value cannot be shown completely. @internal */
+export class ApprovalInputNotPlainError extends Error {
+  override readonly name = 'ApprovalInputNotPlainError';
+}
+/** Whether the prototype is `Array.prototype` or `Date.prototype` itself, of any realm. */
+function isBuiltIn(value: object): boolean {
+  const above = Object.getPrototypeOf(Object.getPrototypeOf(value)) as object | null;
+  return above !== null && Object.getPrototypeOf(above) === null;
+}
+/**
+ * Whether JSON shows this value completely: text, finite numbers, booleans,
+ * `null`, valid dates, and lists and plain objects of these. A property may be
+ * `undefined`, because JSON leaves it out. Anything JSON would hide is refused.
+ * @internal
+ */
+export function isPlainInput(value: unknown, parents: readonly object[] = []): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || parents.includes(value)) return false;
+  let keys = Reflect.ownKeys(value);
+  if (value instanceof Date)
+    return isBuiltIn(value) && keys.length === 0 && !Number.isNaN(value.getTime());
+  const list = Array.isArray(value);
+  if (list) {
+    // Its items and `length`, and nothing else.
+    if (!isBuiltIn(value) || keys.length !== value.length + 1) return false;
+    keys = Array.from(value.keys(), String);
+  } else {
+    // `isPrototypeOf` names `Object.prototype`, also one from another realm.
+    const prototype = Object.getPrototypeOf(value) as object | null;
+    if (prototype !== null && !Object.hasOwn(prototype, 'isPrototypeOf')) return false;
+  }
+  return keys.every((key) => {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key === 'symbol' || !property?.enumerable || !('value' in property)) return false;
+    return (
+      (!list && property.value === undefined) || isPlainInput(property.value, [...parents, value])
+    );
+  });
+}
+/** Whether a person or a function decides about this tool's calls. */
+function needsDecision(definition: AgentRunDefinition, toolName: string): boolean {
+  const own = <T>(record: Readonly<Record<string, T>> | undefined): T | undefined =>
+    record !== undefined && Object.hasOwn(record, toolName) ? record[toolName] : undefined;
+  const policy = own(definition.approval?.tools) ?? own(definition.tools)?.needsApproval;
+  return policy === true || typeof policy === 'function';
+}
+/** The same call, failed for `cause`. */
+function failed(call: CheckedCall, cause: Error): CheckedCall {
+  const { toolCallId, toolName, input } = call;
+  return { toolCallId, toolName, input, ok: false, cause };
+}
+/**
+ * Refuse a call that needs a decision when nobody could be shown its value.
+ * @internal
+ */
+export function asDecidable(definition: AgentRunDefinition, call: CheckedCall): CheckedCall {
+  return call.ok && needsDecision(definition, call.toolName) && !isPlainInput(call.value)
+    ? failed(call, new ApprovalInputNotPlainError())
+    : call;
+}
+/**
+ * Refuse a call whose value is no longer the one that a person or a policy
+ * function decided on. A tool without either keeps running with a new value.
+ * @internal
+ */
+export function asApproved(
+  definition: AgentRunDefinition,
+  call: CheckedCall,
+  approval: AgentRunApprovalRow,
+): CheckedCall {
+  const decided = approval.decidedAt !== null || needsDecision(definition, call.toolName);
+  if (!call.ok || !decided) return call;
+  return isPlainInput(call.value) && sameJson(inputOf(call), approval.input)
+    ? call
+    : failed(call, new ApprovedInputChangedError());
+}
 /** Persist policy outcomes before executing any call from this entry. @internal */
 export async function prepareApprovals(
   lease: Lease,
@@ -25,24 +150,84 @@ export async function prepareApprovals(
   definition: AgentRunDefinition,
   context: AgentRunContext,
   entry: AgentRunEntryRow,
+  checked: readonly CheckedCall[],
   answers: CallbackAnswers,
+  history: ModelMessage[],
+  onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown,
 ): Promise<readonly AgentRunApprovalRow[]> {
   let rows = await lease.store.approvals(lease.row.id);
-  for (const call of calls(entry)) {
+  for (const call of checked) {
+    if (!call.ok) continue;
     if (rows.some((row) => row.toolCallId === call.toolCallId && row.seq === entry.seq)) continue;
     // Own properties only: a model-chosen name like `constructor` is no policy.
     const policies = definition.approval?.tools;
-    const policy =
-      policies && Object.hasOwn(policies, call.toolName) ? policies[call.toolName] : undefined;
-    const needsApproval =
-      policy === true ||
-      (typeof policy === 'function' && answers.yesNo(await policy(call.input, context), true));
+    let needsApproval: boolean;
+    if (policies && Object.hasOwn(policies, call.toolName)) {
+      const policy = policies[call.toolName]!;
+      needsApproval =
+        policy === true ||
+        (typeof policy === 'function' &&
+          answers.yesNo(
+            await timed(lease, definition.timeouts?.toolMs, (signal) =>
+              Promise.resolve(policy(call.value, { ...context, signal })),
+            ),
+            true,
+          ));
+    } else {
+      const tools = definition.tools;
+      const tool = tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
+      const own = tool?.needsApproval;
+      if (own === undefined || typeof own === 'boolean') {
+        needsApproval = own ?? false;
+      } else {
+        needsApproval = answers.yesNo(
+          await timed(lease, definition.timeouts?.toolMs, async (signal) => {
+            const run: AgentRunContext = { ...context, signal };
+            let readUnitOfWork = false;
+            const approvalCall: AgentRunToolCall = {
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              idempotencyKey: await toolKey(
+                lease.runtime,
+                context.runId,
+                entry.seq,
+                call.toolCallId,
+              ),
+              get unitOfWork(): unknown {
+                if (!definition.transactionalTools?.includes(call.toolName))
+                  throw new UnitOfWorkUnavailableError(call.toolName, definition.name);
+                readUnitOfWork = true;
+                throw new Error(
+                  "agent-runs-plugin: 'call.unitOfWork' is not available while an approval is decided.",
+                );
+              },
+            };
+            let built: unknown;
+            try {
+              // A function `own` comes only from a tool, so `tool` is present here.
+              built = await buildToolContext(definition, tool!, run, approvalCall);
+            } catch (error) {
+              // No transaction is open yet, so a context that needs one is not available.
+              if (!readUnitOfWork) throw error;
+            }
+            return await own(call.value, {
+              toolCallId: call.toolCallId,
+              messages: history,
+              context: built,
+            });
+          }),
+          true,
+        );
+      }
+    }
     const row: AgentRunApprovalRow = {
       id: `${entry.id}.${encodeURIComponent(call.toolCallId)}`,
       runId: lease.row.id,
       tenantId: lease.row.tenantId,
       seq: entry.seq,
-      ...call,
+      toolCallId: call.toolCallId,
+      toolName: call.toolName,
+      input: inputOf(call),
       status: needsApproval ? 'pending' : 'approved',
       deadline: lease.runtime.now() + (definition.approval?.timeoutMs ?? 86_400_000),
       decidedBy: null,
@@ -53,12 +238,32 @@ export async function prepareApprovals(
       lease.row = await lease.store.createApproval(lease.row, row);
     });
     rows = [...rows, row];
-    if (needsApproval)
+    if (needsApproval) {
       await log.emit({
         type: 'tool-approval-request',
         approvalId: row.id,
         toolCallId: call.toolCallId,
       });
+      if (onApprovalPending !== undefined) {
+        // Stored and emitted: report the pending approval without holding
+        // the loop. The run handed to the callback gets a signal that is
+        // never aborted, unlike the holder's own signal.
+        void onApprovalPending(
+          {
+            ...approvalView(row),
+            definition: definition.name,
+            principalId: lease.row.principalId,
+          },
+          {
+            runId: context.runId,
+            tenantId: context.tenantId,
+            principalId: context.principalId,
+            services: context.services,
+            signal: new AbortController().signal,
+          },
+        );
+      }
+    }
   }
   return rows.filter((row) => row.seq === entry.seq);
 }
@@ -126,25 +331,31 @@ export async function decideApproval(
   const decidedBy = principalIdOf(ctx);
   if (!(await mayDecide(definition, run, context, ctx, answers)))
     throw new AgentRunApprovalError(403);
-  const row = (await store.approvals(run.id)).find((row) => row.id === id);
-  // Read after the policy and the store have answered: either may outlast the deadline.
-  const now = clock();
   if (
-    !row ||
-    row.status !== 'pending' ||
-    row.deadline < now ||
+    !decision ||
+    typeof decision !== 'object' ||
     typeof decision.approved !== 'boolean' ||
     (decision.reason !== undefined &&
       (typeof decision.reason !== 'string' || decision.reason.length > MAX_REASON_LENGTH))
   )
-    throw new AgentRunApprovalError();
+    throw new AgentRunApprovalError(400);
+  const row = (await store.approvals(run.id)).find((row) => row.id === id);
+  // Read after the policy and the store have answered: either may outlast the deadline.
+  const now = clock();
+  if (!row || row.runId !== run.id) throw new AgentRunApprovalError(409, 'unknown');
+  if (row.status !== 'pending') throw new AgentRunApprovalError(409, 'decided');
+  if (row.deadline < now) throw new AgentRunApprovalError(409, 'expired');
   const decided = await store.decide(id, {
     status: decision.approved ? 'approved' : 'denied',
     decidedBy,
     decidedAt: now,
     reason: decision.reason ?? null,
   });
-  if (!decided) throw new AgentRunApprovalError();
+  if (!decided) {
+    const fresh = (await store.approvals(run.id)).find((row) => row.id === id);
+    if (fresh && fresh.status !== 'pending') throw new AgentRunApprovalError(409, 'decided');
+    throw new AgentRunApprovalError();
+  }
   return decided;
 }
 /**

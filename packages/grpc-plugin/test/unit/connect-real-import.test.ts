@@ -234,7 +234,7 @@ describe('Connect real import', { skip: !available }, () => {
       const controller = new AbortController();
       let before: boolean | undefined;
       let after: boolean | undefined;
-      const { map } = await healthMap({
+      const { map, runtime } = await healthMap({
         check: (_request: unknown, context: { signal: AbortSignal }) => {
           before = context.signal.aborted;
           controller.abort();
@@ -246,6 +246,7 @@ describe('Connect real import', { skip: !available }, () => {
         call('/grpc.health.v1.Health/Check', 'application/json', new TextEncoder().encode('{}')),
         map,
         '',
+        runtime,
         handed ? { trailers: false, signal: controller.signal } : { trailers: false },
       );
       expect(reply!.status).toBe(200);
@@ -255,7 +256,7 @@ describe('Connect real import', { skip: !available }, () => {
   );
 
   it('serves a real unary Check as one gathered body', async () => {
-    const { map } = await healthMap({ check: () => ({ status: 1 }) });
+    const { map, runtime } = await healthMap({ check: () => ({ status: 1 }) });
     const reply = await dispatchRpc(
       call(
         '/grpc.health.v1.Health/Check',
@@ -264,6 +265,7 @@ describe('Connect real import', { skip: !available }, () => {
       ),
       map,
       '',
+      runtime,
     );
     expect(reply!.status).toBe(200);
     expect(reply!.body).not.toBeInstanceOf(ReadableStream);
@@ -275,7 +277,7 @@ describe('Connect real import', { skip: !available }, () => {
   });
 
   it('streams a real server-streaming Watch message by message', async () => {
-    const { map } = await healthMap({
+    const { map, runtime } = await healthMap({
       async *watch() {
         yield { status: 1 };
         yield { status: 2 };
@@ -285,6 +287,7 @@ describe('Connect real import', { skip: !available }, () => {
       call('/grpc.health.v1.Health/Watch', 'application/connect+json', envelope(0, '{}')),
       map,
       '',
+      runtime,
     );
     expect(reply!.status).toBe(200);
     expect(reply!.body).toBeInstanceOf(ReadableStream);
@@ -296,7 +299,7 @@ describe('Connect real import', { skip: !available }, () => {
   });
 
   it('reads a request body handed as a stream', async () => {
-    const { map } = await healthMap({ check: () => ({ status: 1 }) });
+    const { map, runtime } = await healthMap({ check: () => ({ status: 1 }) });
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('{"serv'));
@@ -308,6 +311,7 @@ describe('Connect real import', { skip: !available }, () => {
       { ...call('/grpc.health.v1.Health/Check', 'application/json', new Uint8Array()), body },
       map,
       '',
+      runtime,
     );
     expect(reply!.status).toBe(200);
     expect(JSON.parse(new TextDecoder().decode(reply!.body as Uint8Array))).toEqual({

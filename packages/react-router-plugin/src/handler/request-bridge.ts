@@ -13,10 +13,21 @@ import type {
   RouterLoadContext,
   SsrRequestHandler,
 } from '../interfaces/index.ts';
+import { withEqualsSigns } from './form-bytes.ts';
 import { applyDefaultLoadContext, sealCspNonce } from './load-context.ts';
 
 /** Statuses whose responses never have a body, and which `Response` refuses one for. */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+/**
+ * Copies headers with `content-length` set to a rewritten body's new length.
+ * The original headers are never mutated.
+ */
+function headersWithLength(original: Headers, length: number): Headers {
+  const copy = new Headers(original);
+  copy.set('content-length', String(length));
+  return copy;
+}
 
 /**
  * Bridges a kernel `IRequestContext` into a web `Request`, invokes the RR
@@ -47,11 +58,19 @@ export async function bridgeRequestToRR(
   // when constructed with a GET/HEAD method and a non-null body, so the body
   // key is omitted entirely for those methods (SSR document loads are GET).
   const method = ctx.request.method.toUpperCase();
-  const body = method === 'GET' || method === 'HEAD' ? undefined : await ctx.request.bytes();
+  let body: Uint8Array | undefined;
+  let headers: Headers = ctx.request.headers;
+  if (method !== 'GET' && method !== 'HEAD') {
+    const raw = await ctx.request.bytes();
+    body = await withEqualsSigns(raw, ctx.request.headers.get('content-type'));
+    if (body !== raw && ctx.request.headers.has('content-length')) {
+      headers = headersWithLength(ctx.request.headers, body.byteLength);
+    }
+  }
 
   const webRequest = new Request(publicRequestUrl(ctx), {
     method: ctx.request.method,
-    headers: ctx.request.headers,
+    headers,
     // ctx.signal is always live (M42) — lets RR abort loaders on disconnect.
     signal: ctx.signal,
     // Cast to the web `BodyInit`: a `Uint8Array` is a valid body, but its

@@ -1,7 +1,7 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
-`CAPABILITIES.AUDIT` (`IAuditLogger`).
+**Add it:** `setu add audit [--storage log|memory|file]` registers `AuditPlugin` (default `log`),
+providing `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
 
@@ -33,20 +33,20 @@ export const audit = AuditPlugin({
 
 ## Behaviour the types do not show
 
-- Memory storage is the default, lost on restart; records get a runtime id and timestamp,
-  deep-frozen before storage. An audit call rejects when storage fails; with log storage, a logger
-  that hides its error or writes later hides the loss.
-- Configured `redaction` filters `before`/`after`/`metadata` pre-freeze.
+- Memory is the default and loses records on restart. Entries get a runtime id and timestamp, then
+  are deep-frozen before storage. Writes reject on failure. Loggers can hide failures or write
+  later.
+- Secrets in entries are masked by default; `redaction` replaces the list.
 - File storage needs writable `runtime.fs` (else registration fails); writes serialize.
-- Database storage needs an injected `options.client`; no driver loads.
-- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work (database
-  storage); others reject a scope with `AuditScopeUnsupportedError`. Pass the unit of work, not the
-  database service.
+- Database storage needs `options.client`; no driver loads. `storage` also accepts an
+  `IAuditStorage` or a synchronous registry factory.
+- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work with
+  `appendIn`. Other stores reject with `AuditScopeUnsupportedError`. Pass the unit of work.
 - `record.dataChanges` records listed entities' writes transactionally. Needs
-  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named instance.
-  Per-tenant services use the default. `before: true` reads one row per watched update or delete.
-  `attribute`, sync or async, attaches request data and needs runtime async context. A throw or
-  invalid result fails the write.
+  `CAPABILITIES.DATA_CHANGES` and `appendIn`. `connection` picks a named instance. Per-tenant
+  services use the default. `before: true` reads one row per watched update or delete. `attribute`,
+  sync or async, attaches request data and needs runtime async context. A throw or invalid result
+  fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes.
   `verifyAuditEntries` reports a damaged or missing stamp, never throws.

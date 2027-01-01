@@ -3,6 +3,7 @@
  *
  * @module
  */
+import type { HealthLog } from './health-log.ts';
 import type {
   HealthCheckResult,
   HealthIndicatorFn,
@@ -92,6 +93,21 @@ export function attachHealthObservation(
   collector: HealthObservationCollector,
 ): void {
   OBSERVATION_COLLECTORS.set(service, collector);
+}
+
+/** The log of each service that has one. */
+const HEALTH_LOGS = new WeakMap<HealthService, HealthLog>();
+
+/**
+ * Gives a service the log its failing checks are written to. A function and not
+ * an option, so that the exported class gains no public surface.
+ *
+ * @param service - The health service
+ * @param log - The log
+ * @internal
+ */
+export function attachHealthLog(service: HealthService, log: HealthLog): void {
+  HEALTH_LOGS.set(service, log);
 }
 
 /** Set by `HealthService`'s static block; see {@linkcode runIndicatorRaw}. */
@@ -314,10 +330,16 @@ export class HealthService implements IHealthService {
    *
    * Runs readiness members, excluding "self". Membership is fixed at registration.
    */
-  checkReady(): Promise<HealthReport> {
-    return this.#runIndicators(
+  async checkReady(): Promise<HealthReport> {
+    const report = await this.#runIndicators(
       (name) => name !== 'self' && this.#indicators.get(name)?.readiness === true,
     );
+    HEALTH_LOGS.get(this)?.readiness(
+      Object.entries(report.checks)
+        .filter(([, { status }]) => status !== 'up')
+        .map(([name]) => name),
+    );
+    return report;
   }
 
   /**
@@ -332,6 +354,7 @@ export class HealthService implements IHealthService {
         const startTime = this.#runtime.hrtime();
         let result: HealthCheckResult;
         let observationState: HealthObservationState;
+        let thrown: unknown;
         try {
           const outcome = await this.#withDeadline(indicator.check);
           if (outcome.kind === 'reported') {
@@ -352,7 +375,8 @@ export class HealthService implements IHealthService {
             result = { status: 'down', data: { reason: 'timeout' } };
             observationState = 'timed-out';
           }
-        } catch {
+        } catch (error) {
+          thrown = error;
           // A rejecting indicator is a failing check, not a failed report.
           // The thrown value is deliberately NOT serialized — it may carry
           // driver diagnostics (X12-3 stays closed) — and the report must
@@ -364,6 +388,7 @@ export class HealthService implements IHealthService {
         // Observation follows the authoritative evaluation: report the
         // already-computed outcome once, never re-invoking the indicator.
         this.#observe(name, observationState, result, latencyMs);
+        HEALTH_LOGS.get(this)?.checked(name, result, thrown);
         return [name, result, latencyMs] as const;
       }),
     );

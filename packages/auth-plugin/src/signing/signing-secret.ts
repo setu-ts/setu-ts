@@ -8,7 +8,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { ILogger, IServiceRegistry } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import type { SignedValuesOptions } from '../interfaces/index.ts';
-import { readManagedSecret, reportLocalSecret } from '../secret/managed-secret.ts';
+import { readManagedSecret, reportLocalSecret, splitList } from '../secret/managed-secret.ts';
 import type { LocalSecretSource } from '../secret/managed-secret.ts';
 
 /** The default name the secret is looked up under. */
@@ -17,22 +17,14 @@ export const DEFAULT_SIGNING_SECRET_NAME = 'SIGNING_SECRET';
 /** The shortest accepted secret, in UTF-8 bytes (the HS256 floor). */
 const MIN_SECRET_BYTES = 32;
 
-/** Splits a comma-separated value into a rotation list. */
-function splitList(value: string): readonly string[] {
-  return value
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
-}
-
 /**
  * Validates a rotation list: non-empty, every entry at least 32 bytes, none
- * equal to the JWT secret. Messages name the setting, never a value.
+ * equal to any JWT key. Messages name the setting, never a value.
  */
 function validate(
   secrets: readonly string[],
   name: string,
-  jwtSecret: string | Uint8Array | undefined,
+  jwtSecret: string | Uint8Array | readonly (string | Uint8Array)[] | undefined,
 ): readonly string[] {
   if (secrets.length === 0) {
     throw new AuthPluginConfigurationError(
@@ -40,7 +32,11 @@ function validate(
         'bytes; several, comma-separated, to rotate) or pass signedValues.secret.',
     );
   }
-  const jwt = typeof jwtSecret === 'string' ? new TextEncoder().encode(jwtSecret) : jwtSecret;
+  const jwtKeys: readonly (string | Uint8Array)[] =
+    jwtSecret === undefined ? [] : Array.isArray(jwtSecret) ? jwtSecret : [jwtSecret];
+  const jwtBytes = jwtKeys.map((key) =>
+    typeof key === 'string' ? new TextEncoder().encode(key) : key,
+  );
   secrets.forEach((secret, index) => {
     const bytes = typeof secret === 'string' ? new TextEncoder().encode(secret) : undefined;
     if (bytes === undefined || bytes.length < MIN_SECRET_BYTES) {
@@ -49,7 +45,9 @@ function validate(
           'use a random value of at least 32 bytes.',
       );
     }
-    if (jwt !== undefined && bytes.length === jwt.length && bytes.every((b, i) => b === jwt[i])) {
+    if (
+      jwtBytes.some((jwt) => bytes.length === jwt.length && bytes.every((b, i) => b === jwt[i]))
+    ) {
       throw new AuthPluginConfigurationError(
         `auth-plugin: ${name} entry ${index} equals the JWT secret; signed values need their own key.`,
       );
@@ -66,17 +64,17 @@ function validate(
  * @param options - The `signedValues` option
  * @param services - The service registry (secrets manager, configuration)
  * @param env - The runtime environment
- * @param jwtSecret - The resolved JWT secret, which the signing secret must differ from
+ * @param jwtSecret - The resolved JWT keys, which the signing secret must differ from
  * @param logger - Receives the warning when a local source replaces a missing managed secret
  * @returns The rotation list, or a promise of it when a secrets manager is read
- * @throws {AuthPluginConfigurationError} When no secret is found, or one is short or equals the JWT secret
+ * @throws {AuthPluginConfigurationError} When no secret is found, or one is short or equals a JWT key
  * @throws {Error} When the secrets manager fails for another reason than a missing secret
  */
 export function resolveSigningSecrets(
   options: SignedValuesOptions,
   services: IServiceRegistry,
   env: Readonly<Record<string, string | undefined>>,
-  jwtSecret: string | Uint8Array | undefined,
+  jwtSecret: string | Uint8Array | readonly (string | Uint8Array)[] | undefined,
   logger?: Pick<ILogger, 'warn'>,
 ): readonly string[] | Promise<readonly string[]> {
   const name = options.secretName === undefined ? DEFAULT_SIGNING_SECRET_NAME : options.secretName;

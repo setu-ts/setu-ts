@@ -3,7 +3,7 @@ import { jsonSchema } from 'ai';
 import { DuplicateKeyError } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
 import type { IUnitOfWork } from '@setu-ts/database-plugin';
-import { harness, definition, fakeAi } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
 import { toolKey } from '../../src/loop/tool-runner.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 
@@ -51,6 +51,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
         timeouts: { toolMs: 10 },
         maxSteps: 1,
@@ -71,7 +72,7 @@ describe('tool timeout sweep recovery', () => {
     const warn = vi.fn();
     const service = new AgentRunService({ ...h.deps, logger: { warn } as unknown as ILogger });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       while (service.work.size) await Promise.all([...service.work]);
@@ -80,13 +81,14 @@ describe('tool timeout sweep recovery', () => {
         status: 'running',
         error: null,
         toolTimeouts: 1,
+        crashes: 0,
         toolTimeoutKey: await toolKey(h.runtime, runId, 0, 'A'),
-        leaseOwner: service.owner,
+        leaseOwner: '',
       });
       expect(run.leaseUntil).toBe(h.runtime.now() + h.deps.options.leaseMs);
       expect([...h.timers.values()].filter((t) => t.interval)).toEqual([]);
       expect(warn.mock.calls).toEqual([
-        ['Agent tool timed out.', { definition: 'demo', attempt: 1, limit: 3 }],
+        ['Agent tool timed out.', { definition: 'demo', tool: 'act', attempt: 1, limit: 3 }],
       ]);
       expect((await h.store.chunks(run, 0)).flatMap((b) => b.chunks)).not.toContainEqual(
         expect.objectContaining({ type: 'error' }),
@@ -131,6 +133,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
         timeouts: { toolMs: 10 },
         maxSteps: 1,
@@ -139,7 +142,7 @@ describe('tool timeout sweep recovery', () => {
     );
     const within = vi.spyOn(h.deps.idempotency, 'within');
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       h.fire(10);
       await h.settle();
@@ -179,6 +182,7 @@ describe('tool timeout sweep recovery', () => {
       const h = await harness(
         definition({
           tools: { act: { inputSchema: jsonSchema({}), execute } },
+          transactionalTools: ['act'],
           timeouts: { toolMs: 10, ...(limit === undefined ? {} : { toolAttempts: limit }) },
           maxSteps: 1,
         }),
@@ -186,7 +190,7 @@ describe('tool timeout sweep recovery', () => {
       );
       const within = vi.spyOn(h.deps.idempotency, 'within');
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         const attempts = limit ?? 3;
         let recovery: Promise<unknown> = Promise.resolve();
         for (let n = 1; n <= attempts; n++) {
@@ -197,6 +201,7 @@ describe('tool timeout sweep recovery', () => {
           await expect(within.mock.results.at(-1)!.value).rejects.toThrow('Agent tool failed.');
           const run = (await h.store.get(runId))!;
           expect(run.toolTimeouts).toBe(n);
+          expect(run.crashes).toBe(0);
           expect(run.status).toBe(n === attempts ? 'failed' : 'running');
           if (n < attempts) {
             started = gate();
@@ -239,6 +244,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -246,7 +252,7 @@ describe('tool timeout sweep recovery', () => {
     );
     const within = vi.spyOn(h.deps.idempotency, 'within');
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       h.fire(10);
       await h.settle();
@@ -281,6 +287,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -299,7 +306,7 @@ describe('tool timeout sweep recovery', () => {
       )
       .mockRejectedValue(new DuplicateKeyError('claim held'));
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();
@@ -327,6 +334,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -354,7 +362,7 @@ describe('tool timeout sweep recovery', () => {
       return update(id, where, data);
     });
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();
@@ -388,6 +396,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10 },
         maxSteps: 1,
       }),
@@ -408,7 +417,7 @@ describe('tool timeout sweep recovery', () => {
       // unique-claim refusal; real within recover() maps it to hinted 409.
       .mockRejectedValueOnce(new DuplicateKeyError('claim held'));
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();

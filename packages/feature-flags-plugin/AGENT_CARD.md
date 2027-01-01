@@ -1,7 +1,7 @@
 # @setu-ts/feature-flags-plugin — control feature rollout and route access
 
-**Add it:** `setu add feature-flags` writes `FeatureFlagsPlugin({ provider: 'memory' })`. It
-provides `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
+**Add it:** `setu add feature-flags` writes `FeatureFlagsPlugin` with one flag that is off,
+providing `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
 
 ## Define a targeted rollout
 
@@ -9,10 +9,10 @@ provides `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
 import { FeatureFlagsPlugin } from '@setu-ts/feature-flags-plugin';
 
 export const flags = FeatureFlagsPlugin({
-  provider: 'config',
+  provider: 'static',
   options: {
     flags: {
-      'new-checkout': { enabled: false, users: ['user-1'] },
+      'new-checkout': { enabled: true, users: ['user-1'], percentage: 0 },
       'dark-mode': { enabled: true, percentage: 25 },
     },
   },
@@ -28,32 +28,34 @@ import { createFlagGuard } from '@setu-ts/feature-flags-plugin';
 export function registerCheckoutRoutes(router: IRouterApi): void {
   router.get('/checkout', {
     middleware: [createFlagGuard('new-checkout', { fallback: '/waitlist' })],
-    handler: (ctx) => {
-      const flags = ctx.services.get<IFeatureFlags>(CAPABILITIES.FEATURE_FLAGS);
-      const dark = flags.isEnabled('dark-mode', ctx.request.user ? { userId: ctx.request.user.id } : undefined);
-      return ctx.response.json({ dark });
-    },
+    handler: (ctx) => ctx.response.json({
+      dark: ctx.services.get<IFeatureFlags>(CAPABILITIES.FEATURE_FLAGS)
+        .isEnabled('dark-mode', ctx.request.user ? { userId: ctx.request.user.id } : undefined),
+    }),
   });
 }
 ```
 
 ## Behaviour the types do not show
 
-- For local definitions, unknown flags are false. A non-empty `tenants` list restricts first; a
-  matching `users` entry overrides even `enabled: false`.
-- Partial percentage rollouts need `userId`; the bucket is deterministic for flag plus user.
-  `percentage: 100` needs no user id.
-- `enabled` is `true` or `false`; a malformed database row is off and logged. `refreshIntervalMs` is
-  a whole number from 1 to 2147483647 (default 30000).
-- Evaluate with `isEnabled` or `isEnabledAsync` when supported. `FlagContext` from @setu-ts/common
-  takes userId, tenantId and attributes. The guard derives IDs unless context overrides them.
-  Disabled redirects to fallback or returns statusCode (404 by default).
+- Order: `enabled: false` off for everyone; then `tenants`; then `users`; then `percentage`. Unknown
+  flags are false. Unknown option keys/definition fields and empty `users`/`tenants` lists are
+  refused.
+- Percentage shares go down to 0.01%, stable per flag and user. Partial rollouts need `userId`;
+  `percentage: 100` needs none.
+- Database: `refreshIntervalMs` 1–2147483647 (default 30000); `requestTimeoutMs` bounds one load
+  (default 5000, `0` = none); loads never overlap; a bad row is off, others load, logged once until
+  it changes. First-load failure stops startup; later failures keep the last snapshot.
+- Guard `context`: object or per-request function; a failing function closes the route. Disabled
+  redirects to `fallback` or returns `statusCode` (404 by default).
+- LaunchDarkly: an edited flag falls back alone until refill; `isEnabledAsync` answers `false` for
+  unknown flags once connected; a stop flushes. No `userId` = shared `__anonymous__` key; pass a
+  cookie id as `userId`.
 
 ## Other options
 
 - `provider` also selects `'memory'`, `'database'`, `'launchdarkly'`, `'custom'`.
-- `MemoryProvider` supports `setFlag`, `removeFlag`, `replaceFlags`; config flags stay fixed.
-- `statusCode` overrides the refusal status; `fallback` wins. Integer 400-599 only, else RangeError
-  at creation; title names the status served.
-- Database uses `options.store` with `IFlagStore.loadFlags`. Custom uses `options.instance`.
-  LaunchDarkly accepts `sdkKey` or injected `client`, plus `fallbackValue`.
+- `MemoryProvider`: `setFlag` / `removeFlag` / `replaceFlags`; static flags stay fixed.
+- `statusCode` 400–599 only, else RangeError at creation; `fallback` wins; title names the status.
+- Database: `options.store` (`IFlagStore.loadFlags`). Custom: `options.instance`. LaunchDarkly:
+  `sdkKey` or injected `client`, plus `fallbackValue`.

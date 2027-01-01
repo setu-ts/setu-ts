@@ -170,12 +170,15 @@ export type EnvVariable = {
   | {
       /** A non-secret development value, written to the gitignored dotenv file. */
       readonly develop: string;
+      /** The tests need it too: it is also written to the committed `.env.test`. */
+      readonly inTests?: boolean;
       readonly generated?: never;
     }
   | {
       /** Generate a fresh secret in the ignored local file; examples stay empty. */
       readonly generated: 'secret';
       readonly develop?: never;
+      readonly inTests?: never;
     }
 );
 

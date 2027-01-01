@@ -231,6 +231,7 @@ const GENERATE_LIBRARY: ICommandFlagSpec = spec(
 const ADD: ICommandFlagSpec = spec('add', [
   'plugin-only',
   'provider',
+  'storage',
   'type',
   'adapter',
   'dialect',
@@ -287,6 +288,16 @@ const CREDENTIALS: ICommandFlagSpec = spec(
   [],
   { fixed: 2, taken: 0, noun: 'no arguments' },
 );
+/**
+ * `setu credentials set`: no positional contract here, because this refusal repeats the
+ * surplus argument and it may be the secret; the command refuses it without repeating it.
+ */
+const CREDENTIALS_SET: ICommandFlagSpec = spec('credentials set', [
+  'file',
+  'key-name',
+  'dir',
+  'dry-run',
+]);
 const SYNC: ICommandFlagSpec = spec('sync', ['dir', 'dry-run', 'check'], [], {
   fixed: 1,
   taken: 0,
@@ -429,7 +440,7 @@ export function commandFlagsFor(
     case 'types':
       return TYPES;
     case 'credentials':
-      return CREDENTIALS;
+      return subcommand === 'set' ? CREDENTIALS_SET : CREDENTIALS;
     case 'sync':
       return SYNC;
     case 'agents':
@@ -473,6 +484,7 @@ export const DOCUMENTED_FLAGS: ReadonlyMap<string, readonly string[]> = new Map(
   [CLIENT.label, CLIENT.documented],
   [TYPES.label, TYPES.documented],
   [BUILD.label, BUILD.documented],
+  [CREDENTIALS_SET.label, CREDENTIALS_SET.documented],
   [SYNC.label, SYNC.documented],
   [ADOPT.label, ADOPT.documented],
   [DEVTOOL_ENABLE.label, DEVTOOL_ENABLE.documented],

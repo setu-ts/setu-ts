@@ -91,8 +91,8 @@ optionCases<MetricsPluginOptions>('MetricsPluginOptions', {
     accept: optional,
     build: plugin('excludePaths'),
   },
-  defaultMetrics: { ...flag, build: plugin('defaultMetrics') },
   httpMetrics: { ...flag, build: plugin('httpMetrics') },
+  routeLabel: { ...flag, build: plugin('routeLabel') },
   exemplars: { ...flag, build: plugin('exemplars') },
   customMetrics: {
     kind: 'functionList',

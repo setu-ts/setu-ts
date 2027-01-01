@@ -75,13 +75,13 @@ describe('the OpenTelemetry preload (M131a X88-4)', () => {
     expect(h.fs.read(`/work/svc/${TELEMETRY_PRELOAD_PATH}`)).toBe(TELEMETRY_PRELOAD_CONTENTS);
     const s = scripts(h, '/work/svc/package.json');
     expect(s['start']).toBe(
-      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env --enable-source-maps dist/main.js`,
+      `${NODE_START_BUILD_CHECK} && node --import "data:text/javascript,process.env.NODE_ENV??='production'" ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env --env-file-if-exists=.env.local --enable-source-maps dist/main.js`,
     );
     expect(s['start:dev']).toBe(
-      `tsx watch ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env main.ts`,
+      `tsx watch ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env --env-file-if-exists=.env.local main.ts`,
     );
     expect(s['start:debug']).toBe(
-      `node ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env --inspect --import tsx main.ts`,
+      `node ${TELEMETRY_PRELOAD_FLAG} --env-file-if-exists=.env --env-file-if-exists=.env.local --inspect --import tsx main.ts`,
     );
     const dockerfile = h.fs.read('/work/svc/Dockerfile');
     expect(dockerfile).toContain(`COPY --from=build /srv/${TELEMETRY_PRELOAD_PATH} ./`);

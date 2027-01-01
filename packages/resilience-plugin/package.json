@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/resilience-plugin",
   "version": "0.14.1",
-  "description": "Circuit breaker, retry, timeout, and bulkhead composed around any async call",
+  "description": "Circuit breaker, retry, timeout, and bulkhead around any async call",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

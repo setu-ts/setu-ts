@@ -95,6 +95,7 @@ describe('worker sizing', () => {
     expect(snapshot.pools.get('m')).toEqual({
       size: undefined,
       maxQueue: undefined,
+      maxMemoryMb: undefined,
       taskTimeoutMs: undefined,
     });
     const service = new WorkerPoolService(options, createFakeRuntime(new FakeTimers()));

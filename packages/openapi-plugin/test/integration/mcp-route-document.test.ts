@@ -77,31 +77,9 @@ describe('MCP route document (M143l §3.14)', () => {
         ],
       });
       const responses = operation?.responses;
-      expect(responses?.[200]?.content?.['application/json']?.schema).toEqual({
-        anyOf: [
-          {
-            type: 'object',
-            properties: {
-              jsonrpc: { const: '2.0' },
-              id: { type: ['string', 'number', 'null'] },
-              result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-            },
-            required: ['jsonrpc'],
-          },
-          {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                jsonrpc: { const: '2.0' },
-                id: { type: ['string', 'number', 'null'] },
-                result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-              },
-              required: ['jsonrpc'],
-            },
-          },
-        ],
-      });
+      // The answer is described in words: a plain JSON Schema is not enforced on it.
+      expect(responses?.[200]?.description).toContain('JSON-RPC 2.0 response object');
+      expect(responses?.[200]?.content?.['application/json']).toEqual({});
       expect(responses?.[200]?.content?.['text/event-stream'], 'the SSE arm is raw').toEqual({});
       expect(responses?.[202]?.description).toBeTypeOf('string');
       expect(responses?.[202]?.content).toBeUndefined();

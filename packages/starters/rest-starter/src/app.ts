@@ -3,6 +3,7 @@
  */
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { optionChecks } from '@setu-ts/common';
 import type { IPlugin, RuntimePlatform } from '@setu-ts/common';
 import { detectRuntime, RuntimePlugin } from '@setu-ts/runtime';
 import type { RuntimeOptions } from '@setu-ts/runtime';
@@ -27,7 +28,46 @@ import { SessionPlugin } from '@setu-ts/session-plugin';
 import { GraphqlPlugin } from '@setu-ts/graphql-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
-import type { RestStarterOptions, StarterComposition } from './options.ts';
+import type { RealtimeArm, RestStarterOptions, StarterComposition } from './options.ts';
+
+const checks = optionChecks('rest-starter');
+
+/** Every option name; the type keeps the list complete. */
+const OPTION_NAMES: Readonly<Record<keyof RestStarterOptions, true>> = {
+  runtime: true,
+  config: true,
+  logger: true,
+  validation: true,
+  httpSecurity: true,
+  health: true,
+  metrics: true,
+  openapi: true,
+  decorators: true,
+  database: true,
+  auth: true,
+  realtime: true,
+  session: true,
+  di: true,
+  graphql: true,
+  serviceDiscovery: true,
+};
+const REALTIME_NAMES: Readonly<Record<keyof RealtimeArm, true>> = {
+  websocket: true,
+  sse: true,
+  backplane: true,
+};
+
+/** Refuses a name that would otherwise leave a part out, or on its defaults, in silence. */
+function refuseUnknownNames(options: object, known: object, of: string, prefix = ''): void {
+  for (const name of Object.keys(options)) {
+    if (!Object.hasOwn(known, name)) {
+      throw new TypeError(
+        `rest-starter: '${prefix}${name}' is not an option of the starter. ` +
+          `Check the spelling; ${of} are ${Object.keys(known).join(', ')}.`,
+      );
+    }
+  }
+}
 
 /**
  * Builds the canonical REST plugin set. The list is exported so the microservice
@@ -36,6 +76,7 @@ import type { RestStarterOptions, StarterComposition } from './options.ts';
  * @param options - Optional per-plugin configuration arms. Omitted plugins use defaults.
  * @param composition - How the caller composes the list (see {@linkcode StarterComposition}).
  * @returns Array of {@linkcode IPlugin} instances in registration order.
+ * @throws {TypeError} If `options` is not an object or holds an unknown name.
  */
 export function buildRestPlugins(
   options: RestStarterOptions = {},
@@ -234,6 +275,9 @@ export function composeRestPlugins(
   platform: RuntimePlatform,
   errorHandlerInstalled = false,
 ): IPlugin[] {
+  checks.object('options', options);
+  refuseUnknownNames(options, OPTION_NAMES, 'besides those of your own starter, the options');
+  refuseUnknownNames(options.realtime ?? {}, REALTIME_NAMES, 'the realtime options', 'realtime.');
   // Resolved once, so the validator and the document read the same format. An
   // explicit `errorFormat: undefined` from a JavaScript caller falls back to the
   // starter's default rather than overwriting it.
@@ -251,16 +295,20 @@ export function composeRestPlugins(
     // `errorFormat`, when it names one, still wins.
     ValidationPlugin({ ...options.validation, errorFormat }),
     HttpSecurityPlugin(starterHttpSecurityOptions(options)),
-    HealthPlugin(options.health),
-    MetricsPlugin(options.metrics),
-    OpenApiPlugin(
-      openApiOptionsFor(
-        options.openapi,
-        platform,
-        errorHandlerInstalled && validationAnswersProblemDetails(errorFormat),
-        options.auth,
-      ),
-    ),
+    ...(options.health === false ? [] : [HealthPlugin(options.health)]),
+    ...(options.metrics === false ? [] : [MetricsPlugin(options.metrics)]),
+    ...(options.openapi === false
+      ? []
+      : [
+          OpenApiPlugin(
+            openApiOptionsFor(
+              options.openapi,
+              platform,
+              errorHandlerInstalled && validationAnswersProblemDetails(errorFormat),
+              options.auth,
+            ),
+          ),
+        ]),
     DecoratorPlugin(options.decorators),
 
     // Gated arms — only added when explicitly provided.
@@ -295,6 +343,7 @@ export function composeRestPlugins(
  *
  * @param options - Optional per-plugin configuration.
  * @returns An {@linkcode IKernelApplication} ready for route registration.
+ * @throws {TypeError} If `options` is not an object or holds an unknown name.
  * @example
  * ```typescript
  * import { createRestApp } from '@setu-ts/rest-starter';

@@ -220,7 +220,7 @@ export interface IServiceRegistry {
    *
    * @typeParam K - The mapped standard capability key
    * @param token - The capability token to register under
-   * @param factory - Factory invoked once, on first lookup
+   * @param factory - Factory invoked on first lookup; again on the next one when its promise rejects
    * @param options - Override and multi-provider behavior
    * @returns No value; records the registration
    * @throws {Error} If the token is already registered and neither

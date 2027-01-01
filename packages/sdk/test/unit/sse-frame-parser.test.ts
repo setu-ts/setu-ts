@@ -1,8 +1,20 @@
 /** Tests the internal incremental SSE wire parser. */
 
 import { describe, expect, it } from 'vitest';
-import { MAX_EVENT_CHARS, SseFrameParser } from '../../src/realtime/sse-frame-parser.ts';
+import { MAX_EVENT_CHARS, OVERSIZED, SseFrameParser } from '../../src/realtime/sse-frame-parser.ts';
 import type { ParsedSseFrame } from '../../src/realtime/sse-frame-parser.ts';
+
+/** A parser whose oversized markers are counted apart from the frames. */
+function countingParser(skips: number[]): { push(chunk: string): ParsedSseFrame[] } {
+  const parser = new SseFrameParser();
+  return {
+    push: (chunk) =>
+      parser.push(chunk).filter((frame): frame is ParsedSseFrame => {
+        if (frame === OVERSIZED) skips.push(1);
+        return frame !== OVERSIZED;
+      }),
+  };
+}
 
 describe('SseFrameParser', () => {
   it('parses a complete event with every supported field', () => {
@@ -83,9 +95,26 @@ describe('SseFrameParser', () => {
     expect(parser.push(`data: ${body}\n\n`)).toEqual([{ data: body }]);
   });
 
+  it('counts the line endings against the character cap', () => {
+    const body = 'a'.repeat(MAX_EVENT_CHARS - 6);
+    expect(new SseFrameParser().push(`data: ${body}\n\ndata: 1\n\n`)).toEqual([
+      OVERSIZED,
+      { data: '1' },
+    ]);
+  });
+
+  it('returns the oversized marker after the events before it', () => {
+    const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS)}\n\n`;
+    expect(new SseFrameParser().push(`data: 1\n\n${giant}data: 2\n\n`)).toEqual([
+      { data: '1' },
+      OVERSIZED,
+      { data: '2' },
+    ]);
+  });
+
   it('skips one event past the cap whole, reports it once, and resumes', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     const giant = `id: skip\ndata: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\n\n`;
     const kept = 'id: keep\ndata: 1\n\n';
     const frames: ParsedSseFrame[] = [];
@@ -103,7 +132,7 @@ describe('SseFrameParser', () => {
 
   it('skips past a blank line spelled CR LF CR LF', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\r\n\r\n`;
     const frames = [
       ...parser.push(`${giant}id: keep\ndata: 1\n\n`.slice(0, 65_536)),
@@ -115,7 +144,7 @@ describe('SseFrameParser', () => {
 
   it('skips past a blank line spelled CR CR', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\r\r`;
     const frames = [
       ...parser.push(`${giant}data: 1\n\n`.slice(0, 65_536)),
@@ -127,7 +156,7 @@ describe('SseFrameParser', () => {
 
   it('closes the skip over a content-line CR that ends a chunk', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     // The giant's trailing blank line is split so a CR sits at a chunk end.
     const first = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\r`;
     const second = '\n\ndata: 1\n\n';
@@ -139,7 +168,7 @@ describe('SseFrameParser', () => {
 
   it('closes the skip over an empty-line CR that ends a chunk', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     // The blank line's first CR lands at a chunk end; the LF decides it.
     const first = `data: ${'a'.repeat(MAX_EVENT_CHARS + 64)}\n`;
     const second = '\r';
@@ -153,7 +182,7 @@ describe('SseFrameParser', () => {
 
   it('keeps skipping while the blank line never arrives and drops field lines', () => {
     const skips: number[] = [];
-    const parser = new SseFrameParser(() => skips.push(1));
+    const parser = countingParser(skips);
     const giant = `id: skip\nevent: note\ndata: ${'a'.repeat(MAX_EVENT_CHARS + 64)}`;
     for (let index = 0; index < giant.length; index += 65_536) {
       expect(parser.push(giant.slice(index, index + 65_536))).toEqual([]);
@@ -171,7 +200,7 @@ describe('SseFrameParser', () => {
     const source = `data: ${body}\n\n`;
     const parser = new SseFrameParser();
     const started = performance.now();
-    const frames: ParsedSseFrame[] = [];
+    const frames: unknown[] = [];
     for (let index = 0; index < source.length; index += 1_024) {
       frames.push(...parser.push(source.slice(index, index + 1_024)));
     }
@@ -181,19 +210,19 @@ describe('SseFrameParser', () => {
   });
 
   it('returns the events around an oversized one in the same chunk', () => {
-    let skips = 0;
-    const parser = new SseFrameParser(() => skips++);
+    const skips: number[] = [];
+    const parser = countingParser(skips);
     const giant = `data: ${'a'.repeat(MAX_EVENT_CHARS)}\nid: 9\n\n`;
     expect(parser.push(`data: 1\n\n${giant}data: 3\n\n`)).toEqual([{ data: '1' }, { data: '3' }]);
-    expect(skips).toBe(1);
+    expect(skips).toEqual([1]);
   });
 
   it('does not count the next events toward the size of one', () => {
-    let skips = 0;
-    const parser = new SseFrameParser(() => skips++);
+    const skips: number[] = [];
+    const parser = countingParser(skips);
     const count = Math.ceil(MAX_EVENT_CHARS / 1_000) + 10;
     expect(parser.push(`data: ${'a'.repeat(1_000)}\n\n`.repeat(count))).toHaveLength(count);
-    expect(skips).toBe(0);
+    expect(skips).toEqual([]);
   });
 
   it('reads a CR LF split between chunks as one line ending', () => {

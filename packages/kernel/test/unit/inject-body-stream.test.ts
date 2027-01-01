@@ -4,6 +4,7 @@
  *
  * @module
  */
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { RequestBodyTooLargeError } from '@setu-ts/common';
 import type { IRequest } from '@setu-ts/common';
@@ -89,5 +90,37 @@ describe('a FormData body made in this process', () => {
     await reader.read();
     await reader.cancel();
     await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+});
+
+describe('bodyStream() after a buffered read', () => {
+  it('fails as the read did, also with a larger maxBytes', async () => {
+    const request = new InjectedRequest(
+      'POST',
+      URL_,
+      new Headers(),
+      encode('hello'),
+      undefined,
+      undefined,
+      undefined,
+      4,
+    );
+    await expect(request.bytes()).rejects.toBeInstanceOf(RequestBodyTooLargeError);
+    for (const options of [undefined, { maxBytes: 8 }]) {
+      const error = await failureOf(request.bodyStream(options));
+      expect(error).toBeInstanceOf(RequestBodyTooLargeError);
+      expect((error as RequestBodyTooLargeError).message).toContain('4');
+    }
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const unread = request.bodyStream();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      expect(await failureOf(unread)).toBeInstanceOf(RequestBodyTooLargeError);
+    } finally {
+      process.off('unhandledRejection', note);
+    }
   });
 });

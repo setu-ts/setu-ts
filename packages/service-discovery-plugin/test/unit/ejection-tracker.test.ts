@@ -56,6 +56,20 @@ describe('EjectionTracker', () => {
     expect(tracker.ejectedCount).toBe(0);
   });
 
+  it('tells instances with one id apart by their address', () => {
+    const { tracker } = setup();
+    const web = [
+      instance({ id: 'web', host: '10.0.0.1' }),
+      instance({ id: 'web', host: '10.0.0.2' }),
+      instance({ id: 'web', host: '10.0.0.2', port: 9090 }),
+    ];
+    for (let i = 0; i < 3; i++) {
+      tracker.record('billing', web[1]!, 'failure', 3);
+      tracker.record('billing', web[0]!, 'success', 3);
+    }
+    expect(tracker.filter('billing', web)).toEqual([web[0], web[2]]);
+  });
+
   it('a success clears the window and un-ejects immediately', () => {
     const { tracker } = setup();
     for (let i = 0; i < 3; i++) {

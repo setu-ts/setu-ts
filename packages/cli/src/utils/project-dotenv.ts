@@ -21,6 +21,7 @@
  * - a Cloudflare Workers project reads none: Wrangler owns `.dev.vars`, and
  *   the generated Workers start script carries no dotenv flag;
  * - a declared `envFilePath` reads every declared path, in the declared order;
+ * - on Node, `.env` alone also reads `.env.local`, whose values win;
  * - a confirmed absence or no configuration text reads `.env` on Node
  *   and Bun and nothing on Deno, matching `resolveEnvFile`;
  * - a configuration the CLI's bounded reader cannot read as text (a symbolic
@@ -68,6 +69,7 @@ import {
   PathEscapesProjectError,
   readExistingText,
 } from './file-writer.ts';
+import { nodeDotenvFiles } from '../templates/env-file.ts';
 import { detectTargetRuntime } from './runtime-detector.ts';
 
 /** The seams the dotenv loader reads the project and writes the environment through. */
@@ -175,7 +177,9 @@ export async function loadProjectDotenv(
   // Bun, and nothing on Deno, whose generated projects declare no dotenv file
   // to fall back on. On Bun this reads only that file, not the `.env.local` or
   // `.env.<NODE_ENV>` files or `${VAR}` expansion Bun applies.
-  const files = declared?.kind === 'paths' ? declared.paths : runtime === 'deno' ? [] : ['.env'];
+  const listed = declared?.kind === 'paths' ? declared.paths : runtime === 'deno' ? [] : ['.env'];
+  // On Node `.env` alone brings `.env.local` with it, as in the start scripts.
+  const files = runtime === 'node' ? nodeDotenvFiles(listed) : listed;
 
   const env = deps.env ?? process.env;
   for (const file of files) {

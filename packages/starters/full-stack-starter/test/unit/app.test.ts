@@ -185,7 +185,7 @@ describe('full-stack-starter / createFullStackApp', () => {
     const plugins = buildFullStackPlugins({
       di: {},
       realtime: { websocket: {}, sse: {}, backplane: {} },
-      featureFlags: { provider: 'config', options: { flags: {} } },
+      featureFlags: { provider: 'static', options: { flags: {} } },
       multiTenancy: { resolver: 'header' },
     });
     const names = plugins.map((p: IPlugin) => p.name);

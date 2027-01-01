@@ -29,6 +29,8 @@ export {
   TELEMETRY_SPAN_KEY,
   telemetryMiddleware,
 } from './plugin/telemetry-plugin.ts';
+/** A provider supplied by the application. @since 0.15.0 */
+export type { OtelTracerProvider } from './interfaces/index.ts';
 export { NoopTelemetryService } from './services/telemetry-service.ts';
 
 // Re-export common types for convenience

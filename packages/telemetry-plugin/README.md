@@ -3,8 +3,8 @@
 OpenTelemetry distributed tracing. Registers an `ITelemetryService` under `CAPABILITIES.TELEMETRY`
 (`'telemetry'`) and a request-span middleware at priority 30.
 
-Without an `exporter` the plugin runs in noop mode. With an exporter, install the optional peers for
-the features you enable; the SDK is loaded during registration.
+Without an `exporter` or `tracerProviderFactory` the plugin runs in noop mode. With a built-in
+exporter, install the optional peers for the features you enable. The SDK loads at registration.
 
 `registerGlobal: true` opts into the process-global OTel provider; it defaults to false. Only the
 first app's provider can be global. A refused second registration warns once: library spans from the
@@ -32,21 +32,22 @@ libraries, run `npm install @opentelemetry/api@~1.10.0` first.
 
 ## Installation
 
-| Feature                                               | Optional peer packages loaded                                                 |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Any exporter                                          | `@opentelemetry/sdk-trace`, `@opentelemetry/resources`, `@opentelemetry/api`  |
-| `exporter: 'console'`                                 | The common peers above; the console exporter is in `@opentelemetry/sdk-trace` |
-| `exporter: 'otlp'`                                    | Common peers plus `@opentelemetry/exporter-trace-otlp-http`                   |
-| `contextPropagation: true` (default with an exporter) | `@opentelemetry/context-async-hooks`                                          |
-| `instrumentations.http`                               | `@opentelemetry/instrumentation-http`                                         |
-| `instrumentations.fetch`                              | `@opentelemetry/instrumentation-undici`                                       |
-| `instrumentations.ioredis`                            | `@opentelemetry/instrumentation-ioredis`                                      |
-| `instrumentations.redis`                              | `@opentelemetry/instrumentation-redis` (`^0.74.1`)                            |
-| `instrumentations.amqplib`                            | `@opentelemetry/instrumentation-amqplib`                                      |
-| `instrumentations.kafkajs`                            | `@opentelemetry/instrumentation-kafkajs`                                      |
-| `instrumentations.pg`                                 | `@opentelemetry/instrumentation-pg`                                           |
-| `instrumentations.mysql2`                             | `@opentelemetry/instrumentation-mysql2`                                       |
-| `instrumentations.mongodb`                            | `@opentelemetry/instrumentation-mongodb`                                      |
+| Feature                                                                       | Optional peer packages loaded                                                 |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Any exporter                                                                  | `@opentelemetry/sdk-trace`, `@opentelemetry/resources`, `@opentelemetry/api`  |
+| OpenTelemetry provider from `tracerProviderFactory`                           | `@opentelemetry/api`                                                          |
+| `exporter: 'console'`                                                         | The common peers above; the console exporter is in `@opentelemetry/sdk-trace` |
+| `exporter: 'otlp'`                                                            | Common peers plus `@opentelemetry/exporter-trace-otlp-http`                   |
+| `contextPropagation: true` with a built-in or supplied OpenTelemetry provider | `@opentelemetry/context-async-hooks`                                          |
+| `instrumentations.http`                                                       | `@opentelemetry/instrumentation-http`                                         |
+| `instrumentations.fetch`                                                      | `@opentelemetry/instrumentation-undici`                                       |
+| `instrumentations.ioredis`                                                    | `@opentelemetry/instrumentation-ioredis`                                      |
+| `instrumentations.redis`                                                      | `@opentelemetry/instrumentation-redis` (`^0.74.1`)                            |
+| `instrumentations.amqplib`                                                    | `@opentelemetry/instrumentation-amqplib`                                      |
+| `instrumentations.kafkajs`                                                    | `@opentelemetry/instrumentation-kafkajs`                                      |
+| `instrumentations.pg`                                                         | `@opentelemetry/instrumentation-pg`                                           |
+| `instrumentations.mysql2`                                                     | `@opentelemetry/instrumentation-mysql2`                                       |
+| `instrumentations.mongodb`                                                    | `@opentelemetry/instrumentation-mongodb`                                      |
 
 A common OTLP setup with nested spans:
 
@@ -89,28 +90,29 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option                  | Type                                                       | Default                                       | Description                                                                                                                                                                                                                                           |
-| ----------------------- | ---------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serviceName`           | `string`                                                   | `OTEL_SERVICE_NAME`, else `'unknown_service'` | The `service.name` of the spans. `@setu-ts/metrics-plugin` uses the same name for its OTLP export. `''` means no name.                                                                                                                                |
-| `serviceVersion`        | `string`                                                   | `'1.0.0'`                                     | Reported to the exporter.                                                                                                                                                                                                                             |
-| `exporter`              | `SpanExporterKind`                                         | —                                             | Absent means noop mode.                                                                                                                                                                                                                               |
-| `endpoint`              | `string`                                                   | —                                             | Required when `exporter: 'otlp'`.                                                                                                                                                                                                                     |
-| `headers`               | `Record<string, string>`                                   | —                                             | Sent with OTLP requests.                                                                                                                                                                                                                              |
-| `sampling`              | `SamplingConfig`                                           | —                                             | Sampling configuration. `sampling.type` names the sampler; `sampling.ratio` is from `0` to `1`.                                                                                                                                                       |
-| `spanProcessor`         | `'simple' \| 'batch'`                                      | `'simple'`                                    | Use `'batch'` in production.                                                                                                                                                                                                                          |
-| `batch`                 | `BatchSpanProcessorConfig`                                 | the SDK's                                     | Limits of the batch processor; see [Batch limits](#batch-limits).                                                                                                                                                                                     |
-| `middleware`            | `boolean`                                                  | `true`                                        | Register the request-span middleware.                                                                                                                                                                                                                 |
-| `instrumentations`      | `InstrumentationsConfig`                                   | none                                          | Per-instrumentation auto-instrumentation; see below.                                                                                                                                                                                                  |
-| `contextPropagation`    | `boolean`                                                  | `true`                                        | Activate real spans for nested work.                                                                                                                                                                                                                  |
-| `tracerProviderFactory` | `() => Promise<TracerHost>`                                | —                                             | Brings the application's own tracer provider, with its exporter and span processors.                                                                                                                                                                  |
-| `contextManagerFactory` | `() => Promise<{ enable(): unknown; disable(): unknown }>` | —                                             | Injectable async-local context manager loader: a **factory** returning a promise, not a manager instance. Its return type is structural on purpose, so the factory can resolve to an OTel context manager without importing a type from this package. |
-| `redaction`             | `RedactionPolicy \| IRedactionService`                     | —                                             | Policy applied to retained query parameters and required for baggage attributes when `copyToSpans` is enabled.                                                                                                                                        |
-| `queryParameters`       | `'omit' \| 'redact'`                                       | `'omit'`                                      | How `http.url` query parameters are handled; see [Request URL handling](#request-url-handling). `'redact'` without a `redaction` policy warns and fails closed to omission.                                                                           |
-| `diagnostics`           | `TraceDiagnosticsOptions`                                  | —                                             | Opt-in minimized completed-span observations; see [Trace diagnostics](#trace-diagnostics).                                                                                                                                                            |
+| Option                  | Type                                                       | Default                                                                                          | Description                                                                                                                                                                                                                                           |
+| ----------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serviceName`           | `string`                                                   | `OTEL_SERVICE_NAME`, else `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, else `'unknown_service'` | The `service.name` of the spans. `@setu-ts/metrics-plugin` uses the same name for its OTLP export. `''` means no name.                                                                                                                                |
+| `serviceVersion`        | `string`                                                   | —                                                                                                | The `service.version` of the spans. Sent only when you set it here or in `OTEL_RESOURCE_ATTRIBUTES`.                                                                                                                                                  |
+| `exporter`              | `SpanExporterKind`                                         | —                                                                                                | Without this option or a factory, the plugin uses noop mode.                                                                                                                                                                                          |
+| `endpoint`              | `string`                                                   | —                                                                                                | Required when the plugin builds the OTLP exporter.                                                                                                                                                                                                    |
+| `headers`               | `Record<string, string>`                                   | —                                                                                                | Sent with OTLP requests.                                                                                                                                                                                                                              |
+| `sampling`              | `SamplingConfig`                                           | —                                                                                                | Sampling configuration. `sampling.type` names the sampler; `sampling.ratio` is from `0` to `1`.                                                                                                                                                       |
+| `spanProcessor`         | `'simple' \| 'batch'`                                      | `'batch'`; `'simple'` with the `console` exporter                                                | `'batch'` sends spans together. `'simple'` sends each at once: use it in tests that read spans right after a request.                                                                                                                                 |
+| `batch`                 | `BatchSpanProcessorConfig`                                 | the SDK's                                                                                        | Limits of the batch processor; see [Batch limits](#batch-limits).                                                                                                                                                                                     |
+| `middleware`            | `boolean`                                                  | `true`                                                                                           | Register the request-span middleware.                                                                                                                                                                                                                 |
+| `instrumentations`      | `InstrumentationsConfig`                                   | none                                                                                             | Per-instrumentation auto-instrumentation; see below.                                                                                                                                                                                                  |
+| `contextPropagation`    | `boolean`                                                  | `true`                                                                                           | Activate real spans for nested work.                                                                                                                                                                                                                  |
+| `tracerProviderFactory` | `() => Promise<TracerHost \| OtelTracerProvider>`          | —                                                                                                | Supplies an OpenTelemetry provider or a ready-made host.                                                                                                                                                                                              |
+| `contextManagerFactory` | `() => Promise<{ enable(): unknown; disable(): unknown }>` | —                                                                                                | Injectable async-local context manager loader: a **factory** returning a promise, not a manager instance. Its return type is structural on purpose, so the factory can resolve to an OTel context manager without importing a type from this package. |
+| `redaction`             | `RedactionPolicy \| IRedactionService`                     | —                                                                                                | Policy applied to retained query parameters and required for baggage attributes when `copyToSpans` is enabled.                                                                                                                                        |
+| `queryParameters`       | `'omit' \| 'redact'`                                       | `'omit'`                                                                                         | Whether request spans carry `url.query`; see [Request URL handling](#request-url-handling). `'redact'` without a `redaction` policy warns and leaves it out.                                                                                          |
+| `excludePaths`          | `readonly PathPattern[]`                                   | `[]`                                                                                             | Requests that get no span, such as `['/live', '/ready', '/metrics']`. A string is an exact path, a `RegExp` is tested against it. A database call of such a request can still start a trace of its own.                                               |
+| `diagnostics`           | `TraceDiagnosticsOptions`                                  | —                                                                                                | Opt-in minimized completed-span observations; see [Trace diagnostics](#trace-diagnostics).                                                                                                                                                            |
 
 ## Batch limits
 
-With `spanProcessor: 'batch'`, `batch` sets the processor's limits. Each is a positive integer.
+`batch` sets the limits of the batch processor. Each is a positive integer.
 
 | Field                  | Default                               | Meaning                                                               |
 | ---------------------- | ------------------------------------- | --------------------------------------------------------------------- |
@@ -122,7 +124,40 @@ With `spanProcessor: 'batch'`, `batch` sets the processor's limits. Each is a po
 Raise `maxQueueSize` to keep more spans through a short collector outage. The queue may hold at most
 29 batches: a flush sends all of them at once, and the OTLP exporter drops what is past 30. A larger
 queue is refused when the plugin is created, naming the batch size it needs. The option is also
-refused without `spanProcessor: 'batch'`, and with `tracerProviderFactory`.
+refused with `spanProcessor: 'simple'`, the `console` exporter and `tracerProviderFactory`.
+
+## Your own OpenTelemetry provider
+
+Return the provider from `tracerProviderFactory`. The plugin uses the resolved service name and
+`serviceVersion` as the tracer's scope. The provider supplies its resource, including the resource
+service name and version. It also supplies sampling, the exporter and the span processors. The
+plugin does not apply `exporter`, `endpoint`, `headers`, `sampling` or `spanProcessor`. It refuses
+`batch` with a factory. It skips mysql2 span name and error shortening, Workers request-end flushing
+and trace diagnostics collection.
+
+**Address masking:** The plugin does not mask user names or passwords in spans created by
+instrumentation libraries with your provider. For framework spans it still masks addresses in
+attributes and exceptions. Span names are passed through.
+
+```typescript
+import { ConsoleSpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
+import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
+
+const provider = new TracerProvider({
+  spanProcessors: [new SimpleSpanProcessor({ exporter: new ConsoleSpanExporter() })],
+});
+
+export const telemetry = TelemetryPlugin({
+  serviceName: 'orders-api',
+  tracerProviderFactory: () => Promise.resolve(provider),
+});
+```
+
+The plugin shuts the provider down at stop. If other code shares it, return an object whose
+`getTracer` and `forceFlush` forward to the provider and whose `shutdown` does nothing.
+
+Leave `registerGlobal` off when your application registers the global provider itself, or when that
+object forwards to `trace` from the OpenTelemetry API: it would then call itself without end.
 
 ## When the collector is down
 
@@ -130,7 +165,7 @@ Requests are answered as usual, and the spans of a failed export are lost. With 
 exporter (not with `tracerProviderFactory`) the plugin logs one `warn` at the first failure, with
 the collector's origin and the error's class and code, and one `info` once an export succeeds and
 none has failed for 60 seconds. "Too many exports run at once" is reported apart: the exporter drops
-everything past 30 at a time, so use `spanProcessor: 'batch'`, or a larger `maxExportBatchSize`.
+everything past 30 at a time, so keep `spanProcessor: 'batch'`, or raise `maxExportBatchSize`.
 
 Stopping the application sends what is left, and waits up to 10 seconds for a collector that does
 not answer. Set `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) to shorten that.
@@ -147,8 +182,8 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 export const runtime = RuntimePlugin({ waitUntil });
 ```
 
-- With `spanProcessor: 'batch'`, the end of each request or queue delivery flushes the batch. With
-  the default `'simple'`, every span is an export of its own.
+- The end of each request or queue delivery flushes the batch. With `spanProcessor: 'simple'`, every
+  span is an export of its own.
 - Work that is still running when the request's span ends has its spans sent with the next flush.
 - Each request flushes on its own, so more than 30 requests ending at once in one isolate can meet
   the exporter's limit.
@@ -231,7 +266,8 @@ instrumentation for the Redis client the project uses, and the `pg`, `mysql2` or
 instrumentation for its database driver, and prints the `instrumentations` keys that enable them.
 Deno and Bun need no preload: OpenTelemetry's auto-instrumentation does not run there.
 
-Each plugin instance calls `setTracerProvider` on itself; there is no global singleton.
+Each enabled instrumentation gets the plugin instance’s provider. Set `registerGlobal: true` to also
+register the provider with the OpenTelemetry API.
 
 Outcomes are reported through the plugin's logger (`ctx.logger`, read at call time): an enabled
 instrumentation logs at `debug`, a failure logs at `warn` with `kind` and `reason`. A failure
@@ -290,10 +326,13 @@ to 1000) is linked to its LAST 128 messages only.
 
 ## Request URL handling
 
-Request spans omit query strings and fragments from `http.url` by default. Set
-`queryParameters: 'redact'` together with `redaction` to retain query parameter names while applying
-the supplied policy to each value (`query.<name>`). If redact mode has no policy, the plugin warns
-at registration and continues to omit the query string.
+A request span has the address in parts: `url.scheme`, `server.address`, `server.port` and
+`url.path`. It has no query unless you set `queryParameters: 'redact'` together with `redaction`;
+then `url.query` carries the parameter names with the policy applied to each value (`query.<name>`).
+Without a policy the plugin warns at registration and leaves the query out.
+
+With the built-in exporters, a user name and password inside an address are masked in every span,
+also in a recorded error.
 
 ## Server span names
 
@@ -305,16 +344,15 @@ otherwise. A request answered before route dispatch — a 404, or a later global
 — keeps the bare-method name and gets no `http.route`, the OpenTelemetry HTTP semantic-conventions
 fallback. The rename runs on the throw path too, before the span ends, and a span whose
 implementation has no `updateName` (the optional `ISpan` member) keeps its start name. The
-`http.method` attribute follows the same rule — the OpenTelemetry `http.request.method` rule,
-applied to the `http.method` key this plugin still emits: an unknown method is recorded as `_OTHER`,
+`http.request.method` attribute follows the same rule: an unknown method is recorded as `_OTHER`,
 and its raw value, cut to its first 64 characters, as `http.request.method_original`.
 
 ## Server span status
 
 A server span is marked `error` from status 500 up. A 4xx leaves the status unset, because the
 server did its job, and anything below 400 is `ok`. A thrown error counts by the status it is served
-with, which `http.status_code` records too; only one served as 5xx is recorded as an exception on
-the span.
+with, which `http.response.status_code` records too; only one served as 5xx is recorded as an
+exception on the span.
 
 ## Multiple backends
 
@@ -370,6 +408,7 @@ accepted entries through `ITelemetryService.activeBaggage` when the provider sup
 | `InstrumentationsConfig`      | interface |
 | `ISpan`                       | interface |
 | `ITelemetryService`           | interface |
+| `OtelTracerProvider`          | interface |
 | `SamplingConfig`              | interface |
 | `SpanOptions`                 | interface |
 | `TelemetryContext`            | interface |

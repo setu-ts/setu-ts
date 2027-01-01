@@ -441,7 +441,7 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     AuthPlugin({
-      jwt: { secret: config.get('JWT_SECRET'), accessTokenRevocationStore: accessTokenRevocations },
+      jwt: { accessTokenRevocationStore: accessTokenRevocations },
     }),
   ],
 });
@@ -540,7 +540,7 @@ any JWT it can verify whose `type` is not `'refresh'` as a Bearer credential.
 
 The signing secret is `signedValues.secret` when set; otherwise it is read under `secretName`
 (default `SIGNING_SECRET`) from the secrets manager, then configuration, then the environment, in
-that order. It is at least 32 bytes and must differ from the JWT secret. For rotation, pass `secret`
+that order. It is at least 32 bytes and must differ from every JWT key. For rotation, pass `secret`
 an array, or store a comma-separated value under `secretName`; the first entry signs (a literal
 `secret` string is one secret, commas included).
 

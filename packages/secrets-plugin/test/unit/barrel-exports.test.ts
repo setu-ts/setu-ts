@@ -11,7 +11,7 @@ describe('secrets-plugin barrel exports', () => {
       'ReadOnlySecretProviderError',
       'SecretProviderUnavailableError',
       'EnvProvider',
-      'AwsKmsProvider',
+      'AwsSecretsManagerProvider',
       'GcpSecretManagerProvider',
       'AzureKeyVaultProvider',
       'HashiCorpVaultProvider',

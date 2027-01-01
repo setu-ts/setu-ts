@@ -212,6 +212,8 @@ describe('OTLP endpoint export', () => {
       {
         endpoint: `http://127.0.0.1:${port}/v1/metrics`,
         serviceName: 'probe-app',
+        instanceId: 'copy-1',
+        resourceAttributes: {},
         intervalMs: 60000,
       },
       Date.now() - 5000,

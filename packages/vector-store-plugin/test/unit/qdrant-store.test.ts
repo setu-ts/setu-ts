@@ -423,7 +423,7 @@ describe('QdrantVectorStore', () => {
       },
       limit: 3,
       with_payload: true,
-      score_threshold: 0.2,
+      score_threshold: 0.2 - 1e-6,
     });
     await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 1 });
     expect(client.calls[1]!.body).not.toHaveProperty('score_threshold');

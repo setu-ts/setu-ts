@@ -347,6 +347,8 @@ describe('AI SDK recipes through Setu (Node)', () => {
       exporter: 'otlp',
       endpoint: `http://127.0.0.1:${address.port}/v1/traces`,
       registerGlobal: true,
+      // The default sends every 5 seconds, which is as long as waitFor() waits.
+      batch: { scheduledDelayMillis: 100 },
     });
     await app.start();
     try {

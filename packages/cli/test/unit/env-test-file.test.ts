@@ -91,9 +91,9 @@ describe('a scaffold that declares a secret', () => {
       );
       const [test, e2e] = testScripts(fs, runtime);
       const flags = {
-        node: '--env-file-if-exists=.env --env-file-if-exists=.env.test --test',
-        deno: '--env-file=.env --env-file=.env.test ',
-        bun: 'bun test ',
+        node: 'tsx --env-file-if-exists=.env.test --test',
+        deno: 'deno test -A --env-file=.env.test ',
+        bun: 'bun test --env-file=.env.test --env-file=.env.test.local ',
         'cloudflare-workers': 'tsx --test',
       }[runtime];
       expect(test).toContain(flags);
@@ -101,7 +101,7 @@ describe('a scaffold that declares a secret', () => {
       const manifest = fs.read(`/work/shop/${runtime === 'deno' ? 'deno.json' : 'package.json'}`);
       // No start command names it.
       expect(manifest.split('.env.test').length - 1).toBe(
-        runtime === 'node' || runtime === 'deno' ? 2 : 0,
+        { node: 2, deno: 2, bun: 4, 'cloudflare-workers': 0 }[runtime],
       );
       if (runtime === 'cloudflare-workers')
         expect(fs.read('/work/shop/test/support/server.ts')).toContain('secrets: testSecrets(),');

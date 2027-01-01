@@ -910,11 +910,14 @@ export async function diagnoseProject(
     // What this file registers itself, and what a starter used here registers, an
     // optional arm when a call of the starter itself sets it or hides it. The rest
     // may be registered over there.
+    // Without such a call, a plugin the starter always registers counts as registered.
     const unsetArm = (pkg: string): boolean =>
-      GATED_STARTER_ARMS.has(pkg) &&
+      (GATED_STARTER_ARMS.has(pkg) || configAst.starterCalls.length > 0) &&
       configAst.starterCalls.every((call) => {
         const state = call.arms.get(pkg)?.state;
-        return state !== 'set' && state !== 'unknown';
+        return GATED_STARTER_ARMS.has(pkg)
+          ? state !== 'set' && state !== 'unknown'
+          : state === 'off';
       });
     const registeredHere = (pkg: string): boolean =>
       registersProvider(configAst, pkg) ||

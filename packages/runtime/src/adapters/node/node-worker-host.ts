@@ -9,9 +9,10 @@
  * @module
  */
 
-import type { IWorkerHandle, IWorkerHost } from '@setu-ts/common';
+import type { IWorkerHandle, IWorkerHost, WorkerSpawnOptions } from '@setu-ts/common';
 import { Worker as NodeThreadWorker } from 'node:worker_threads';
 import { availableParallelism as osAvailableParallelism } from 'node:os';
+import process from 'node:process';
 
 /**
  * Minimal shape of a `node:worker_threads` `Worker` as used by this host.
@@ -38,16 +39,37 @@ export interface NodeWorkerLike {
  */
 export interface NodeWorkerModules {
   /** The `worker_threads.Worker` constructor. */
-  readonly Worker: new (specifier: string | URL) => NodeWorkerLike;
+  readonly Worker: new (
+    specifier: string | URL,
+    options?: { readonly resourceLimits: { readonly maxOldGenerationSizeMb: number } },
+  ) => NodeWorkerLike;
   /** `os.availableParallelism`. */
   readonly availableParallelism: () => number;
 }
 
 /** Default modules backed by the static `node:` imports. */
 const defaultNodeWorkerModules: NodeWorkerModules = {
-  Worker: NodeThreadWorker as unknown as new (specifier: string | URL) => NodeWorkerLike,
+  Worker: NodeThreadWorker as unknown as NodeWorkerModules['Worker'],
   availableParallelism: osAvailableParallelism,
 };
+
+/**
+ * Whether Node was started with a heap size of its own. Node then gives every
+ * worker that size and ignores the worker's limit.
+ *
+ * @param args - The flags Node was started with
+ * @param nodeOptions - The `NODE_OPTIONS` variable
+ * @returns `true` when one of them sets the heap size
+ */
+export function hasHeapSizeFlag(
+  args: readonly string[] = process.execArgv,
+  nodeOptions: string = process.env.NODE_OPTIONS ?? '',
+): boolean {
+  // V8 also takes one dash.
+  return /(?:^|[\s"])--?max[-_](?:old[-_]space|heap)[-_]size/.test(
+    [...args, nodeOptions].join(' '),
+  );
+}
 
 /**
  * Creates an {@linkcode IWorkerHost} backed by `node:worker_threads`.
@@ -64,9 +86,13 @@ export function createNodeWorkerHost(
   mods: NodeWorkerModules = defaultNodeWorkerModules,
 ): IWorkerHost {
   return {
-    spawn(specifier: string): IWorkerHandle {
+    spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle {
       const target = specifier.startsWith('file:') ? new URL(specifier) : specifier;
-      const worker = new mods.Worker(target);
+      const maxMemoryMb = options?.maxMemoryMb;
+      const worker =
+        maxMemoryMb === undefined
+          ? new mods.Worker(target)
+          : new mods.Worker(target, { resourceLimits: { maxOldGenerationSizeMb: maxMemoryMb } });
       return {
         postMessage: (message: unknown, transfer?: readonly ArrayBuffer[]): void => {
           // One argument when there is no transfer list: with no transfer the
@@ -103,6 +129,9 @@ export function createNodeWorkerHost(
     },
     reportsExit(): boolean {
       return true;
+    },
+    limitsMemory(): boolean {
+      return !hasHeapSizeFlag();
     },
   };
 }

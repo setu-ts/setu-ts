@@ -69,9 +69,10 @@ describe('setu add choice prompts', () => {
       const fs = createFakeFs({ '/app/package.json': '{}' });
       const prompt = recorder();
       const run = deps(fs, prompt.ask);
-      expect(await runCli(['add', short(choice.packages[0]!)], run.deps), run.err.join('\n')).toBe(
-        0,
-      );
+      const name = short(choice.packages[0]!);
+      // The audit default, `log`, needs the logger.
+      const names = name === 'audit' ? ['logger', name] : [name];
+      expect(await runCli(['add', ...names], run.deps), run.err.join('\n')).toBe(0);
       // `--backplane messaging` needs the project's message broker, and a bare
       // project has none, so only a project with one is offered it (below).
       const offered = choice

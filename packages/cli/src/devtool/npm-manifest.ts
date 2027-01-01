@@ -1,7 +1,7 @@
 /** The Node devtool's conservative package.json merge, shared by all CLI entry points. */
 import { withDependency } from '../commands/add.ts';
 import { FRAMEWORK_RANGE } from '../templates/framework-specifier.ts';
-import { readEnvFilePath } from '../templates/env-file.ts';
+import { nodeDotenvFlags, readEnvFilePath } from '../templates/env-file.ts';
 import { escapeName } from '../utils/names.ts';
 import { TELEMETRY_PRELOAD_FLAG } from '../templates/telemetry-preload.ts';
 
@@ -27,14 +27,12 @@ export function nodeDevtoolDevScript(envFileFlag: string): string {
  * as literal paths.
  *
  * @param envFiles - The env-file paths the project loads, in ConfigPlugin order
+ *   (`.env` alone also loads `.env.local`, see {@linkcode nodeDotenvFlags})
  * @returns One flag per file, each with its trailing space, ready before the entry
  * @since 0.14.1
  */
-export function nodeDevtoolEnvFileFlag(envFiles: readonly string[] = ['.env']): string {
-  return envFiles
-    .toReversed()
-    .map((file) => `--env-file-if-exists=${file} `)
-    .join('');
+export function nodeDevtoolEnvFileFlag(envFiles?: readonly string[]): string {
+  return nodeDotenvFlags(envFiles);
 }
 
 /**
@@ -151,7 +149,7 @@ function refusedEnvFileValue(
 export function planNodeDevtool(
   source: string,
   path = 'package.json',
-  envFileFlag: NodeDevtoolEnvFileFlag = '--env-file-if-exists=.env ',
+  envFileFlag: NodeDevtoolEnvFileFlag = nodeDevtoolEnvFileFlag(),
 ): NodeDevtoolPlan {
   const clean = source.replace(/^\uFEFF/, '');
   let parsed: unknown;
@@ -211,6 +209,10 @@ export function planNodeDevtool(
   let devScript: string;
   if (typeof envFileFlag === 'string') {
     devScript = nodeDevtoolDevScript(envFileFlag);
+    // What `setu` wrote before the script also loaded `.env.local`: it still runs, so it stays.
+    const withoutLocal = devScript.replace(' --env-file-if-exists=.env.local', '');
+    if (envFileFlag === nodeDevtoolEnvFileFlag() && existingDev === withoutLocal)
+      devScript = existingDev;
   } else if (
     existingDev !== undefined &&
     SETU_DEV_SCRIPT_SHAPE.test(existingDev) &&

@@ -9,15 +9,12 @@ architectures requiring async communication, circuit breakers, and observability
 ## Installation
 
 ```bash
-npm install @setu-ts/microservice-starter
-# Deno: deno add npm:@setu-ts/microservice-starter
+npm install @setu-ts/microservice-starter swagger-ui-dist
+# Deno: deno add npm:@setu-ts/microservice-starter npm:swagger-ui-dist
 ```
 
-Or via npm/yarn/pnpm:
-
-```bash
-npm install @setu-ts/microservice-starter
-```
+`swagger-ui-dist` serves the API documentation page. Leave it out when you set `openapi: false` or
+choose the CDN assets described below.
 
 ## Usage
 
@@ -98,6 +95,9 @@ fields are added, one per plugin this tier registers on top:
 Unlike the REST tier's gated arms, these four plugins are always registered; the options only
 configure them. That is what makes `createMicroserviceApp()` with no arguments a working service
 rather than an inert one.
+
+`false` for `health`, `metrics` or `openapi` leaves that plugin and its routes out. A name that is
+not an option is refused at the start.
 
 ## Included Plugins
 

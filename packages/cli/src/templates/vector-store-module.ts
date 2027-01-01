@@ -121,23 +121,20 @@ function envRead(runtime: TargetRuntime, variable: string, fallback: string): st
 
 /**
  * The factory's call, laid out the way `deno fmt` lays it out: a Deno project
- * is never formatted by the CLI, so the overflow layout is written here. Both
- * adapters' one-line forms overflow the generated width with their real
- * values — measured at 121 and 102 columns against the 100-column budget —
- * so the broken form is what ships: the object argument hugging its
- * parentheses, one property per line, for Qdrant; the pool call's argument on
- * a line of its own, for pgvector. Both continuations stay inside the budget
- * for the fixed variables and defaults above (longest: 89 columns). An npm
- * target's Prettier pass re-lays the same shapes.
+ * is never formatted by the CLI, so the overflow layout is written here: the
+ * object argument hugging its parentheses, one property per line. pgvector's URL
+ * is a statement of its own that fits one line, because the two formatters break a
+ * longer one differently. An npm target's Prettier pass keeps the same shapes.
  */
 function factoryStatement(adapter: ModuleAdapter, url: string): string {
   return adapter === 'qdrant'
     ? `return new QdrantVectorStore({
     client: new QdrantClient({ url: ${url} }),
   });`
-    : `const db = drizzle(
-    ${url},
-  );`;
+    : `const url = ${url};
+  const db = drizzle({
+    connection: { connectionString: url, connectionTimeoutMillis: 5_000, query_timeout: 15_000 },
+  });`;
 }
 
 /**
@@ -179,8 +176,8 @@ export function ${VECTOR_STORE_FACTORY}(): QdrantVectorStore {
  * The pgvector adapter for VectorStorePlugin, over the application's own pool.
  *
  * Built here rather than in setu.config.ts so that file keeps only framework and
- * relative imports, which \`setu check\` can read. Bound the pool
- * (\`connectionTimeoutMillis\`, \`query_timeout\`) for a deployed database.
+ * relative imports, which \`setu check\` can read. The pool's time limits are set
+ * here; change them for your database.
  */
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgVectorStore } from '@setu-ts/vector-store-plugin';

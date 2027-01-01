@@ -12,6 +12,11 @@ import type {
   AgentRunJson,
   AgentRunView,
   AgentRunSweepReport,
+  AgentRunList,
+  AgentRunListOptions,
+  AgentRunPendingApproval,
+  AgentRunApprovalList,
+  AgentRunApprovalListOptions,
   HandlerResult,
   IAgentRunStore,
   IAgentRunService,
@@ -27,11 +32,13 @@ import { errorLabel } from '../log/error-label.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { LoopHooks } from '../loop/step-loop.ts';
 import { stepLoop } from '../loop/step-loop.ts';
-import { claim, Lease } from '../lease/lease.ts';
+import { claim, Lease, RunHandOver } from '../lease/lease.ts';
 import { ChunkLog } from '../log/chunk-log.ts';
 import { respond, terminal } from '../log/respond.ts';
+import { uiMessages } from '../log/ui-messages.ts';
 import { messages, json, inputMessages } from '../loop/messages.ts';
 import {
+  approvalView,
   changeRun,
   decideApproval,
   live,
@@ -41,20 +48,25 @@ import {
   unidentifiedCaller,
 } from '../approvals/approvals.ts';
 import { sweep } from '../sweep/sweep.ts';
+import { collectPages, formatCursor, parseApprovalListOptions, parseListOptions } from './lists.ts';
 
 /** Internal dependencies; hooks exist solely for deterministic crash tests. @internal */
 export interface ServiceDeps {
   readonly store: IAgentRunStore;
   readonly runtime: IRuntimeServices;
   readonly services: IServiceRegistry;
-  readonly idempotency: IIdempotencyService;
+  /** Present only when a definition names a tool in `transactionalTools`. */
+  readonly idempotency?: IIdempotencyService;
   readonly ai: AiRuntime;
   readonly definitions: ReadonlyMap<string, AgentRunDefinition>;
   readonly options: ResolvedOptions;
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
+  readonly onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
   readonly logger?: ILogger;
   readonly hooks?: LoopHooks;
 }
+const DAY_MS = 86_400_000;
+
 /** Durable run coordinator; only public through IAgentRunService. @internal */
 export class AgentRunService implements IAgentRunService {
   readonly deps: ServiceDeps;
@@ -67,6 +79,8 @@ export class AgentRunService implements IAgentRunService {
   readonly #approvalAnswers: CallbackAnswers;
   #closed = false;
   #sweeping = false;
+  readonly #claims: Set<Promise<void>> = new Set();
+  readonly #approvalPending: Set<Promise<void>> = new Set();
   constructor(deps: ServiceDeps) {
     this.deps = deps;
     this.owner = deps.runtime.uuid();
@@ -92,12 +106,60 @@ export class AgentRunService implements IAgentRunService {
   #refusal(ctx: IRequestContext): Error {
     return unidentifiedCaller(ctx) ?? new AgentRunNotFoundError();
   }
+  async #rowForIdentity(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<AgentRunRow> {
+    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
+    const run = await this.deps.store.get(runId);
+    if (!run || run.tenantId !== identity.tenantId || run.principalId !== identity.principalId)
+      throw new AgentRunNotFoundError();
+    return run;
+  }
   async #mayAccess(ctx: IRequestContext, run: AgentRunRow): Promise<boolean> {
     const definition = this.deps.definitions.get(run.definition);
     if (!definition?.canAccess)
       return run.principalId === null || ctx.request.user?.id === run.principalId;
     const answer: unknown = await definition.canAccess(ctx.request.user, this.#context(run));
     return this.#accessAnswers.yesNo(answer, false);
+  }
+  /**
+   * Whether the caller may read the run, or may decide its approvals: the
+   * access rule and the decision rule, asked once each at most. Used by
+   * `decide` and by `listApprovals`.
+   */
+  async #mayAccessOrDecide(ctx: IRequestContext, run: AgentRunRow): Promise<boolean> {
+    if (await this.#mayAccess(ctx, run)) return true;
+    const definition = this.deps.definitions.get(run.definition);
+    return (
+      definition !== undefined &&
+      (await mayDecide(definition, run, this.#context(run), ctx, this.#decideAnswers))
+    );
+  }
+  /** Warn once, with no value, when an approval-pending callback fails. */
+  #warnApprovalCallback(approval: AgentRunPendingApproval, error: unknown): void {
+    this.deps.logger?.warn('Agent run approval callback failed.', {
+      definition: approval.definition,
+      tool: approval.toolName,
+      error: errorLabel(error),
+    });
+  }
+  /**
+   * Call `onApprovalPending` without holding the run: a throw or a rejection
+   * is one warn, and the returned promise never rejects. `drain` waits for it.
+   */
+  #notifyApprovalPending(approval: AgentRunPendingApproval, run: AgentRunContext): Promise<void> {
+    const settled = (async () => {
+      try {
+        await this.deps.onApprovalPending?.(approval, run);
+      } catch (error) {
+        this.#warnApprovalCallback(approval, error);
+      }
+    })().finally(() => {
+      this.#approvalPending.delete(settled);
+    });
+    this.#approvalPending.add(settled);
+    return settled;
   }
   #context(run: AgentRunRow): AgentRunContext {
     return {
@@ -110,67 +172,106 @@ export class AgentRunService implements IAgentRunService {
   }
   async resume(run: AgentRunRow, ctx?: IRequestContext): Promise<boolean> {
     if (this.#closed || this.active.has(run.id)) return false;
-    if (run.status === 'waiting') {
-      if (
-        run.leaseOwner !== '' &&
-        this.deps.runtime.now() <= run.leaseUntil + this.deps.options.maxClockSkewMs
-      )
-        return false;
-      if (
-        !run.cancelRequested &&
-        (await this.deps.store.approvals(run.id)).some((row) => row.status === 'pending')
-      )
-        return false;
-      const ready = await this.deps.store.update(
-        run.id,
-        { status: 'waiting', leaseVersion: run.leaseVersion, leaseUntil: run.leaseUntil },
-        { status: 'ready' },
+    let finishClaim!: () => void;
+    const claimDone = new Promise<void>((resolve) => {
+      finishClaim = resolve;
+    });
+    this.#claims.add(claimDone);
+    try {
+      if (run.status === 'waiting') {
+        if (
+          run.leaseOwner !== '' &&
+          this.deps.runtime.now() <= run.leaseUntil + this.deps.options.maxClockSkewMs
+        )
+          return false;
+        if (
+          !run.cancelRequested &&
+          (await this.deps.store.approvals(run.id)).some((row) => row.status === 'pending')
+        )
+          return false;
+        const ready = await this.deps.store.update(
+          run.id,
+          { status: 'waiting', leaseVersion: run.leaseVersion, leaseUntil: run.leaseUntil },
+          { status: 'ready' },
+        );
+        if (!ready) return false;
+        run = ready;
+      }
+      const lease = await claim(
+        this.deps.store,
+        this.deps.runtime,
+        run,
+        this.owner,
+        this.deps.options.leaseMs,
+        this.deps.options.maxClockSkewMs,
       );
-      if (!ready) return false;
-      run = ready;
-    }
-    const lease = await claim(
-      this.deps.store,
-      this.deps.runtime,
-      run,
-      this.owner,
-      this.deps.options.leaseMs,
-      this.deps.options.maxClockSkewMs,
-    );
-    if (!lease) return false;
-    const log = new ChunkLog(lease, this.deps.options);
-    this.active.set(run.id, log);
-    const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
-      ...this.deps,
-      needsApprovalAnswers: this.#approvalAnswers,
-    })
-      .finally(() => {
-        if (this.active.get(run.id) === log) this.active.delete(run.id);
-        this.#running.delete(run.id);
-        this.work.delete(work);
+      if (!lease) return false;
+      if (this.#closed) {
+        try {
+          await lease.write({ status: 'ready', leaseOwner: '', leaseUntil: 0 });
+        } catch {
+          // The lease runs out on its own.
+        }
+        lease.stop();
+        return false;
+      }
+      const log = new ChunkLog(lease, this.deps.options);
+      this.active.set(run.id, log);
+      // The run is released while its callbacks still work, so a slow one
+      // cannot delay the decision; only the promise of `work` includes them.
+      const callbacks: Promise<void>[] = [];
+      const work: Promise<void> = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
+        ...this.deps,
+        ...(this.deps.onApprovalPending === undefined
+          ? {}
+          : {
+              onApprovalPending: (
+                approval: AgentRunPendingApproval,
+                run: AgentRunContext,
+              ): void => {
+                callbacks.push(this.#notifyApprovalPending(approval, run));
+              },
+            }),
+        needsApprovalAnswers: this.#approvalAnswers,
+        maxCrashes: this.deps.options.maxCrashes,
+        // 30 days is the longest time `within` accepts.
+        toolResultTtlMs: Math.min(this.deps.options.retentionMs + DAY_MS, 30 * DAY_MS),
       })
-      .then(async () => {
-        if (this.#closed) return;
-        const current = await this.deps.store.get(run.id);
-        if (current?.status === 'ready') await this.resume(current, ctx);
-      })
-      .catch(() => {
-        // Leave a failed store operation for the sweep; no unfenced repair.
-        lease.stop(true);
-      });
-    this.work.add(work);
-    this.#running.set(run.id, work);
-    if (ctx && this.deps.background !== undefined) {
-      observeCallback(
-        () => this.deps.background?.(ctx, work),
-        (error: unknown) => {
-          this.deps.logger?.warn('Agent run background callback failed.', {
-            error: errorLabel(error),
-          });
-        },
-      );
+        .finally(() => {
+          if (this.active.get(run.id) === log) this.active.delete(run.id);
+          this.#running.delete(run.id);
+        })
+        .then(async () => {
+          if (this.#closed) return;
+          const current = await this.deps.store.get(run.id);
+          if (current?.status === 'ready') await this.resume(current, ctx);
+        })
+        .catch(() => {
+          // Leave a failed store operation for the sweep; no unfenced repair.
+          lease.stop(true);
+        })
+        .then(async () => {
+          // The store is no longer read; the callbacks are waited for separately.
+          this.work.delete(work);
+          await Promise.all(callbacks);
+        });
+      this.work.add(work);
+      this.#running.set(run.id, work);
+      if (ctx && this.deps.background !== undefined) {
+        observeCallback(
+          () => this.deps.background?.(ctx, work),
+          (error: unknown) => {
+            this.deps.logger?.warn('Agent run background callback failed.', {
+              error: errorLabel(error),
+            });
+          },
+        );
+      }
+      return true;
+    } finally {
+      this.#claims.delete(claimDone);
+      finishClaim();
     }
-    return true;
   }
   /**
    * Creates a run using the request identity and its background hook.
@@ -183,6 +284,18 @@ export class AgentRunService implements IAgentRunService {
     input: { messages: readonly AgentRunJson[] },
   ): Promise<{ runId: string }> {
     return await this.#create(ctx.request.tenant?.id ?? '', principalIdOf(ctx), name, input, ctx);
+  }
+  /** Whether an explicit identity names a tenant and either a principal or `null`. */
+  #validIdentity(identity: {
+    readonly tenantId: string;
+    readonly principalId: string | null;
+  }): boolean {
+    return (
+      !!identity &&
+      typeof identity.tenantId === 'string' &&
+      (identity.principalId === null ||
+        (typeof identity.principalId === 'string' && identity.principalId.length > 0))
+    );
   }
   /**
    * Creates a run without a request or background hook; a later sweep recovers evicted work.
@@ -199,14 +312,7 @@ export class AgentRunService implements IAgentRunService {
     name: string,
     input: { messages: readonly AgentRunJson[] },
   ): Promise<{ runId: string }> {
-    if (
-      !identity ||
-      typeof identity.tenantId !== 'string' ||
-      (identity.principalId !== null &&
-        (typeof identity.principalId !== 'string' || identity.principalId.length === 0))
-    ) {
-      throw new AgentRunStateError();
-    }
+    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
     return await this.#create(identity.tenantId, identity.principalId, name, input);
   }
   async #create(
@@ -216,16 +322,30 @@ export class AgentRunService implements IAgentRunService {
     input: { messages: readonly AgentRunJson[] },
     ctx?: IRequestContext,
   ): Promise<{ runId: string }> {
+    if (this.#closed) throw new AgentRunDefinitionError();
     const definition = this.deps.definitions.get(name);
-    if (!definition || this.#closed) throw new AgentRunDefinitionError();
-    const messages: unknown = input?.messages;
-    if (!Array.isArray(messages)) {
-      // Clients see this error, so its text says nothing about the value.
-      throw new AgentRunStateError();
+    if (!definition) {
+      let shown = '';
+      for (const char of String(name).slice(0, 64)) {
+        const code = char.codePointAt(0) ?? 0;
+        shown += code < 0x20 || code === 0x7f ? '?' : char;
+      }
+      throw new AgentRunDefinitionError(`'${shown}' is not a registered agent run.`);
     }
-    const encoded = JSON.stringify(messages);
+    const messages: unknown = input?.messages;
+    if (!Array.isArray(messages)) throw new AgentRunStateError(400);
+    let encoded: string;
+    try {
+      encoded = JSON.stringify(messages);
+    } catch {
+      throw new AgentRunStateError(400);
+    }
     if (new TextEncoder().encode(encoded).length > this.deps.options.maxInputBytes)
       throw new AgentRunStateError(413);
+    const cleaned = inputMessages(messages);
+    if (cleaned.length === 0) throw new AgentRunStateError(400);
+    if (cleaned.some((message) => !this.deps.ai.isModelMessage(message)))
+      throw new AgentRunStateError(400);
     const now = this.deps.runtime.now();
     const run: AgentRunRow = {
       id: this.deps.runtime.uuid(),
@@ -234,7 +354,7 @@ export class AgentRunService implements IAgentRunService {
       definition: definition.name,
       version: definition.version,
       status: 'running',
-      input: inputMessages(messages),
+      input: cleaned,
       leaseOwner: '',
       leaseVersion: 0,
       leaseUntil: 0,
@@ -244,6 +364,7 @@ export class AgentRunService implements IAgentRunService {
       stepChunkStart: 0,
       toolTimeoutKey: '',
       toolTimeouts: 0,
+      crashes: 0,
       cancelRequested: false,
       error: null,
       createdAt: now,
@@ -265,17 +386,121 @@ export class AgentRunService implements IAgentRunService {
     });
   }
   async get(ctx: IRequestContext, runId: string): Promise<AgentRunView> {
-    const row = await this.#row(ctx, runId);
+    return this.#get(await this.#row(ctx, runId));
+  }
+  async getAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<AgentRunView> {
+    return this.#get(await this.#rowForIdentity(identity, runId));
+  }
+  async list(ctx: IRequestContext, options?: AgentRunListOptions): Promise<AgentRunList> {
+    const caller = principalIdOf(ctx);
+    const parsed = parseListOptions(options);
+    const tenantId = ctx.request.tenant?.id ?? '';
+    const visibleTo = {
+      principalId: caller,
+      definitions: [...this.deps.definitions.values()]
+        .filter((definition) => definition.canAccess !== undefined)
+        .map((definition) => definition.name),
+    };
+    const { items, cursor } = await collectPages(
+      parsed.limit,
+      parsed.after,
+      async (after) => {
+        const page = await this.deps.store.list({
+          tenantId,
+          ...(parsed.status === undefined ? {} : { status: parsed.status }),
+          ...(parsed.principalId === undefined ? {} : { principalId: parsed.principalId }),
+          visibleTo,
+          ...(after === undefined ? {} : { after }),
+          limit: parsed.limit,
+        });
+        return { rows: page.runs, ...(page.next === undefined ? {} : { next: page.next }) };
+      },
+      // The tenant and principal again: a database may compare text without case.
+      async (row) =>
+        row.tenantId === tenantId &&
+        (parsed.principalId === undefined || row.principalId === parsed.principalId) &&
+        (await this.#mayAccess(ctx, row)),
+      (row) => ({ createdAt: row.createdAt, id: row.id }),
+    );
+    return {
+      runs: items.map((row) => ({
+        id: row.id,
+        definition: row.definition,
+        version: row.version,
+        status: row.status,
+        principalId: row.principalId,
+        ...(row.error === null ? {} : { error: row.error }),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })),
+      ...(cursor === undefined ? {} : { cursor: formatCursor(cursor.createdAt, cursor.id) }),
+    };
+  }
+  async listApprovals(
+    ctx: IRequestContext,
+    options?: AgentRunApprovalListOptions,
+  ): Promise<AgentRunApprovalList> {
+    principalIdOf(ctx);
+    const parsed = parseApprovalListOptions(options);
+    const decisions = new Map<string, Promise<boolean>>();
+    const visible = (run: AgentRunRow): Promise<boolean> => {
+      let decision = decisions.get(run.id);
+      if (decision === undefined) {
+        decision = this.#mayAccessOrDecide(ctx, run);
+        decisions.set(run.id, decision);
+      }
+      return decision;
+    };
+    const tenantId = ctx.request.tenant?.id ?? '';
+    const now = this.deps.runtime.now();
+    const { items, cursor } = await collectPages(
+      parsed.limit,
+      parsed.after,
+      async (after) => {
+        const page = await this.deps.store.pendingApprovals({
+          tenantId,
+          now,
+          ...(after === undefined ? {} : { after }),
+          limit: parsed.limit,
+        });
+        return { rows: page.approvals, ...(page.next === undefined ? {} : { next: page.next }) };
+      },
+      async ({ run }) => run.tenantId === tenantId && (await visible(run)),
+      ({ approval }) => ({ deadline: approval.deadline, id: approval.id }),
+    );
+    return {
+      approvals: items.map(({ approval, run }) => ({
+        ...approvalView(approval),
+        definition: run.definition,
+        principalId: run.principalId,
+      })),
+      ...(cursor === undefined ? {} : { cursor: formatCursor(cursor.deadline, cursor.id) }),
+    };
+  }
+  async #get(row: AgentRunRow): Promise<AgentRunView> {
+    const entries = await this.deps.store.entries(row);
+    const lastModel = entries.filter((entry) => entry.kind === 'model').at(-1);
+    const finishReason =
+      row.status === 'completed' && lastModel?.finishReason != null
+        ? lastModel.finishReason === 'tool-calls'
+          ? 'max-steps'
+          : lastModel.finishReason
+        : undefined;
+    const approvals = await this.deps.store.approvals(row.id);
+    const pending = terminal(row) ? [] : approvals.filter((a) => a.status === 'pending');
     return {
       id: row.id,
       status: row.status,
       definition: row.definition,
       version: row.version,
-      messages: json(messages(row, await this.deps.store.entries(row))) as readonly AgentRunJson[],
-      pendingApprovals: (await this.deps.store.approvals(runId)).filter(
-        (a) => a.status === 'pending',
-      ),
+      messages: json(messages(row, entries)) as readonly AgentRunJson[],
+      pendingApprovals: pending.map(approvalView),
+      uiMessages: uiMessages(row, entries, approvals),
       ...(row.error === null ? {} : { error: row.error }),
+      ...(finishReason === undefined ? {} : { finishReason }),
     };
   }
   async decide(
@@ -287,15 +512,8 @@ export class AgentRunService implements IAgentRunService {
     // A decider passes canAccess or canDecide; anyone else sees the same 404
     // as a missing run, before any state- or permission-specific answer.
     const row = await this.#row(ctx, runId, false);
+    if (!(await this.#mayAccessOrDecide(ctx, row))) throw this.#refusal(ctx);
     const definition = this.deps.definitions.get(row.definition);
-    if (
-      !(await this.#mayAccess(ctx, row)) &&
-      !(
-        definition &&
-        (await mayDecide(definition, row, this.#context(row), ctx, this.#decideAnswers))
-      )
-    )
-      throw this.#refusal(ctx);
     if (terminal(row)) throw new AgentRunStateError();
     if (!definition) throw new AgentRunDefinitionError();
     const approval = await decideApproval(
@@ -390,9 +608,17 @@ export class AgentRunService implements IAgentRunService {
     }
   }
   async cancel(ctx: IRequestContext, runId: string): Promise<void> {
-    const row = await this.#row(ctx, runId);
+    await this.#cancel(await this.#row(ctx, runId), ctx);
+  }
+  async cancelAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void> {
+    await this.#cancel(await this.#rowForIdentity(identity, runId));
+  }
+  async #cancel(row: AgentRunRow, ctx?: IRequestContext): Promise<void> {
     if (terminal(row)) throw new AgentRunStateError();
-    const local = this.active.get(runId);
+    const local = this.active.get(row.id);
     const flagged = await changeRun(
       this.deps.store,
       row,
@@ -411,6 +637,40 @@ export class AgentRunService implements IAgentRunService {
       ? await changeRun(this.deps.store, flagged, { status: 'ready' }, parked)
       : flagged;
     if (ready?.status === 'ready') await this.resume(ready, ctx);
+  }
+  async retry(ctx: IRequestContext, runId: string): Promise<void> {
+    await this.#retry(await this.#row(ctx, runId), ctx);
+  }
+  async retryAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void> {
+    await this.#retry(await this.#rowForIdentity(identity, runId));
+  }
+  async #retry(row: AgentRunRow, ctx?: IRequestContext): Promise<void> {
+    const now = this.deps.runtime.now();
+    if (
+      row.status !== 'failed' ||
+      now + this.deps.options.maxClockSkewMs > row.updatedAt + this.deps.options.retentionMs
+    )
+      throw new AgentRunStateError();
+    const updated = await this.deps.store.update(
+      row.id,
+      { status: 'failed', leaseVersion: row.leaseVersion },
+      {
+        status: 'ready',
+        error: null,
+        crashes: 0,
+        toolTimeoutKey: '',
+        toolTimeouts: 0,
+        cancelRequested: false,
+        leaseOwner: '',
+        leaseUntil: 0,
+        updatedAt: now,
+      },
+    );
+    if (!updated) throw new AgentRunStateError();
+    await this.resume(updated, ctx);
   }
   async sweep(): Promise<AgentRunSweepReport> {
     if (this.#sweeping) return { expired: 0, resumed: 0, purged: 0 };
@@ -439,6 +699,14 @@ export class AgentRunService implements IAgentRunService {
       await Promise.allSettled(recovered);
     }
     return report;
+  }
+  /** Hand active runs back as ready and wait for work and claims to finish. @internal */
+  async drain(): Promise<void> {
+    this.#closed = true;
+    for (const log of this.active.values())
+      log.lease.controller.abort(new RunHandOver('Agent run handed over for shutdown.'));
+    while (this.work.size > 0 || this.#claims.size > 0 || this.#approvalPending.size > 0)
+      await Promise.allSettled([...this.work, ...this.#claims, ...this.#approvalPending]);
   }
   close(): void {
     this.#closed = true;

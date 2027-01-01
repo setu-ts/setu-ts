@@ -21,7 +21,9 @@ describe('result mapping table', () => {
       'application/json',
       '{"ok":"wrong"}',
       true,
-      toolError('The tool returned a result that does not match its output schema.'),
+      toolError(
+        'The call succeeded with status 200, but not with the result this tool declares. Do not repeat it.',
+      ),
     ],
     [
       'JSON',
@@ -40,7 +42,9 @@ describe('result mapping table', () => {
       'image/png',
       'binary',
       false,
-      toolError('The tool returned a result type it cannot deliver.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     ],
     [
       'redirect',
@@ -106,7 +110,9 @@ describe('result mapping table', () => {
       'application/json',
       'invalid',
       false,
-      toolError('The tool failed.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     ],
     [
       'array output',
@@ -114,7 +120,9 @@ describe('result mapping table', () => {
       'application/json',
       '[]',
       true,
-      toolError('The tool returned a result that does not match its output schema.'),
+      toolError(
+        'The call succeeded with status 200, but not with the result this tool declares. Do not repeat it.',
+      ),
     ],
   ] as const)('%s', async (_name, status, type, body, hasSchema, expected) => {
     const response = new Response(status === 204 ? null : body, {
@@ -125,6 +133,200 @@ describe('result mapping table', () => {
       await mapResult(response, hasSchema ? output : tool(), 1024, new AbortController().signal),
     ).toEqual(expected);
   });
+  it.each([
+    ['another 2xx', 201, 'application/json', '{"ok":true}', 201],
+    ['empty body at the declared status', 200, 'application/json', '', 200],
+    ['empty 204', 204, '', '', 204],
+    ['text answer at the declared status', 200, 'text/plain', 'done', 200],
+    ['list at the declared status', 200, 'application/json', '[1]', 200],
+    ['result of another shape', 200, 'application/json', '{"ok":"wrong"}', 200],
+  ] as const)(
+    'says that a call with %s succeeded, and reports the status',
+    async (_name, status, type, body, reported) => {
+      const onUndeclared = vi.fn();
+      const response = new Response(status === 204 ? null : body, {
+        status,
+        headers: { 'content-type': type },
+      });
+      expect(
+        await mapResult(response, output, 1024, new AbortController().signal, onUndeclared),
+      ).toEqual(
+        toolError(
+          `The call succeeded with status ${reported}, but not with the result this tool declares. Do not repeat it.`,
+        ),
+      );
+      expect(onUndeclared).toHaveBeenCalledOnce();
+      expect(onUndeclared).toHaveBeenCalledWith(reported);
+    },
+  );
+
+  it('keeps declared, error and no-schema answers unchanged', async () => {
+    const onUndeclared = vi.fn();
+    const declared = new Response('{"ok":true}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(declared, output, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual({ ...success('{"ok":true}'), structuredContent: { ok: true } });
+    const refused = new Response('{"title":"Forbidden"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(refused, output, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual(toolError('Forbidden'));
+    expect(onUndeclared).not.toHaveBeenCalled();
+    const empty = new Response(null, { status: 204 });
+    expect(await mapResult(empty, tool(), 1024, new AbortController().signal)).toEqual(success(''));
+    const twoStatuses = tool({
+      schema: {
+        response: { 200: z.object({ ok: z.boolean() }), 201: z.object({ ok: z.boolean() }) },
+      },
+    });
+    expect(twoStatuses.outputSchema).toBeUndefined();
+    const created = new Response('{"ok":true}', {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(created, twoStatuses, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual(success('{"ok":true}'));
+    expect(onUndeclared).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'structured',
+      200,
+      'application/json',
+      '{"ok":true}',
+      true,
+      true,
+      {
+        content: [
+          { type: 'text', text: '{"ok":true}' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        structuredContent: { ok: true },
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+    [
+      'text',
+      200,
+      'text/plain',
+      'hello',
+      false,
+      true,
+      {
+        content: [
+          { type: 'text', text: 'hello' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+    [
+      'empty',
+      204,
+      '',
+      '',
+      false,
+      true,
+      {
+        content: [
+          { type: 'text', text: '' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+  ] as const)(
+    'marks a replayed %s answer with a note and _meta',
+    async (_name, status, type, body, hasSchema, _replayed, expected) => {
+      const headers: Record<string, string> = { 'Idempotent-Replayed': 'true' };
+      if (type !== '') headers['content-type'] = type;
+      const response = new Response(status === 204 ? null : body, { status, headers });
+      expect(
+        await mapResult(response, hasSchema ? output : tool(), 1024, new AbortController().signal),
+      ).toEqual(expected);
+    },
+  );
+
+  it.each(['True', '1', 'false'])('does not mark a replay for header value %s', async (value) => {
+    const plain = new Response('hello', {
+      status: 200,
+      headers: { 'content-type': 'text/plain', 'Idempotent-Replayed': value },
+    });
+    expect(await mapResult(plain, tool(), 1024, new AbortController().signal)).toEqual(
+      success('hello'),
+    );
+    const error = new Response('{"title":"Forbidden"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json', 'Idempotent-Replayed': value },
+    });
+    expect(await mapResult(error, tool(), 1024, new AbortController().signal)).toEqual(
+      toolError('Forbidden'),
+    );
+  });
+
+  it.each([
+    ['a refusal', 404, '{"title":"Not found"}', 'Not found'],
+    ['a refusal without a title', 404, '{}', 'The request was refused (404).'],
+    ['a failure', 504, '{}', 'The tool failed.'],
+    ['a redirect', 302, '', 'The tool answered with a redirect, which is not followed.'],
+    ['a refusal over the byte bound', 404, 'x'.repeat(1025), 'The tool result is too large.'],
+    ['a refusal with broken JSON', 404, '{', 'The request was refused (404).'],
+    [
+      'a success whose result was not kept',
+      200,
+      '',
+      'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+    ],
+    [
+      'an undeliverable success',
+      200,
+      '{',
+      'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+    ],
+  ])('says that %s was replayed', async (_name, status, body, text) => {
+    const onOther = vi.fn();
+    const response = new Response(body, {
+      status,
+      headers: { 'content-type': 'application/json', 'Idempotent-Replayed': 'true' },
+    });
+    const result = await mapResult(response, output, 1024, new AbortController().signal, onOther);
+    expect(result).toEqual({
+      isError: true,
+      content: [
+        { type: 'text', text },
+        {
+          type: 'text',
+          text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+        },
+      ],
+      _meta: { 'setu-ts.dev/replayed': true },
+    });
+    expect(onOther).not.toHaveBeenCalled();
+  });
+
+  it('says that a refusal over the byte bound is too large', async () => {
+    const refused = new Response('0123456789', { status: 400 });
+    expect(await mapResult(refused, tool(), 9, new AbortController().signal)).toEqual(
+      toolError('The tool result is too large.'),
+    );
+  });
+
   it('stops at the byte bound and cancels the stream', async () => {
     const cancel = vi.fn();
     const stream = new ReadableStream({
@@ -134,14 +336,20 @@ describe('result mapping table', () => {
       cancel,
     });
     expect(await mapResult(new Response(stream), tool(), 9, new AbortController().signal)).toEqual(
-      toolError('The tool result is too large.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     );
     expect(cancel).toHaveBeenCalledOnce();
   });
   it('accepts the exact bound and a body with no media type is undeliverable', async () => {
     expect(
       await mapResult(new Response(new Uint8Array([65])), tool(), 1, new AbortController().signal),
-    ).toEqual(toolError('The tool returned a result type it cannot deliver.'));
+    ).toEqual(
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
+    );
   });
 });
 

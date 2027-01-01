@@ -3,6 +3,7 @@
  */
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { optionChecks } from '@setu-ts/common';
 import type { IPlugin } from '@setu-ts/common';
 import { errorHandler } from '@setu-ts/exceptions';
 // Import rest-starter via bare specifier to enable cross-tier composition
@@ -13,6 +14,8 @@ import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
+
+const checks = optionChecks('microservice-starter');
 
 /**
  * Builds the canonical microservice plugin set. Composes from {@linkcode buildRestPlugins}
@@ -27,15 +30,18 @@ export function buildMicroservicePlugins(
   options: MicroserviceStarterOptions = {},
   composition: StarterComposition = {},
 ): IPlugin[] {
+  // The REST tier refuses a name it does not know, so it gets only its own.
+  const { messaging, queue, resilience, telemetry, ...rest } =
+    checks.object('options', options) ?? {};
   // Start with the REST base set
   const plugins: IPlugin[] = [
-    ...buildRestPlugins(options, composition),
+    ...buildRestPlugins(rest, composition),
     // Microservice-specific additions (always-on, defaults provided). A JavaScript
     // caller can pass `null` for an arm, which is treated as absent.
-    MessagingPlugin(options.messaging ?? undefined),
-    QueuePlugin(options.queue ?? undefined),
-    ResiliencePlugin(options.resilience ?? undefined),
-    TelemetryPlugin(options.telemetry ?? undefined),
+    MessagingPlugin(messaging ?? undefined),
+    QueuePlugin(queue ?? undefined),
+    ResiliencePlugin(resilience ?? undefined),
+    TelemetryPlugin(telemetry ?? undefined),
   ];
 
   return plugins;

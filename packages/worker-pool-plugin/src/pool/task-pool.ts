@@ -43,7 +43,7 @@ export interface TaskPoolConfig {
   readonly label: string;
   /** Maximum workers in the pool. */
   readonly size: number;
-  /** Pending-queue bound. */
+  /** How many tasks may wait beyond those a worker is about to take. */
   readonly maxQueue: number;
   /** Default task timeout in ms; `0` disables. */
   readonly taskTimeoutMs: number;
@@ -54,6 +54,8 @@ export interface TaskPoolConfig {
    * are disabled.
    */
   readonly startupTimeoutMs: number;
+  /** Memory limit of each worker in megabytes; no limit when left out. */
+  readonly maxMemoryMb?: number | undefined;
 }
 
 /**
@@ -188,6 +190,21 @@ export class TaskPool {
     this.syncMetrics();
   }
 
+  /** Ready workers without a task. */
+  idleWorkers(): number {
+    return this.slots.filter((slot) => slot.ready && slot.task === null).length;
+  }
+
+  /**
+   * Tasks that no worker is about to take: the queue `maxQueue` bounds. A
+   * worker that is idle, starting, or can still be started takes one each.
+   */
+  private waitingTasks(): number {
+    const taking = this.slots.filter((slot) => slot.task === null).length;
+    const startable = Math.min(this.config.size - this.slots.length, this.budget.capacityFor(this));
+    return this.pending.length - taking - startable;
+  }
+
   /** Retires one ready idle slot; safe to call from another pool's pump. */
   retireIdle(): boolean {
     const slot = this.slots.find((slot) => slot.ready && slot.task === null);
@@ -251,7 +268,7 @@ export class TaskPool {
       this.collector?.taskRejected(this.config.label, 'aborted');
       return Promise.reject(abort.reason);
     }
-    if (this.pending.length >= this.config.maxQueue) {
+    if (this.waitingTasks() >= this.config.maxQueue) {
       // Counted as a REJECTION, not a failure: no `Task` exists yet, so this
       // never reaches `rejectTask` and `stats().failed` cannot see it either.
       this.collector?.taskRejected(this.config.label, 'queue_full');
@@ -377,7 +394,11 @@ export class TaskPool {
   }
 
   private spawnSlot(): void {
-    const handle = this.host.spawn(this.config.specifier);
+    const { specifier, maxMemoryMb } = this.config;
+    const handle =
+      maxMemoryMb === undefined
+        ? this.host.spawn(specifier)
+        : this.host.spawn(specifier, { maxMemoryMb });
     const slot: WorkerSlot = {
       handle,
       ready: false,
@@ -524,10 +545,13 @@ export class TaskPool {
    */
   private onWorkerError(slot: WorkerSlot, error: Error): void {
     if (slot.terminating || !this.dropSlot(slot)) return;
+    // `ERR_WORKER_OUT_OF_MEMORY` is how a caller tells a memory limit from a crash.
+    const { code } = error as { readonly code?: unknown };
     const shape: WorkerErrorShape = {
       name: error.name,
       message: error.message,
       ...(error.stack !== undefined ? { stack: error.stack } : {}),
+      ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
     };
     let settled = false;
     if (slot.task !== null) {

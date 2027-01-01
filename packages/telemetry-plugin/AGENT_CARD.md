@@ -1,7 +1,7 @@
 # @setu-ts/telemetry-plugin — trace requests and application work
 
-**Add it:** `setu add telemetry` wires the plugin or prints registration. It adds OpenTelemetry JS
-3.x peers, skips the OTLP exporter on Workers and adds Node hooks. Provides `CAPABILITIES.TELEMETRY`
+**Add it:** `setu add telemetry` wires or prints registration, adds OTel JS 3.x peers and Node
+hooks, and skips the OTLP exporter on Workers. Provides `CAPABILITIES.TELEMETRY`
 (`ITelemetryService`).
 
 ## Export sampled request traces
@@ -41,24 +41,23 @@ export function registerOrderRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - Sampling honors the parent by default. `sampling.parentBased: false` uses the bare sampler.
-  Allowlist baggage with `baggage.keys`. Read with `telemetry.activeBaggage?.()`. `copyToSpans`
-  needs redaction.
-- No exporter: no SDK loads; callbacks run.
-- `withSpan` always ends its span and marks thrown errors before rethrowing.
+  Allowlist `baggage.keys`, read with `telemetry.activeBaggage?.()`. `copyToSpans` needs redaction.
+- Without exporter or factory, callbacks run without the SDK.
+- `withSpan` always ends its span and marks thrown errors.
 - `serviceName` defaults to `process.env.OTEL_SERVICE_NAME`, else `unknown_service`; OTLP needs
   `endpoint`.
-- Server spans are errors from 500 up. A built-in OTLP outage logs one `warn`, one `info`.
+- Server spans are errors from 500 up. An OTLP outage logs one `warn`.
 - On Workers pass `RuntimePlugin({ waitUntil })`, or spans die with the response.
-- Pass `links` to `withSpan` for fan-in, such as a broker batch.
-- Request middleware runs at priority 30, propagates W3C traceparent and names server spans
+- Pass `links` to `withSpan` for fan-in (broker batches).
+- At priority 30 the middleware propagates W3C traceparent and names server spans
   `{method} {route template}` (bare method if no route matched; HTTP outside the known set), and
-  omits query strings from the recorded URL by default.
+  omits the query by default.
 
 ## Other options
 
-- `batch` sets the batch processor's queue, batch size and times.
+- Batch by default. For immediate test reads use `spanProcessor: 'simple'`. `batch` sets limits.
+  `excludePaths` skips probes. `tracerProviderFactory` accepts an OTel provider or `TracerHost`.
 - `exporter: 'console'` writes spans locally; `middleware: false` disables request spans.
 - `instrumentations` runs on Node only. Load `instrumentation.mjs` first for ES modules; generated
-  Node apps do this. Options include HTTP, fetch, Redis, brokers and database drivers.
-- `parentContext` or `root: true` controls span ancestry; `contextPropagation: false` disables
-  activation.
+  Node apps do this. Covers HTTP, fetch, Redis, brokers and databases.
+- `parentContext` or `root: true` sets ancestry; `contextPropagation: false` disables activation.

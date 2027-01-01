@@ -140,13 +140,59 @@ function excludes(range: string, tag: string): boolean {
 }
 
 /**
+ * The language and script a canonical tag stands for, with the script `Intl`
+ * knows for its region: `zh-TW` is `zh-Hant`, `en-GB` is `en-Latn`. `undefined`
+ * for a tag without a language, which would otherwise become English.
+ */
+function writtenForm(tag: string): string | undefined {
+  if (/^und(?:-|$)/i.test(tag)) {
+    return undefined;
+  }
+  const { language, script } = new Intl.Locale(tag).maximize();
+  return `${language}-${script ?? ''}`;
+}
+
+/** The region a canonical tag stands for: `en` is `US`, as `Intl` knows it. */
+function regionOf(tag: string): string | undefined {
+  return new Intl.Locale(tag).maximize().region;
+}
+
+/** A candidate as a canonical tag, or `''`, which no supported tag equals. */
+function namedTag(candidate: string): string {
+  return candidate.length > MAX_RANGE_LENGTH ? '' : (canonical(candidate) ?? '');
+}
+
+/** The written form of each supported tag, computed once as the canonical tags are. */
+const writtenSupported = new WeakMap<readonly string[], readonly (string | undefined)[]>();
+
+function writtenOf(
+  supported: readonly string[],
+  canonicalTags: readonly (string | undefined)[],
+): readonly (string | undefined)[] {
+  let entry = writtenSupported.get(supported);
+  if (entry === undefined) {
+    entry = canonicalTags.map((tag) => (tag === undefined ? undefined : writtenForm(tag)));
+    writtenSupported.set(supported, entry);
+  }
+  return entry;
+}
+
+/**
  * Picks the first supported locale a client's candidates select.
  *
- * Each candidate is canonicalized (a malformed one is skipped), matched
- * exactly, then with subtags stripped right-to-left (`de-Latn-AT` →
- * `de-Latn` → `de`). `Intl.Locale.minimize` is deliberately not used: it
- * leaves `de-AT` as `de-AT`. A `*` candidate selects the first supported
- * locale that no `excluded` range covers; exclusion applies to `*` only.
+ * Each candidate is canonicalized (a malformed one is skipped) and matched in
+ * this order:
+ *
+ * 1. exactly;
+ * 2. with subtags stripped right-to-left (`de-Latn-AT` → `de-Latn` → `de`),
+ *    when the shorter tag is in the same script;
+ * 3. a supported locale of the same language and script that no `excluded`
+ *    range names (`en-GB` → `en-US`, `zh-TW` → `zh-Hant`): of several, one a
+ *    later candidate names, then one of the same region, then the first;
+ * 4. with subtags stripped, in another script.
+ *
+ * A `*` candidate selects the first supported locale that no `excluded` range
+ * covers.
  *
  * @param candidates - Client preferences, highest first
  * @param supported - The application's supported tags, default first
@@ -155,6 +201,7 @@ function excludes(range: string, tag: string): boolean {
  * @example
  * ```typescript
  * negotiateLocale(['de-AT', 'en'], ['en', 'de']); // 'de'
+ * negotiateLocale(['pt'], ['en', 'pt-BR']);       // 'pt-BR'
  * negotiateLocale(['*'], ['en', 'fr'], ['en']);   // 'fr'
  * ```
  * @since 0.9.0
@@ -178,14 +225,39 @@ export function negotiateLocale(
     if (candidate.length > MAX_RANGE_LENGTH) {
       continue;
     }
-    let tag = canonical(candidate);
-    while (tag !== undefined && tag.length > 0) {
-      const index = canonicalTags.indexOf(tag);
-      if (index >= 0) {
-        return supported[index];
+    const wanted = canonical(candidate);
+    if (wanted === undefined) {
+      continue;
+    }
+    let found = -1;
+    for (let tag = wanted; tag !== '' && found < 0;) {
+      found = canonicalTags.indexOf(tag);
+      tag = tag.slice(0, Math.max(0, tag.lastIndexOf('-')));
+    }
+    if (canonicalTags[found] !== wanted) {
+      const written = writtenOf(supported, canonicalTags);
+      const form = writtenForm(wanted);
+      if (form !== undefined && (found < 0 || written[found] !== form)) {
+        const near = supported
+          .map((_tag, index) => index)
+          .filter(
+            (index) =>
+              written[index] === form &&
+              !excluded.some((range) => range !== '*' && excludes(range, supported[index]!)),
+          );
+        if (near.length > 0) {
+          // Of several, the variant the visitor names later, or the one of the same region.
+          const named = candidates.map((tag) => canonicalTags.indexOf(namedTag(tag)));
+          const region = regionOf(wanted);
+          found =
+            named.find((index) => near.includes(index)) ??
+            near.find((index) => regionOf(canonicalTags[index]!) === region) ??
+            near[0]!;
+        }
       }
-      const cut = tag.lastIndexOf('-');
-      tag = cut > 0 ? tag.slice(0, cut) : undefined;
+    }
+    if (found >= 0) {
+      return supported[found];
     }
   }
   return undefined;

@@ -150,6 +150,18 @@ const pluginCases = {
     read: (sizing) => sizing.taskTimeoutMs,
     check: 'package',
   },
+  maxMemoryMb: {
+    kind: 'number',
+    accept: ['undefined'],
+    refusedToo: ['zero', 'negative', 'fraction'],
+    accepted: [
+      ['an omitted value', undefined, undefined],
+      ['the smallest limit', 16, 16],
+      ['a gigabyte', 1024, 1024],
+    ],
+    read: (sizing) => sizing.maxMemoryMb,
+    check: 'shared',
+  },
   pools: {
     kind: 'record',
     accept: ['undefined'],
@@ -190,6 +202,18 @@ const poolCases = {
     accepted: TASK_TIMEOUT,
     read: (sizing) => sizing.pools.get(SPEC)?.taskTimeoutMs,
     check: 'package',
+  },
+  maxMemoryMb: {
+    kind: 'number',
+    accept: ['undefined'],
+    refusedToo: ['zero', 'negative', 'fraction'],
+    accepted: [
+      ['an omitted value', undefined, undefined],
+      ['the smallest limit', 16, 16],
+      ['a gigabyte', 1024, 1024],
+    ],
+    read: (sizing) => sizing.pools.get(SPEC)?.maxMemoryMb,
+    check: 'shared',
   },
   label: {
     kind: 'text',

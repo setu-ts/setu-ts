@@ -61,11 +61,11 @@ describe('full-stack development scripts', () => {
   it('watches dev.ts on Node, with watch as the first argument', () => {
     const scripts = scriptsOf(rendered('node'), 'node');
     expect(scripts['start:dev']).toBe(
-      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts',
+      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local dev.ts',
     );
     expect(scripts['start:dev']!.split(' ')[1]).toBe('watch');
     expect(scripts['start:debug']).toBe(
-      'node --import ./instrumentation.mjs --env-file-if-exists=.env --inspect --import tsx dev.ts',
+      'node --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local --inspect --import tsx dev.ts',
     );
   });
 
@@ -88,7 +88,7 @@ describe('full-stack development scripts', () => {
 
   it('keeps the watch forms for workspace members and gives debug its own port', () => {
     const expected: Record<'node' | 'bun' | 'deno', string> = {
-      node: 'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts',
+      node: 'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local dev.ts',
       bun: 'bun --watch run dev.ts',
       deno: 'deno task install && deno run -A --watch --env-file=.env dev.ts',
     };
@@ -101,7 +101,7 @@ describe('full-stack development scripts', () => {
 
   it('leaves the other templates’ development scripts watching their entry', () => {
     expect(scriptsOf(rendered('node', REST_TEMPLATE), 'node')['start:dev']).toBe(
-      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env main.ts',
+      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.ts',
     );
     expect(scriptsOf(rendered('bun', REST_TEMPLATE), 'bun')['start:dev']).toBe(
       'bun --watch main.ts',
@@ -208,10 +208,10 @@ describe('full-stack typed route modules', () => {
       readFileSync(new URL('../../../../apps/full-stack/package.json', import.meta.url), 'utf8'),
     ) as { scripts: Record<string, string> };
     expect(example.scripts['start:dev']).toBe(
-      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env dev.ts',
+      'tsx watch --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local dev.ts',
     );
     expect(example.scripts['start:debug']).toBe(
-      'node --import ./instrumentation.mjs --env-file-if-exists=.env --inspect --import tsx dev.ts',
+      'node --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local --inspect --import tsx dev.ts',
     );
     expect(example.scripts['build']).toBe(
       'react-router typegen && react-router build && tsc --noEmit && setu build',

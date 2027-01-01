@@ -69,12 +69,15 @@ export interface ConfigPluginOptions {
   readonly sections?: readonly ConfigSection<unknown>[];
 
   /**
-   * When `true` (default), expand `${NAME}` references in values.
-   * Set to `false` to disable variable expansion.
+   * Controls `${NAME}` reference expansion. `true` (default) expands
+   * references only in values whose winning source is a file; environment
+   * values arrive exactly as set. `'all'` also expands references in
+   * environment values (never unescaping them). `false` changes nothing at
+   * all, backslashes included.
    *
    * Ignored when {@linkcode ConfigPluginOptions.instance} is set.
    */
-  readonly expandVariables?: boolean;
+  readonly expandVariables?: boolean | 'all';
 
   /**
    * An already-loaded configuration snapshot to use verbatim.

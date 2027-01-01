@@ -50,12 +50,41 @@ const user = await cqrs.queryBus.execute<User>({ type: 'GetUser', data: { id: '1
 
 ## Options
 
-| Option      | Type                  | Default | Description                                            |
-| ----------- | --------------------- | ------- | ------------------------------------------------------ |
-| `behaviors` | `IPipelineBehavior[]` | `[]`    | Applied to every command and query, in declared order. |
+| Option            | Type                           | Default | Description                                            |
+| ----------------- | ------------------------------ | ------- | ------------------------------------------------------ |
+| `commandHandlers` | `CommandHandlerRegistration[]` | `[]`    | `{ type, handler }` pairs for the command bus.         |
+| `queryHandlers`   | `QueryHandlerRegistration[]`   | `[]`    | `{ type, handler }` pairs for the query bus.           |
+| `behaviors`       | `IPipelineBehavior[]`          | `[]`    | Applied to every command and query, in declared order. |
 
-A behavior that returns **without calling `next()`** short-circuits the pipeline — the handler and
-all later behaviors do not run.
+Each `handler` and behavior is an instance, or a factory that gets the service registry and builds
+one at the start.
+
+A command and a query have **one handler** each. Two entries with the same `type` stop the start and
+the message names both; so do two methods with the same `@CommandHandler` or `@QueryHandler` type.
+Calling `commandBus.register(type, handler)` in code replaces the earlier handler.
+
+### Behaviors
+
+- Return **without calling `next()`** to skip the handler and all later behaviors.
+- Each call of `next()` runs the rest of the pipeline. Call it again to retry; do that only for work
+  that is safe to run twice.
+- The third argument is `'command'` or `'query'`, for example to log only what changes data:
+
+```typescript
+import type { IPipelineBehavior } from '@setu-ts/common';
+
+const changes: IPipelineBehavior = {
+  handle(request, next, kind) {
+    if (kind === 'command') console.log('command', request.type);
+    return next();
+  },
+};
+```
+
+## Publish after the command
+
+A command handler that saves data publishes its events after the transaction has committed. See
+[Publish after the transaction](https://github.com/setu-ts/setu-ts/blob/main/packages/events-plugin/README.md#publish-after-the-transaction).
 
 ## Errors
 

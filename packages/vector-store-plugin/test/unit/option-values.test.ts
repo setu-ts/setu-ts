@@ -128,6 +128,15 @@ optionCases<PgVectorStoreOptions>('PgVectorStoreOptions', {
     ...onClose,
     build: (value) => new PgVectorStore({ db, onClose: value } as unknown as PgVectorStoreOptions),
   },
+  exactSearchLimit: {
+    kind: 'number',
+    control: 0,
+    accept: ['undefined', 'zero', 'one'],
+    // The range adds to the number check: below 0 and fractions are refused.
+    refuseAlso: ['negative', 'fraction'],
+    build: (value) =>
+      new PgVectorStore({ db, exactSearchLimit: value } as unknown as PgVectorStoreOptions),
+  },
 });
 
 optionCases<QdrantVectorStoreOptions>('QdrantVectorStoreOptions', {

@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/websocket-plugin",
   "version": "0.14.1",
-  "description": "Full-duplex WebSocket on all four runtimes, with rooms, heartbeat, and limits",
+  "description": "Full-duplex WebSocket with rooms, heartbeat, and limits",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

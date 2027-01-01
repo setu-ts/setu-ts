@@ -15,6 +15,7 @@ import type {
   SpanStatus,
   TelemetryContext,
 } from '@setu-ts/common';
+import { maskAttribute, maskException } from '../attributes/mask-addresses.ts';
 import { filterBaggage } from './filter-baggage.ts';
 import type { TracerHost } from '../interfaces/index.ts';
 import { normalizeTraceFlags } from '../tracing/trace-flags.ts';
@@ -31,7 +32,8 @@ interface SpanHandle {
   setStatus(status: { readonly code: number }): void;
   recordException(error: Error): void;
   end(): void;
-  spanContext?(): SpanContext;
+  /** OTel's own span context, whose `traceState` is an object. */
+  spanContext?(): SpanContext & { readonly traceState?: { serialize(): string } };
   /**
    * OTel's `Span.updateName`, present when the wrapped span can be renamed.
    * A span without it keeps its start name.
@@ -73,6 +75,13 @@ const SPAN_STATUS_CODE: Record<SpanStatus, number> = {
   error: 2,
 };
 
+/** A copy of the attributes, with the user and password of every address hidden. */
+function maskAttributes<T>(attributes: Readonly<Record<string, T>>): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(attributes).map(([key, value]) => [key, maskAttribute(value)]),
+  );
+}
+
 /**
  * A span wrapper that translates framework types to OTel span calls.
  *
@@ -86,7 +95,7 @@ class OtelSpan implements ISpan {
   }
 
   setAttribute(key: string, value: SpanAttributeValue): this {
-    this.#span.setAttribute(key, value);
+    this.#span.setAttribute(key, maskAttribute(value));
     return this;
   }
 
@@ -94,11 +103,12 @@ class OtelSpan implements ISpan {
    * Delegates to OTel's native batch `setAttributes` when available (E2 fix).
    */
   setAttributes(attributes: Readonly<Record<string, SpanAttributeValue>>): this {
+    const masked = maskAttributes(attributes);
     if (typeof this.#span.setAttributes === 'function') {
-      this.#span.setAttributes(attributes as Record<string, SpanAttributeValue>);
+      this.#span.setAttributes(masked);
     } else {
       // Fallback: loop individual setAttribute calls.
-      for (const [key, value] of Object.entries(attributes)) {
+      for (const [key, value] of Object.entries(masked)) {
         this.#span.setAttribute(key, value);
       }
     }
@@ -123,7 +133,11 @@ class OtelSpan implements ISpan {
   }
 
   recordException(error: Error): void {
-    this.#span.recordException(error);
+    try {
+      this.#span.recordException(maskException(error));
+    } catch {
+      // An error whose fields cannot be read; the caller still gets that error.
+    }
   }
 
   end(): void {
@@ -133,10 +147,12 @@ class OtelSpan implements ISpan {
   spanContext(): SpanContext {
     if (typeof this.#span.spanContext === 'function') {
       const raw = this.#span.spanContext();
+      const tracestate = raw.traceState?.serialize();
       return {
         traceId: String(raw.traceId ?? ''),
         spanId: String(raw.spanId ?? ''),
         traceFlags: normalizeTraceFlags(raw.traceFlags),
+        ...(tracestate === undefined || tracestate === '' ? {} : { tracestate }),
       };
     }
     // Fallback: return empty strings (not truthy all-zeros) so the
@@ -193,7 +209,7 @@ export class TelemetryService implements ITelemetryService {
       startSpanOptions.kind = SPAN_KIND_MAP[options.kind];
     }
     if (options?.attributes) {
-      startSpanOptions.attributes = options.attributes;
+      startSpanOptions.attributes = maskAttributes(options.attributes);
     }
     // Use parentContext directly from SpanOptions (F5: no bridge).
     if (options?.parentContext) {

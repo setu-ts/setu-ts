@@ -12,6 +12,7 @@
 import type { Constructor, IFileSystem, IRuntimeServices } from '@setu-ts/common';
 
 import { declaresController, metadataStore } from '../metadata/metadata-store.ts';
+import { assertSameCopy } from '../metadata/package-copy.ts';
 import type { MetadataStore } from '../metadata/metadata-store.ts';
 
 /**
@@ -38,7 +39,11 @@ export interface DiscoveryResult {
   readonly controllers: readonly Constructor[];
   /** Discovered service classes. */
   readonly services: readonly Constructor[];
-  /** Files that failed to import, with error messages. */
+  /**
+   * Files that failed to import, or that hold a class decorated by another
+   * installed copy of this package, with error messages. None of the classes of
+   * such a file is in the two lists.
+   */
   readonly errors: ReadonlyArray<{ readonly file: string; readonly error: string }>;
 }
 
@@ -202,17 +207,23 @@ export async function discoverControllers(
 
   for (const file of files) {
     try {
-      await importer(toFileUrl(file));
-      for (const key of store.controllers.keys()) {
-        if (!beforeControllers.has(key) && declaresController(store, key)) {
-          controllers.add(key);
-        }
+      const loaded = await importer(toFileUrl(file));
+      const newControllers = [...store.controllers.keys()].filter(
+        (key) => !beforeControllers.has(key),
+      );
+      const newServices = [...store.services.keys()].filter((key) => !beforeServices.has(key));
+      // Seen now, so that a refused file's classes are not taken for the next one's.
+      for (const key of newControllers) beforeControllers.add(key);
+      for (const key of newServices) beforeServices.add(key);
+      // The exports too: the store has no trace of a class another copy recorded.
+      const exported = Object.values(loaded ?? {}).filter((value) => typeof value === 'function');
+      for (const key of [...newControllers, ...newServices, ...(exported as Constructor[])]) {
+        assertSameCopy(key);
       }
-      for (const key of store.services.keys()) {
-        if (!beforeServices.has(key)) {
-          services.add(key);
-        }
+      for (const key of newControllers) {
+        if (declaresController(store, key)) controllers.add(key);
       }
+      for (const key of newServices) services.add(key);
     } catch (error) {
       errors.push({
         file,

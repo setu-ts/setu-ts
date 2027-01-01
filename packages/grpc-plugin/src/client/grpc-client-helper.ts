@@ -24,7 +24,8 @@ import { targetBase, validateClientOptions } from './grpc-client.ts';
  * (the client reports each outcome back, so an instance that refuses
  * connections is ejected), or an absolute `http(s)://` URL. Connections are
  * shared per origin and closed with the application, calls carry the active
- * span's `traceparent`, and each has a deadline (5 s unless configured). The
+ * span's `traceparent`, and each with one answer has a deadline (5 s unless
+ * configured). The
  * same arguments return the same client, so calling this per request is a
  * lookup.
  *

@@ -86,7 +86,7 @@ export interface ParsedTraceparent {
   readonly traceFlags: string;
 }
 
-const TRACEPARENT_RE = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
+const TRACEPARENT_RE = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$/;
 const ZERO_TRACE_ID = '00000000000000000000000000000000';
 const ZERO_SPAN_ID = '0000000000000000';
 const TRACE_ID_RE = /^[0-9a-f]{32}$/;
@@ -102,7 +102,9 @@ const TRACE_FLAGS_RE = /^[0-9a-f]{2}$/;
 const BAGGAGE_KEY_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
 
 /**
- * Parses a W3C `traceparent` value into its identity fields.
+ * Parses a W3C `traceparent` value into its identity fields. A version newer
+ * than `00` is read by its first four fields, as the specification asks;
+ * version `ff`, and more fields in version `00`, are invalid.
  *
  * @param header - Header value, or `null` when it is absent
  * @returns The parsed identity, or `null` when the value is absent or invalid
@@ -111,7 +113,13 @@ const BAGGAGE_KEY_RE = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
 export function parseTraceparentValue(header: string | null | undefined): ParsedTraceparent | null {
   if (!header) return null;
   const match = TRACEPARENT_RE.exec(header);
-  if (!match || match[1] !== '00' || match[2] === ZERO_TRACE_ID || match[3] === ZERO_SPAN_ID) {
+  if (
+    !match ||
+    match[1] === 'ff' ||
+    (match[1] === '00' && match[5] !== undefined) ||
+    match[2] === ZERO_TRACE_ID ||
+    match[3] === ZERO_SPAN_ID
+  ) {
     return null;
   }
   return { traceId: match[2]!, spanId: match[3]!, traceFlags: match[4]! };

@@ -20,7 +20,8 @@ import { withHttpStatusHint } from '@setu-ts/common';
  *
  * `EnvProvider` and `CredentialsFileProvider` are the read-only providers:
  * environment variables are process state, immutable at runtime, and the
- * credentials file changes only through its editing script. `set` is the
+ * credentials file changes only outside the application, with the
+ * `setu credentials set` command. The provider's `set` is the
  * provider's ONLY write method and
  * rejects with this class, so both public write operations inherit the
  * refusal from one site — `SecretsService.rotate()` delegates to
@@ -119,6 +120,11 @@ export class SecretProviderUnavailableError extends Error {
       detail: 'The secrets provider is temporarily unreachable.',
     });
   }
+}
+
+/** Whether a failure says that the provider is unreachable, across copies of the package. */
+export function isProviderOutage(error: unknown): boolean {
+  return error instanceof Error && error.name === 'SecretProviderUnavailableError';
 }
 
 /** Renders a cause for the diagnostic message without trusting its shape. */

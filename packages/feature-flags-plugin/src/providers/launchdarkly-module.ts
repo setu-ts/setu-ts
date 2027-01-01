@@ -129,13 +129,22 @@ export interface ILaunchDarklyClient {
   allFlagsState(context: LaunchDarklyContext): Promise<ILaunchDarklyFlagsState>;
   /**
    * Registers an event listener. The provider listens for `'update'`, which
-   * fires whenever any flag's configuration changes.
+   * fires whenever any flag's configuration changes; the argument names the
+   * changed flag when the SDK reports one.
    *
    * @param event - The event name
-   * @param listener - Invoked when the event fires
+   * @param listener - Invoked when the event fires, with the update when known
    */
-  on(event: string, listener: () => void): void;
-  /** Shuts the client down and flushes pending events. Synchronous. */
+  on(event: string, listener: (update?: { readonly key?: string }) => void): void;
+  /**
+   * Sends pending events. The provider awaits this, bounded, before
+   * {@linkcode ILaunchDarklyClient.close} on `stop()`.
+   *
+   * @returns A promise settling once pending events have been sent
+   * @since 0.15.0
+   */
+  flush?(): Promise<unknown>;
+  /** Shuts the client down. Synchronous; it does not send pending events. */
   close(): void;
 }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { harness, definition, fakeAi } from '../fixtures/harness.ts';
+import { httpStatusHintOf } from '@setu-ts/common';
+import { harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { row } from '../fixtures/harness.ts';
 import { claim, Lease } from '../../src/lease/lease.ts';
@@ -11,7 +12,7 @@ describe('AgentRunService', () => {
     try {
       let pending: Promise<{ runId: string }> | undefined;
       expect(() => {
-        pending = h.service.start({} as IRequestContext, 'demo', { messages: [] });
+        pending = h.service.start({} as IRequestContext, 'demo', { messages: MESSAGES });
       }).not.toThrow();
       await expect(pending).rejects.toThrow(TypeError);
     } finally {
@@ -36,9 +37,12 @@ describe('AgentRunService', () => {
       await Promise.all([...service.work]);
       const left = await service.get(h.ctx('t1', 'u1'), direct.runId);
       const right = await service.get(h.ctx('t1', 'u1'), request.runId);
-      expect({ ...left, id: '' }).toEqual({ ...right, id: '' });
+      // The run id is also in the ids of the UI messages.
+      expect(JSON.parse(JSON.stringify(left).replaceAll(direct.runId, ''))).toEqual(
+        JSON.parse(JSON.stringify(right).replaceAll(request.runId, '')),
+      );
       expect(background).toHaveBeenCalledOnce();
-      await service.startAs({ tenantId: '', principalId: null }, 'demo', { messages: [] });
+      await service.startAs({ tenantId: '', principalId: null }, 'demo', { messages: MESSAGES });
       await Promise.all([...service.work]);
     } finally {
       service.close();
@@ -58,7 +62,7 @@ describe('AgentRunService', () => {
     try {
       await expect(
         h.service.startAs(identity as { tenantId: string; principalId: string | null }, 'demo', {
-          messages: [],
+          messages: MESSAGES,
         }),
       ).rejects.toMatchObject({ name: 'AgentRunStateError' });
       expect(create).not.toHaveBeenCalled();
@@ -117,7 +121,7 @@ describe('AgentRunService', () => {
     const h = await harness(definition(), ai);
     const remote = new AgentRunService(h.deps);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       for (let n = 0; n < 100 && !signal; n++) await Promise.resolve();
       expect(await h.service.resume((await h.store.get(runId))!)).toBe(false);
       const ctx = h.ctx();
@@ -224,7 +228,7 @@ describe('AgentRunService', () => {
       await expect(
         small.start(h.ctx(), 'demo', { messages: [{ role: 'user', content: 'hi' }] }),
       ).rejects.toMatchObject({ name: 'AgentRunStateError' });
-      await expect(h.service.start(h.ctx(), 'missing', { messages: [] })).rejects.toThrow();
+      await expect(h.service.start(h.ctx(), 'missing', { messages: MESSAGES })).rejects.toThrow();
       for (const input of [
         null,
         { messages: null },
@@ -233,7 +237,7 @@ describe('AgentRunService', () => {
       ])
         await expect(h.service.start(h.ctx(), 'demo', input as never)).rejects.toThrow();
       h.service.close();
-      await expect(h.service.start(h.ctx(), 'demo', { messages: [] })).rejects.toThrow();
+      await expect(h.service.start(h.ctx(), 'demo', { messages: MESSAGES })).rejects.toThrow();
     } finally {
       await h.close();
     }
@@ -251,7 +255,7 @@ describe('AgentRunService', () => {
     });
     const h = await harness(definition(), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       for (let n = 0; n < 100 && !signal; n++) await Promise.resolve();
       await h.service.cancel(h.ctx(), runId);
       expect(signal?.aborted).toBe(true);
@@ -486,6 +490,300 @@ describe('AgentRunService', () => {
       releaseRun();
       await expect(sweeping).rejects.toThrow('store down');
       expect((await h.store.get('long'))?.status).toBe('completed');
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('start input refusals', () => {
+  const badInput =
+    'The agent run input is not valid. Send a non-empty array of model messages, such as convertToModelMessages() returns.';
+  async function expect400(h: Awaited<ReturnType<typeof harness>>, input: unknown) {
+    const create = vi.spyOn(h.store, 'create');
+    const error = await h.service.start(h.ctx(), 'demo', input as never).catch((e: unknown) => e);
+    expect(error).toMatchObject({ name: 'AgentRunStateError', message: badInput });
+    expect(httpStatusHintOf(error)).toMatchObject({
+      status: 400,
+      title: 'Bad Request',
+      detail: badInput,
+    });
+    expect(create).not.toHaveBeenCalled();
+    create.mockRestore();
+  }
+  it.each([
+    ['missing messages', {}],
+    ['null messages', { messages: null }],
+    ['non-array messages', { messages: 'hi' }],
+    ['empty list', { messages: [] }],
+    [
+      'only tool messages',
+      { messages: [{ role: 'tool', content: [{ type: 'tool-result', output: 'x' }] }] },
+    ],
+    ['system role', { messages: [{ role: 'system', content: 's' }] }],
+    ['user without content', { messages: [{ role: 'user' }] }],
+    [
+      'ui message',
+      { messages: [{ id: 'm', role: 'user', parts: [{ type: 'text', text: 'hi' }] }] },
+    ],
+    [
+      'unknown part type',
+      { messages: [{ role: 'user', content: [{ type: 'mystery', value: 'SECRET-MARKER' }] }] },
+    ],
+    ['non-object entry', { messages: [null] }],
+  ])('refuses %s with 400 and stores nothing', async (_label, input) => {
+    const h = await harness();
+    try {
+      await expect400(h, input);
+    } finally {
+      await h.close();
+    }
+  });
+  it('refuses a cyclic or bigint input with 400', async () => {
+    const h = await harness();
+    try {
+      const cyclic: unknown[] = [];
+      cyclic.push(cyclic);
+      await expect400(h, { messages: cyclic });
+      await expect400(h, { messages: [{ role: 'user', content: 1n }] });
+    } finally {
+      await h.close();
+    }
+  });
+  it('serves a 400 body holding nothing of the input', async () => {
+    const h = await harness();
+    try {
+      const error = await h.service
+        .start(h.ctx(), 'demo', {
+          messages: [{ role: 'user', content: [{ type: 'mystery', value: 'SECRET-MARKER' }] }],
+        } as never)
+        .catch((e: unknown) => e);
+      expect(JSON.stringify(httpStatusHintOf(error))).not.toContain('SECRET-MARKER');
+      expect((error as Error).message).not.toContain('SECRET-MARKER');
+    } finally {
+      await h.close();
+    }
+  });
+  it('keeps the 413 check before the schema check', async () => {
+    const h = await harness();
+    try {
+      const small = new AgentRunService({
+        ...h.deps,
+        options: { ...h.deps.options, maxInputBytes: 1 },
+      });
+      const error = await small
+        .start(h.ctx(), 'demo', { messages: [{ role: 'system', content: 'hi' }] })
+        .catch((e: unknown) => e);
+      expect(httpStatusHintOf(error)).toMatchObject({ status: 413 });
+      small.close();
+    } finally {
+      await h.close();
+    }
+  });
+  it('accepts text, parts with a file data url, and cleans tool calls away', async () => {
+    const h = await harness();
+    try {
+      const text = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      await h.settle();
+      expect((await h.store.get(text.runId))?.input).toEqual(MESSAGES);
+      const parts = await h.service.start(h.ctx(), 'demo', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'hi' },
+              { type: 'file', data: 'data:image/png;base64,AA==', mediaType: 'image/png' },
+            ],
+          },
+        ],
+      });
+      await h.settle();
+      expect((await h.store.get(parts.runId))?.status).toBe('completed');
+      const cleaned = await h.service.start(h.ctx(), 'demo', {
+        messages: [
+          ...MESSAGES,
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool-call', toolCallId: 'c', toolName: 'act', input: {} },
+              { type: 'text', text: 'answer' },
+            ],
+          },
+        ],
+      });
+      await h.settle();
+      expect((await h.store.get(cleaned.runId))?.input).toEqual([
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: [{ type: 'text', text: 'answer' }] },
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('refuses a wrong startAs identity with 409', async () => {
+    const h = await harness();
+    try {
+      const error = await h.service
+        .startAs({ tenantId: 't1', principalId: '' } as never, 'demo', { messages: MESSAGES })
+        .catch((e: unknown) => e);
+      expect(httpStatusHintOf(error)).toMatchObject({ status: 409 });
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('unknown definition names', () => {
+  it('cuts a long name to 64 characters', async () => {
+    const h = await harness();
+    try {
+      await expect(
+        h.service.start(h.ctx(), 'x'.repeat(100), { messages: MESSAGES }),
+      ).rejects.toThrow(`'${'x'.repeat(64)}' is not a registered agent run.`);
+    } finally {
+      await h.close();
+    }
+  });
+  it('replaces control characters with ?', async () => {
+    const h = await harness();
+    try {
+      await expect(h.service.start(h.ctx(), 'bad\nname', { messages: MESSAGES })).rejects.toThrow(
+        `'bad?name' is not a registered agent run.`,
+      );
+    } finally {
+      await h.close();
+    }
+  });
+  it('keeps the closed-service text', async () => {
+    const h = await harness();
+    try {
+      h.service.close();
+      await expect(h.service.start(h.ctx(), 'missing', { messages: MESSAGES })).rejects.toThrow(
+        'Invalid agent run definition.',
+      );
+    } finally {
+      await h.close();
+    }
+  });
+});
+
+describe('getAs and cancelAs', () => {
+  it('getAs equals get', async () => {
+    const h = await harness();
+    try {
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      await h.settle();
+      expect(await h.service.getAs({ tenantId: 'tenant', principalId: 'user' }, runId)).toEqual(
+        await h.service.get(h.ctx(), runId),
+      );
+    } finally {
+      await h.close();
+    }
+  });
+  it('getAs calls no access callback', async () => {
+    const canAccess = vi.fn(() => false);
+    const h = await harness(definition({ canAccess }));
+    try {
+      await h.store.create(row({ status: 'running' }));
+      expect(
+        await h.service.getAs({ tenantId: 'tenant', principalId: 'user' }, 'run'),
+      ).toMatchObject({ id: 'run', status: 'running' });
+      expect(canAccess).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  });
+  it.each([
+    [{ tenantId: 'other', principalId: 'user' }, 'other tenant'],
+    [{ tenantId: 'tenant', principalId: 'other' }, 'other principal'],
+    [{ tenantId: 'tenant', principalId: null }, 'null against a user'],
+  ])('getAs and cancelAs return 404 for %s', async (identity, _label) => {
+    const h = await harness();
+    try {
+      await h.store.create(row({ status: 'running' }));
+      await expect(h.service.getAs(identity, 'run')).rejects.toMatchObject({
+        name: 'AgentRunNotFoundError',
+      });
+      await expect(h.service.cancelAs(identity, 'run')).rejects.toMatchObject({
+        name: 'AgentRunNotFoundError',
+      });
+      await expect(
+        h.service.getAs({ tenantId: 'tenant', principalId: 'user' }, 'missing'),
+      ).rejects.toMatchObject({ name: 'AgentRunNotFoundError' });
+    } finally {
+      await h.close();
+    }
+  });
+  it.each([null, {}, { tenantId: 1, principalId: null }, { tenantId: 't1', principalId: '' }])(
+    'getAs and cancelAs refuse invalid identity %j with 409',
+    async (identity) => {
+      const h = await harness();
+      try {
+        for (const call of [
+          h.service.getAs(identity as never, 'run'),
+          h.service.cancelAs(identity as never, 'run'),
+        ]) {
+          const error: unknown = await call.catch((reason: unknown) => reason);
+          expect(error).toMatchObject({ name: 'AgentRunStateError' });
+          expect(httpStatusHintOf(error)).toMatchObject({ status: 409 });
+        }
+      } finally {
+        await h.close();
+      }
+    },
+  );
+  it('cancelAs aborts a running run without a background hook', async () => {
+    const ai = fakeAi();
+    let signal: AbortSignal | undefined;
+    ai.model.mockImplementation((options) => {
+      signal = options.abortSignal;
+      return {
+        chunks: new ReadableStream(),
+        failure: () => undefined,
+        result: () => new Promise(() => {}),
+      };
+    });
+    const h = await harness(definition(), ai);
+    const background = vi.fn();
+    const service = new AgentRunService({ ...h.deps, background });
+    try {
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      for (let n = 0; n < 100 && !signal; n++) await Promise.resolve();
+      background.mockClear();
+      await service.cancelAs({ tenantId: 'tenant', principalId: 'user' }, runId);
+      expect(signal?.aborted).toBe(true);
+      await h.settle();
+      while (service.work.size) await Promise.all([...service.work]);
+      expect((await h.store.get(runId))?.status).toBe('cancelled');
+      expect(background).not.toHaveBeenCalled();
+    } finally {
+      service.close();
+      await h.close();
+    }
+  });
+  it('cancelAs wakes a parked waiting run without a request', async () => {
+    const h = await harness();
+    const background = vi.fn();
+    const service = new AgentRunService({ ...h.deps, background });
+    try {
+      await h.store.create(row({ status: 'waiting', leaseOwner: '' }));
+      await service.cancelAs({ tenantId: 'tenant', principalId: 'user' }, 'run');
+      while (service.work.size) await Promise.all([...service.work]);
+      expect((await h.store.get('run'))?.status).toBe('cancelled');
+      expect(background).not.toHaveBeenCalled();
+    } finally {
+      service.close();
+      await h.close();
+    }
+  });
+  it('cancelAs refuses an ended run with 409', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row({ status: 'completed' }));
+      const error = await h.service
+        .cancelAs({ tenantId: 'tenant', principalId: 'user' }, 'run')
+        .catch((e: unknown) => e);
+      expect(httpStatusHintOf(error)).toMatchObject({ status: 409 });
     } finally {
       await h.close();
     }

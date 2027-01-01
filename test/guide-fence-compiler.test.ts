@@ -136,12 +136,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   'docs/cli-build.md': {
     // Shell fences for build, client, credentials and plugin commands, and the compiling route-name and
     // plugin-command examples.
-    total: 7,
+    total: 8,
     ts: 2,
     compile: 2,
     external: 0,
     pseudocode: 0,
-    skipped: 5,
+    skipped: 6,
   },
   'docs/plugin-architecture.md': {
     total: 17,
@@ -224,9 +224,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // value as a comment, so the behaviour gate is not fed a live hostile
     // component) and the Error pages worked example, which compiles as a
     // fragment through the committed `app` prelude.
-    total: 11,
-    ts: 11,
-    compile: 11,
+    total: 12,
+    ts: 12,
+    compile: 12,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -296,7 +296,8 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
-  'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
+  // +2: the chat page's route and its browser transport.
+  'docs/durable-runs.md': { total: 5, ts: 4, compile: 4, external: 0, pseudocode: 0, skipped: 1 },
   // +1: the write-stamps `actor()` example (the signed-in user from an async context).
   // +1: the savepoint inside a transaction whose statement may fail.
   'docs/database-transactions.md': {
@@ -464,12 +465,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
   // The typed token example in docs/custom-plugins.md (+1 compiling).
-  total: 544,
-  ts: 378,
-  compile: 336,
+  // Storing one credentials value in docs/cli-build.md (+1 skipped shell fence).
+  total: 548,
+  ts: 381,
+  compile: 339,
   external: 33,
   pseudocode: 0,
-  skipped: 166,
+  skipped: 167,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

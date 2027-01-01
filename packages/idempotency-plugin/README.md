@@ -99,10 +99,11 @@ The middleware runs these steps in this order:
 5. **Missing key with `required: true`** answers `400`; an invalid key answers `400`.
 6. **Fingerprint** — by default a SHA-256 over the method, path, raw query, content-type and body
    bytes. A multipart form is compared by its fields and files in order (name, value, file name,
-   type and content), as `ctx.request.formData()` returns them, so the boundary does not matter. The
-   form token of session-plugin's form CSRF is left out of both form encodings. A `fingerprint`
-   function, which may be asynchronous, returns text instead (empty text counts); any other answer
-   throws `TypeError` before a key is claimed.
+   type and content), as `ctx.request.formData()` returns them, so the boundary does not matter. A
+   form without any field is compared by its raw bytes, the boundary included. The form token of
+   session-plugin's form CSRF is left out of both form encodings. A `fingerprint` function, which
+   may be asynchronous, returns text instead (empty text counts); any other answer throws
+   `TypeError` before a key is claimed.
 7. **Scope and key derivation**, then **claim**.
 8. **Outcome** — replay, or an error status.
 
@@ -186,7 +187,8 @@ What to do about an unknown outcome:
   only reads, or that is safe to run twice, set `idempotent({ onUnknownOutcome: 'release' })`: the
   key is freed and a repeat runs the handler. When the time limit is registered before
   `idempotent()`, the key is settled by what the handler answers after the limit.
-- **An error inside `within`'s callback** releases the key: its transaction was rolled back.
+- **An error inside `within`'s callback** releases the key: its transaction was rolled back. Throw a
+  new error each time: one error object kept in a constant releases every key it is thrown for.
 - Queue jobs and broker messages behind `idempotentIngress` run again after any thrown error.
 
 ## Replay rules

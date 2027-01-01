@@ -485,6 +485,112 @@ connect to `/ws?id=42`, and read `query.id` in `onOpen`.
 The reply to an event now carries the message and `details` of a 4xx `HttpError`, as an HTTP
 response does. Keep internal text out of both.
 
+### Name the tools that need a transaction (`transactionalTools`)
+
+**Who:** apps with `AgentRunsPlugin` whose tools read `call.unitOfWork`.
+
+- Add `transactionalTools: ['refund']` to the run definition, with the tools that write through
+  `call.unitOfWork`. Those writes commit together with the tool's result, as before.
+- Another tool runs without a transaction and can run again after a crash, a stop or a timeout, with
+  the same `call.idempotencyKey`. Pass that key to the service it calls.
+- With no named tool you can remove `IdempotencyPlugin`, unless something else uses it.
+
+### Expect a tool's own `needsApproval` to stop the run
+
+**Who:** apps with `AgentRunsPlugin` and a tool that sets `needsApproval`.
+
+The run now waits for a decision through `decide()`. Remove `needsApproval` from a tool that should
+run without one, or give the tool an entry in `approval.tools`, which decides first.
+
+### Describe dates as text in a tool's `inputSchema`
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` uses `z.date()`,
+`z.coerce.date()`, `z.bigint()`, `z.map()` or `z.set()`.
+
+The application no longer starts, and names the tool. Take text or a number and convert it:
+`z.iso.datetime().transform((text) => new Date(text))`.
+
+### Stop converting `inputSchema` tool input yourself
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` changes its input: a
+`transform`, a `default`, `z.coerce`, or an object schema that drops unknown keys.
+
+The tool now gets the converted value, as `streamText` gives it. Remove a second conversion in
+`execute`, in `needsApproval` and in the functions of `approval.tools`.
+
+For a tool that needs an approval, convert to a BigInt, `Map`, `Set` or class instance inside
+`execute`: an approval cannot show such a value, so the call now fails.
+
+### Allow approval functions and input checks their time in `timeouts.toolMs`
+
+**Who:** agent-run definitions with `timeouts.toolMs`, and a function in `approval.tools` or a tool
+whose `inputSchema` has an asynchronous check.
+
+The function and the check now get `toolMs` as well. A function that takes longer fails the run, and
+a check that takes longer is a tool error. Set `toolMs` to the slowest of the three.
+
+### Send model messages to `start` and `startAs`
+
+**Who:** callers of `start()` and `startAs()`.
+
+Send at least one message. Convert a chat's messages first:
+`start(ctx, 'assistant', { messages: await convertToModelMessages(uiMessages) })`.
+
+### Expect a 400 from `decide` for a malformed decision
+
+**Who:** callers of `decide()` that handle its refusals by status.
+
+A decision without a boolean `approved`, or with a `reason` over 1,024 characters, is now a 400. A
+409 means that the approval or the run can no longer be decided.
+
+### Add the `crashes` column to the agent-runs table
+
+**Who:** apps with `AgentRunsPlugin`.
+
+Add the column before you deploy, and the two indexes. For PostgreSQL:
+
+```sql
+ALTER TABLE agent_runs ADD COLUMN crashes integer NOT NULL DEFAULT 0;
+CREATE INDEX agent_runs_tenant_created ON agent_runs (tenant_id, created_at, id);
+CREATE INDEX agent_run_approvals_tenant_pending
+  ON agent_run_approvals (tenant_id, status, deadline, id);
+```
+
+Then add `crashes` to the Drizzle table or the Prisma model.
+
+### Complete a custom `IAgentRunService` or `IAgentRunStore`
+
+**Who:** custom `IAgentRunService` or `IAgentRunStore` implementations, and code that reads
+`pendingApprovals`.
+
+- A service adds `list`, `listApprovals`, `retry`, `getAs`, `cancelAs` and `retryAs`.
+- `get` and `getAs` also return `uiMessages`.
+- A store adds `list` and `pendingApprovals`, and keeps `crashes` on the run row.
+- Items of `pendingApprovals` keep `id`, `runId`, `toolCallId`, `toolName`, `input`, `status` and
+  `deadline`. Read nothing else from them.
+
+### Renew the token when MCP answers `401`
+
+**Who:** MCP clients that send a Bearer token.
+
+An expired or invalid token now gets `401`, for a list of tools too. Get a new token and send the
+request again, or send no token to see the public tools.
+
+### Declare one success status for a tool's `outputSchema`
+
+**Who:** apps with `McpPlugin` whose tool routes declare more than one success status, such as `200`
+and `204`.
+
+Such a tool has no `outputSchema` and answers with text only. Declare one success status with an
+object schema, and answer with it, to give the tool a described result.
+
+### Remove `U+0000` from vector ids, scopes and filterable values
+
+**Who:** apps that write ids, scopes or filterable metadata from outside text to a vector store.
+
+These values are refused when they contain the character U+0000. Remove it first:
+`id.replaceAll('\u0000', '')`. It is removed from `content` for you.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
@@ -1587,7 +1693,8 @@ with a call to the cache's `delete()` in the method, or `clear()` for `allEntrie
 **Who:** applications with alerts or dashboards on failed server spans
 (`@setu-ts/telemetry-plugin`).
 
-A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
+A 4xx no longer marks the span as an error. To count client errors, filter on
+`http.response.status_code`.
 
 ### Watch `warn` for gRPC errors that callers cause
 
@@ -2131,6 +2238,447 @@ DecoratorPlugin({ modules: [...MODULES] });
   names. The plugin starts on Workers but loses its work.
 - `setu.W012`: move the gateway to an `.ingress.ts` file of its own, or add the class to
   `DecoratorPlugin({ ingress: [...] })`.
+
+### Fill `${NAME}` references in environment values only with `'all'`
+
+**Who:** `config-plugin` apps that set `${NAME}` references in real environment variables, or that
+have `\$` in a dotenv file.
+
+- Set `ConfigPlugin({ expandVariables: 'all' })` to keep filling references in environment values.
+- In a file, `\$` is now read as a plain `$`, so `\${NAME}` stays text. Before, the backslash was
+  kept; `expandVariables: false` still keeps it.
+- An unknown or circular reference names the variable that holds it.
+
+### Read settings with `get`, not by printing the configuration
+
+**Who:** `config-plugin` apps that serialize the service or pass `default: null`.
+
+- `JSON.stringify(config)` gives `{}`. Read each setting with `get`.
+- `get(name, { default: null })` returns `null` for a missing setting instead of `undefined`.
+- A name every object has, such as `toString`, reads as missing unless you set it.
+
+### Expect a `percentage` rollout's membership to change once
+
+**Who:** `feature-flags-plugin` apps using `percentage` rollouts.
+
+Users are placed again by a MurmurHash3 hash over 10,000 steps, so some move in or out of a share
+once, on this upgrade. Two flags now place users independently, and shares down to 0.01% hold.
+
+### Test with a few users using `percentage: 0`
+
+**Who:** `feature-flags-plugin` apps that kept a `users` list on a flag with `enabled: false`.
+
+```typescript
+// Before
+{ enabled: false, users: ['qa-1'] }
+// After: the users list alone decides
+{ enabled: true, percentage: 0, users: ['qa-1'] }
+```
+
+### Remove unknown fields and empty lists from a `FeatureFlagsPlugin` flag
+
+**Who:** `feature-flags-plugin` apps that pass flag definitions in code or in a store.
+
+- A flag may carry only `enabled`, `percentage`, `users` and `tenants`; remove anything else.
+- Give every `users` and `tenants` list at least one entry.
+- In code the definition is refused; from a store the flag is off, the other flags still load, and
+  the problem is logged once until the flag loads cleanly.
+- Copy only the known fields in your store, not every column, and leave out what is empty or `null`:
+
+```typescript
+flags[row.name] = {
+  enabled: row.enabled,
+  ...(row.percentage != null ? { percentage: row.percentage } : {}),
+  ...(row.users?.length ? { users: row.users } : {}),
+  ...(row.tenants?.length ? { tenants: row.tenants } : {}),
+};
+```
+
+### Raise `requestTimeoutMs` when flags take over five seconds to load
+
+**Who:** `feature-flags-plugin` apps on the `database` provider with a slow store.
+
+A load now ends after 5 seconds, and the application does not start when its first load does. Set
+`options.requestTimeoutMs` higher, or to `0` for no limit.
+
+### Rename the `config` flag provider to `static`
+
+**Who:** `feature-flags-plugin` apps with `provider: 'config'`.
+
+```typescript
+// Before
+FeatureFlagsPlugin({ provider: 'config', options: { flags } })
+// After
+FeatureFlagsPlugin({ provider: 'static', options: { flags } })
+```
+
+Replace an import of `ConfigProvider` with `StaticProvider`, and of `ConfigProviderOptions` with
+`StaticProviderOptions`.
+
+### Remove unknown `FeatureFlagsPlugin` options
+
+**Who:** `feature-flags-plugin` apps that pass options the plugin does not document.
+
+The unknown option is refused by name when the application starts, in the plugin options and in a
+provider's `options`. Remove it, or move it into the arm of the provider it belongs to.
+
+### Expect `false` from `isEnabledAsync` for an unknown LaunchDarkly flag
+
+**Who:** `feature-flags-plugin` apps on LaunchDarkly with `fallbackValue: true`.
+
+Once connected, `isEnabledAsync` and the route guard answer `false` for a flag LaunchDarkly doesn't
+know, as `isEnabled` already did. Create the flag there to turn it on.
+
+### Rename `aws-kms` to `aws-secrets-manager` and `cacheTtl` to `cacheTtlSeconds`
+
+**Who:** `secrets-plugin` apps with `provider: 'aws-kms'` or an `options.cacheTtl`.
+
+```typescript
+// Before
+SecretsPlugin({ provider: 'aws-kms', options: { region: 'us-east-1', cacheTtl: 60 } })
+// After
+SecretsPlugin({ provider: 'aws-secrets-manager', options: { region: 'us-east-1', cacheTtlSeconds: 60 } })
+```
+
+Replace an import of `AwsKmsProvider` with `AwsSecretsManagerProvider`, and of
+`AwsKmsProviderOptions` with `AwsSecretsManagerProviderOptions`. The old names are refused with the
+new one.
+
+### Replace `SecretsProviderOptions` with the per-provider options types
+
+**Who:** `secrets-plugin` code that imports `SecretsProviderOptions` or passes one provider's
+options to another.
+
+- Use the arm's own type: `EnvSecretsOptions`, `AwsSecretsOptions`, `GcpSecretsOptions`,
+  `AzureSecretsOptions`, `VaultSecretsOptions`, `CredentialsFileSecretsOptions` or
+  `CustomSecretsOptions`.
+- Move each option into the `options` of the provider that takes it; an option the chosen provider
+  does not take, and any unknown key, is refused by name at construction.
+
+### Include `secrets` in readiness when an outage must withdraw a replica
+
+**Who:** deployments whose orchestrator relied on `/ready` failing during a `secrets-plugin`
+provider outage.
+
+```typescript
+HealthPlugin({ readiness: { include: ['secrets'] } })
+```
+
+Without it the indicator stays in `/health` only, and the last cached values keep serving.
+
+### Name one Vault field with `#`
+
+**Who:** `secrets-plugin` Vault users whose secret paths carry a `#`.
+
+A name with `#` now names a field of the item: `db/main#password` reads the field `password`, and a
+name without `#` the field `value`. The last `#` separates the field, so for a path that itself has
+a `#`, add the field: `team#1/db` becomes `team#1/db#value`.
+
+### Give the `secrets-plugin` Vault token read as well as write rights
+
+**Who:** `secrets-plugin` Vault deployments whose token could only create and update.
+
+A write reads the item first and sends the version it read, keeping every other field, so Vault
+refuses it without read rights on the path. Grant read, or write through a token that has it.
+
+### Point `address` at the active node or a load balancer
+
+**Who:** `secrets-plugin` Vault deployments whose cluster answers with a redirect to another
+address.
+
+The client follows one redirect, and only to the configured `address`; a redirect elsewhere refuses
+the request. Set `address` to the active node or the load balancer that answers directly.
+
+### Store large `secrets-plugin` Vault numbers as text
+
+**Who:** writers of Vault items whose fields hold numbers that JSON numbers cannot keep exactly.
+
+A write refuses when a field it must keep holds such a number, instead of rounding it. Store the
+value as a JSON string.
+
+### Split `JWT_SECRET` on commas into a rotation list
+
+**Who:** `auth-plugin` deployments whose `JWT_SECRET` value contains commas, or spaces or line
+breaks at its ends.
+
+- A value with commas is a rotation list now: the first key signs, every key verifies, and each
+  needs 32 bytes; spaces around a part are ignored.
+- Spaces and line breaks at the ends of a value without commas are ignored too. A key stored with
+  them changes, so tokens issued before the upgrade stop verifying.
+- To keep a key exactly as it is, commas and spaces included, pass it as `jwt.secret` in code, which
+  is never split.
+
+### Count 4xx answers as failures with `isFailure`
+
+**Who:** Apps with a circuit breaker in `ResiliencePlugin`.
+
+A 4xx answer, its gRPC counterpart such as `NotFound`, and a call its caller cancelled no longer
+open the breaker. The error needs a `status`, a `statusCode` or a status hint to be recognised; any
+other error counts as a failure. To decide yourself:
+
+```typescript
+circuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000, isFailure: () => true }
+```
+
+### Read errors of a `GrpcPlugin` service by their new code
+
+**Who:** Callers of a service with `GrpcPlugin`.
+
+- An `HttpError` in a handler reaches the caller with the code of its status and no longer as
+  `Internal`: 404 is `NotFound`, 403 is `PermissionDenied`, 409 is `Aborted`.
+- Its message is sent too when the status is below 500. Remove from it what a caller may not read.
+- A handler that throws a `ConnectError` is not affected.
+
+### Set `timeoutMs` for streaming gRPC calls
+
+**Who:** Apps that read a stream through `grpcClient()`.
+
+A streaming call no longer ends after 5 seconds. Set the limit you want on the client or on the
+call:
+
+```typescript
+grpcClient(services, OrderService, 'orders', { timeoutMs: 5000 });
+```
+
+Calls with one answer keep the 5 seconds. A misspelled option of `grpcClient()` or of `clients` now
+throws.
+
+### Pass `retryOn` to repeat more gRPC errors
+
+**Who:** Apps that wrap `grpcClient()` calls in `retry` of `ResiliencePlugin`.
+
+Only `Unavailable` is repeated by default. `Unknown`, `DeadlineExceeded`, `ResourceExhausted`,
+`Unimplemented`, `Internal`, `DataLoss` and a connection lost during the call no longer are, because
+the server may have done the work. For a call that is safe to run twice, name every code to repeat,
+`Unavailable` too:
+
+```typescript
+const codes = [Code.Unavailable, Code.Internal];
+const retry = {
+  limit: 3,
+  delay: 100,
+  retryOn: (error: unknown) => codes.includes(ConnectError.from(error).code),
+};
+```
+
+### Expect 503 and 504 from routes that call with `grpcClient()`
+
+**Who:** Apps whose route lets an error of `grpcClient()` pass.
+
+- `Unavailable` is answered with 503 and `DeadlineExceeded` with 504. Both were 500.
+- Update tests, alerts and clients that expect 500.
+
+### Switch on `reflection` in `GrpcPlugin` where you need it
+
+**Who:** Apps whose gRPC service is called with `grpcurl`, `grpcui` or another tool that reads
+reflection.
+
+```typescript
+GrpcPlugin({ reflection: true, services });
+```
+
+Or give the tool the `.proto` file. Reflection lists every service to anyone who can reach the port.
+
+### Check which fields `LoggerPlugin` and `AuditPlugin` mask
+
+**Who:** Apps with `LoggerPlugin` or `AuditPlugin` that set no list of their own.
+
+- The logger masks more names, such as `accessToken`, `client_secret` and `newPassword`.
+- The audit trail masks the same names; it masked none before.
+
+To keep a value, give your own list. It replaces ours:
+
+```typescript
+AuditPlugin({ storage: 'database', redaction: { fields: { '**.password': 'secret' } } });
+```
+
+`{ fields: {} }` masks nothing. To add names to ours, start from `DEFAULT_SECRET_FIELD_PATTERNS` of
+`@setu-ts/common`.
+
+### Correct the names in `record.dataChanges.entities`
+
+**Who:** Apps with `AuditPlugin` and `record.dataChanges`.
+
+With Prisma and Drizzle, a name the database does not have refuses the start. Use the name you pass
+to `getRepository()`. Other databases have no list of names: a warning at start asks you to check
+them.
+
+An app without a `storage` gets a warning too, because its trail is lost at each restart. Choose
+one, or set `storage: 'memory'`.
+
+### Read the `status` field of error log lines
+
+**Who:** Log searches and alerts on the error lines of `errorHandler()` and on
+`Unhandled request error`.
+
+- `statusCode` is now `status`, as in the request lines.
+- The error is one text in `error`, with its causes. `cause` no longer holds the thrown error.
+- `stack` is there from status 500 up.
+- Every error line has `requestId`, `method`, `path` and `status`, and the trace id when there is a
+  trace.
+
+### Set `spanProcessor: 'simple'` in tests that read spans at once
+
+**Who:** Tests and apps with `TelemetryPlugin`, an `otlp` or custom exporter and no `spanProcessor`.
+
+Spans are sent in batches by default. A test that reads its exporter right after a request finds
+nothing yet: set `spanProcessor: 'simple'` there. Production needs no change; a crash can lose the
+last few seconds. The console exporter still writes each span at once.
+
+### Rename the request span attributes such as `http.method`
+
+**Who:** Dashboards and alerts on the request spans of `TelemetryPlugin`.
+
+| Before             | Now                                                                    |
+| ------------------ | ---------------------------------------------------------------------- |
+| `http.method`      | `http.request.method`                                                  |
+| `http.status_code` | `http.response.status_code`                                            |
+| `http.url`         | `url.scheme`, `server.address`, `server.port`, `url.path`, `url.query` |
+
+`service.version` is sent only when you set `serviceVersion` or `OTEL_RESOURCE_ATTRIBUTES`.
+
+### Sum the new `route` label of the HTTP metrics
+
+**Who:** Queries and alerts on the HTTP metrics of `MetricsPlugin`.
+
+`http_requests_total` and the other HTTP metrics have a `route` label, such as `/users/:id`. Sum
+over it where you want one value:
+
+```text
+sum by (method, status) (rate(http_requests_total[5m]))
+```
+
+`MetricsPlugin({ routeLabel: false })` leaves it out.
+
+### Correct metric names and labels that `MetricsPlugin` refuses
+
+**Who:** Apps with metrics of their own.
+
+- A name or label that Prometheus cannot read throws where the metric is created: `my-metric`
+  becomes `my_metric`. A histogram has no label `le`, a summary no label `quantile`.
+- A metric created without `labels` refuses a label when it is recorded. Name it in `labels`.
+- A metric may not have the name of a line another one writes, such as `latency_count` beside a
+  histogram `latency`.
+
+### Replace `defaultMetrics` with `httpMetrics`
+
+**Who:** Apps that set `defaultMetrics` in `MetricsPlugin`.
+
+Remove it, or rename it to `httpMetrics`. Both did the same; `httpMetrics` is `true` by default.
+
+### Wrap ready-made HTML in a returned list with `raw()`
+
+**Who:** Views whose component returns a list directly, such as `(p) => p.items.map(…)`.
+
+```typescript
+// Before
+const Page = () => ['<h1>News</h1>', '<p>None yet.</p>'];
+// After
+const Page = () => [raw('<h1>News</h1>'), raw('<p>None yet.</p>')];
+```
+
+Import `raw` from `@setu-ts/view-plugin`, and use it only for HTML you wrote. JSX, `html` templates
+and plain text in the list need no change.
+
+### Expect 503 and 504 from a full `worker-pool-plugin` pool
+
+**Who:** Alarms and clients that look for a 500 when a worker pool is full or a task takes too long.
+
+- Look for `503` when the pool is full (`WorkerQueueFullError`) and `504` when a task takes too long
+  (`WorkerTaskTimeoutError`).
+- To answer otherwise, catch the error in the handler and send your own response.
+
+### Give each command and query of `cqrs-plugin` one handler
+
+**Who:** applications with two handlers for one command or query type, in `commandHandlers`,
+`queryHandlers`, or methods with `@CommandHandler` or `@QueryHandler`.
+
+Only the last of the two ran before. Now the start stops and names both:
+
+- Remove the handler you do not need, or give it another `type`.
+- To replace a handler on purpose, for example in a test, call `commandBus.register(type, handler)`.
+  It still replaces the earlier one.
+
+### Send JSON from `inject()` as an object
+
+**Who:** Tests that call `inject()` with a JSON string as `body` and no `content-type`.
+
+```typescript
+// Before
+await app.inject({ method: 'POST', url: '/users', body: '{"name":"Ada"}' });
+// After
+await app.inject({ method: 'POST', url: '/users', body: { name: 'Ada' } });
+```
+
+Or keep the string and add `headers: { 'content-type': 'application/json' }`.
+
+### Correct the option names of `rest-starter` and the other starters
+
+**Who:** Apps whose start is now refused with "is not an option of the starter".
+
+- Correct the spelling. The message lists the names of the REST options.
+- Remove a name the starter does not have, and register that plugin with `app.register(...)`.
+
+### Move time in scheduler tests with `createTestClock()`
+
+**Who:** Tests that use a runner's fake timers with the scheduler or other plugins.
+
+```typescript
+const clock = createTestClock('2026-01-01T00:00:00Z');
+const app = await createTestApp({ app: createApp(), overrides: [clock.plugin] });
+await clock.advance(60_000);
+```
+
+Fake timers that replace only `setTimeout` leave the steady clock standing still, so an interval job
+does not run.
+
+### Let `idempotency-plugin` keys of multipart forms run out
+
+**Who:** Apps with `idempotency-plugin` whose clients repeat multipart forms across the update.
+
+A form is now compared by its fields, not by its raw bytes. A key stored before the update answers
+`422` when its form is sent again.
+
+- Update when few repeats are expected. A new key runs the handler again, so a client should not
+  send one for a form that was already processed.
+- The answers end when the stored keys expire.
+
+### Install one version of `@setu-ts/decorator-plugin`
+
+**Who:** Apps whose start is refused with "another installed copy of @setu-ts/decorator-plugin".
+
+The application refuses to start when it can tell that a class was decorated by one installed copy
+of the package while `DecoratorPlugin` comes from another. Run `pnpm why @setu-ts/decorator-plugin`,
+point every package at the same version, and install again. With `autoDiscover`, a file that exports
+such a class is skipped with a warning.
+
+### Load `.env.local` in a generated Node project
+
+**Who:** Node projects made with `setu new` or `setu generate app` whose configuration loads `.env`
+or names no file.
+
+Add the second flag to `start`, `start:dev`, `start:debug` and any migration script, so they read
+the same files as plugin commands do now. A later flag wins:
+
+```text
+--env-file-if-exists=.env --env-file-if-exists=.env.local
+```
+
+In `prisma.config.ts`, put `'.env.local'` before `'.env'` in the file list. For Drizzle, delete
+`drizzle.config.ts`, run `setu add database --type drizzle --dialect <yours>` again, and put your
+own edits back. With the devtool, change the `dev` script too. Delete a `.env.local` you do not want
+read. A project whose `envFilePath` names other files is unchanged.
+
+### Exempt gRPC `reflection` from form CSRF yourself
+
+**Who:** Full-stack workspace members that serve gRPC with `reflection: true`.
+
+`setu sync` removes the reflection path from `csrfExclusions()`. Add it in the member's
+`setu.config.ts`, or `grpcurl` gets a 403:
+
+```typescript
+exclude: [...csrfExclusions(), /^\/grpc\.reflection\.v1\.ServerReflection\/[A-Za-z_]\w*$/],
+```
 
 ## 0.14.1
 

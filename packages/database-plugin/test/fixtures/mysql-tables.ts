@@ -102,6 +102,7 @@ const AgentRun = mysqlTable('agent_run', {
   stepChunkStart: int('stepChunkStart'),
   toolTimeoutKey: varchar('toolTimeoutKey', { length: 191 }),
   toolTimeouts: int('toolTimeouts'),
+  crashes: int('crashes'),
   cancelRequested: boolean('cancelRequested'),
   error: text('error'),
   createdAt: bigint('createdAt', { mode: 'number' }),

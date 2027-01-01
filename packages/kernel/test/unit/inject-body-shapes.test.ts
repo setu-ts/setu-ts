@@ -106,11 +106,11 @@ void [
 ];
 
 describe('inject() carries each documented body shape', () => {
-  it('carries a string verbatim and keeps the JSON content-type default', async () => {
+  it('carries a string verbatim, as text unless the caller names a type', async () => {
     const echoed = await echo('a=1&b=2');
     expect(echoed.body).toBe('a=1&b=2');
     expect(echoed.length).toBe(7);
-    expect(echoed.contentType).toBe('application/json');
+    expect(echoed.contentType).toBe('text/plain;charset=UTF-8');
   });
 
   it('serialises a plain object as JSON — unchanged', async () => {
@@ -327,7 +327,7 @@ describe('inject() never mutates the caller-supplied Headers', () => {
     const echoed = res.json<Echoed>();
     expect(echoed.headers['x-api-key']).toBe('k');
     expect(echoed.headers['accept-language']).toBe('en, fr');
-    expect(echoed.contentType).toBe('application/json');
+    expect(echoed.contentType).toBe('text/plain;charset=UTF-8');
   });
 });
 

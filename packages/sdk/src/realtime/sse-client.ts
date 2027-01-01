@@ -12,7 +12,8 @@ import type { IClientTiming } from '../http/contracts.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
 import { HttpClientError } from '../errors.ts';
 import { jitteredReconnectDelay } from './reconnect-jitter.ts';
-import { MAX_EVENT_CHARS, SseFrameParser } from './sse-frame-parser.ts';
+import { MAX_EVENT_CHARS, OVERSIZED, SseFrameParser } from './sse-frame-parser.ts';
+import type { ParsedSseFrame } from './sse-frame-parser.ts';
 import type {
   ISseClient,
   RawSseEvent,
@@ -190,10 +191,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
     this.#setState('open');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    const parser = new SseFrameParser(() => {
-      if (this.#isClosed()) return;
-      this.#reportError(oversizeEventError());
-    });
+    const parser = new SseFrameParser();
     const cancelReader = (): void => {
       // Node's undici reader rejects cancellation after its fetch signal has
       // already aborted. The stream is intentionally being torn down, so the
@@ -230,13 +228,12 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
     return readHeaders(await source());
   }
 
-  async #deliver(frame: {
-    readonly id?: string;
-    readonly event?: string;
-    readonly data?: string;
-    readonly retry?: number;
-  }): Promise<void> {
+  async #deliver(frame: ParsedSseFrame | typeof OVERSIZED): Promise<void> {
     if (this.#isClosed()) return;
+    if (frame === OVERSIZED) {
+      this.#reportError(oversizeEventError());
+      return;
+    }
     if (frame.retry !== undefined) this.#serverRetryMs = frame.retry;
     if (frame.id !== undefined) this.#lastEventId = frame.id;
     if (frame.data === undefined) return;

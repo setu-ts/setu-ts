@@ -46,8 +46,8 @@ describe('kernel last-resort request sink', () => {
           expect(records[0]).toMatchObject({
             level: 'error',
             msg: 'Unhandled request error',
-            name: 'Error',
-            message: 'escaped fault',
+            error: 'Error: escaped fault',
+            status: 500,
             method: 'GET',
             path: '/boom',
             requestId: expect.any(String),

@@ -136,7 +136,7 @@ describe('GrpcPlugin — registration (post-M70a)', () => {
   it('uses the injected connectModule instead of importing Connect', async () => {
     const runtime = runtimeWith();
     const harness = createHarness();
-    await GrpcPlugin({ connectModule: runtime }).register?.(harness.ctx);
+    await GrpcPlugin({ connectModule: runtime, reflection: true }).register?.(harness.ctx);
 
     // The router is built lazily, so drive one request first.
     const service = harness.registered.get(CAPABILITIES.GRPC) as IGrpcService;
@@ -270,8 +270,8 @@ describe('GrpcPlugin — calling side (M139b §3.12)', () => {
     ],
     // A URL key is named by its origin only, never its path.
     [
-      { clients: { 'http://billing:3410/s3cret-path': { timeoutMs: 0 } } },
-      'GrpcPlugin: clients["http://billing:3410"]: timeoutMs must be an integer from 1 to 2147483647, received 0',
+      { clients: { 'http://billing:3410/s3cret-path': { timeoutMs: -1 } } },
+      'GrpcPlugin: clients["http://billing:3410"]: timeoutMs must be an integer from 0 (no limit) to 2147483647, received -1',
     ],
     // A key is a target: refused the same way, unechoed.
     [

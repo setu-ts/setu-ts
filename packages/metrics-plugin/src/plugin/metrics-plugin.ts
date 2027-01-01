@@ -7,7 +7,7 @@
  * @module
  */
 import type { IMetricsService, IPlugin, ITelemetryService } from '@setu-ts/common';
-import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, parseBaggage } from '@setu-ts/common';
 import type {
   NamedMetricConfig,
   OtlpEndpointOptions,
@@ -134,8 +134,8 @@ function readExport(value: MetricsPluginOptions['export']): OtlpEndpointOptions 
 export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
   const config = checks.object('options', options);
   const endpoint = checks.path('endpoint', config?.endpoint) ?? '/metrics';
-  const defaultMetrics = checks.boolean('defaultMetrics', config?.defaultMetrics) ?? true;
   const httpMetrics = checks.boolean('httpMetrics', config?.httpMetrics) ?? true;
+  const routeLabel = checks.boolean('routeLabel', config?.routeLabel) ?? true;
   // Checked here, before the list is combined with the plugin's own endpoint.
   const excludePaths = checks.pathPatterns('excludePaths', config?.excludePaths);
   const customMetrics = readCustomMetrics(config?.customMetrics);
@@ -190,20 +190,24 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
       ctx.services.register<IMetricsService>(CAPABILITIES.METRICS, service);
 
       // Register HTTP metrics and middleware if enabled
-      if (defaultMetrics) {
-        if (httpMetrics) {
-          // X10-7: our own scrape endpoint is ALWAYS excluded, so /metrics
-          // never counts its own scrapes; `excludePaths`, when supplied,
-          // REPLACES the default health literals rather than extending them.
-          const excludedPaths = [endpoint, ...(excludePaths ?? DEFAULT_EXCLUDED_PATHS)];
-          const collector = new HttpCollector(service, ctx.runtime, defaultBuckets, excludedPaths);
-          collector.register();
+      if (httpMetrics) {
+        // X10-7: our own scrape endpoint is ALWAYS excluded, so /metrics
+        // never counts its own scrapes; `excludePaths`, when supplied,
+        // REPLACES the default health literals rather than extending them.
+        const excludedPaths = [endpoint, ...(excludePaths ?? DEFAULT_EXCLUDED_PATHS)];
+        const collector = new HttpCollector(
+          service,
+          ctx.runtime,
+          defaultBuckets,
+          excludedPaths,
+          routeLabel,
+        );
+        collector.register();
 
-          ctx.middleware.add(collector.middleware.bind(collector), {
-            priority: MIDDLEWARE_PRIORITY.METRICS,
-            name: 'metrics-middleware',
-          });
-        }
+        ctx.middleware.add(collector.middleware.bind(collector), {
+          priority: MIDDLEWARE_PRIORITY.METRICS,
+          name: 'metrics-middleware',
+        });
       }
 
       // Register the /metrics route. Negotiation: the OpenMetrics
@@ -262,6 +266,8 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
                 : undefined,
               ctx.runtime.env,
             ),
+            instanceId: ctx.runtime.uuid(),
+            resourceAttributes: parseBaggage(ctx.runtime.env.OTEL_RESOURCE_ATTRIBUTES),
           },
           startMs,
           () => ctx.runtime.now(),

@@ -26,14 +26,14 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'agent-runs-plugin',
     {
-      description: 'Durable agent runs with fenced leases, approvals and stream replay',
+      description: 'Durable agent runs with approvals and stream replay',
       tokens: ['AGENT_RUNS'],
     },
   ],
   [
     'vector-store-plugin',
     {
-      description: 'Tenant-scoped vector retrieval with filters that are refused, never ignored',
+      description: 'Tenant-scoped vector retrieval with metadata filters',
       tokens: ['VECTOR_STORE'],
     },
   ],
@@ -86,7 +86,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'audit-plugin',
     {
-      description: 'Immutable audit trail over memory, log, database, or file storage',
+      description: 'Audit trail over memory, log, database, file, or your own store',
       tokens: ['AUDIT'],
     },
   ],
@@ -110,7 +110,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'cache-plugin',
     {
-      description: 'Cache over memory (LRU), Redis, or noop, with transparent response caching',
+      description: 'Cache over memory (LRU), Redis, or noop, with response caching',
       tokens: ['CACHE', 'CACHE_DIAGNOSTICS'],
     },
   ],
@@ -175,7 +175,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'feature-flags-plugin',
     {
-      description: 'Feature flags with percentage rollout, user targeting, and pluggable providers',
+      description: 'Feature flags with percentage rollout and user targeting',
       tokens: ['FEATURE_FLAGS'],
     },
   ],
@@ -232,7 +232,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'mail-plugin',
     {
-      description: 'Email over log, SMTP, SES, or SendGrid, with a zero-dependency template engine',
+      description: 'Email over log, SMTP, SES, or SendGrid, with a template engine',
       tokens: ['MAIL'],
     },
   ],
@@ -263,14 +263,14 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'notification-plugin',
     {
-      description: 'Email, SMS, push, and Slack notifications over one injectable HTTP seam',
+      description: 'Email, SMS, push, and Slack notifications',
       tokens: ['NOTIFICATION'],
     },
   ],
   [
     'openapi-plugin',
     {
-      description: 'OpenAPI 3.1 generated from routes, with a Zod transformer and Swagger UI',
+      description: 'OpenAPI 3.1 generated from routes, with Zod schemas and Swagger UI',
       tokens: ['OPENAPI'],
     },
   ],
@@ -284,21 +284,21 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'react-router-plugin',
     {
-      description: 'React Router 8 framework-mode SSR with file-based routing, as a plugin',
+      description: 'React Router 8 framework-mode SSR with file-based routing',
       tokens: ['SSR'],
     },
   ],
   [
     'realtime-backplane-plugin',
     {
-      description: 'Cross-replica fan-out so WebSocket rooms and SSE channels reach every instance',
+      description: 'Cross-replica fan-out for WebSocket rooms and SSE channels',
       tokens: ['REALTIME_BACKPLANE', 'REALTIME_DIAGNOSTICS'],
     },
   ],
   [
     'resilience-plugin',
     {
-      description: 'Circuit breaker, retry, timeout, and bulkhead composed around any async call',
+      description: 'Circuit breaker, retry, timeout, and bulkhead around any async call',
       tokens: ['RESILIENCE'],
     },
   ],
@@ -358,7 +358,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'telemetry-plugin',
     {
-      description: 'OpenTelemetry tracing with W3C propagation and optional auto-instrumentation',
+      description: 'OpenTelemetry tracing with W3C propagation and auto-instrumentation',
       tokens: ['TELEMETRY', 'TRACE_DIAGNOSTICS'],
     },
   ],
@@ -380,14 +380,14 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'websocket-plugin',
     {
-      description: 'Full-duplex WebSocket on all four runtimes, with rooms, heartbeat, and limits',
+      description: 'Full-duplex WebSocket with rooms, heartbeat, and limits',
       tokens: ['WEBSOCKET', 'REALTIME_DIAGNOSTICS'],
     },
   ],
   [
     'worker-pool-plugin',
     {
-      description: 'CPU-bound work on real worker threads, off the event loop',
+      description: 'CPU-bound work on real worker threads',
       tokens: ['WORKER_POOL'],
     },
   ],

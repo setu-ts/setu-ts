@@ -60,6 +60,44 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     metadataStore.clear();
   });
 
+  it('refuses a decorated handler beside a declared one, and leaves code free to replace', async () => {
+    class Orders {
+      @CommandHandler('order.place')
+      place(): string {
+        return 'decorated';
+      }
+      @QueryHandler('order.get')
+      get(): string {
+        return 'decorated';
+      }
+    }
+    const handler = { handle: () => 'declared' };
+    const start = async (options: Parameters<typeof CqrsPlugin>[0]) => {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), CqrsPlugin(options), DecoratorPlugin({ ingress: [Orders] })],
+      });
+      await app.start();
+      return app;
+    };
+    await expect(
+      start({ commandHandlers: [{ type: 'order.place', handler: () => handler }] }),
+    ).rejects.toThrow(
+      'commandHandlers[0] and Orders.place both handle the command "order.place". ',
+    );
+    await expect(start({ queryHandlers: [{ type: 'order.get', handler }] })).rejects.toThrow(
+      'queryHandlers[0] and Orders.get both handle the query "order.get". ',
+    );
+    const app = await start({ commandHandlers: [{ type: 'other', handler }] });
+    try {
+      const bus = app.services.get<ICommandBus>(CAPABILITIES.COMMAND_BUS);
+      expect(await bus.execute({ type: 'order.place', data: {} })).toBe('decorated');
+      bus.register('order.place', handler);
+      expect(await bus.execute({ type: 'order.place', data: {} })).toBe('declared');
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('delivers a real domain event to an @OnEvent method', async () => {
     const received: string[] = [];
     class EventHandlers {

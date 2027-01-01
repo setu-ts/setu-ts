@@ -4,7 +4,7 @@
  * @module
  */
 import type { IMetric, MetricConfig, MetricType } from '@setu-ts/common';
-import { checks, readHelp } from './option-checks.ts';
+import { checkMetricNames, checks, readHelp } from './option-checks.ts';
 import type { ExemplarLookup } from '../services/exemplar-store.ts';
 
 interface ILabelKeyNode {
@@ -53,13 +53,14 @@ export abstract class MetricBase implements IMetric {
    * @param name - Metric name
    * @param config - The metric configuration (without name)
    * @param help - Help text (defaults to name if absent)
-   * @throws {TypeError} When the help is not a string or the labels are not a list of names
+   * @throws {TypeError} When a name is not one Prometheus reads, the help is not a string or the labels are not a list of names
    */
   constructor(name: string, config: MetricConfig, help?: string) {
     this.#name = name;
     this.#type = config.type;
     this.#help = readHelp(`${name}.help`, help ?? config.help) ?? name;
     this.#labelNames = checks.textList(`${name}.labels`, config.labels);
+    checkMetricNames(name, config.type, this.#labelNames);
     this.#shapeProvesValidity =
       this.#labelNames !== undefined &&
       this.#labelNames.length > 0 &&
@@ -102,7 +103,15 @@ export abstract class MetricBase implements IMetric {
     }
 
     const labelNames = this.#labelNames;
-    if (labelNames) {
+    if (labelNames === undefined) {
+      const [unknown] = Object.keys(labels);
+      if (unknown !== undefined) {
+        throw new Error(
+          `Metric "${this.#name}" was created without labels and does not have a label "${unknown}". ` +
+            `Name it in the metric's labels.`,
+        );
+      }
+    } else {
       // Check that all provided labels are in the config
       for (const key of Object.keys(labels)) {
         if (!labelNames.includes(key)) {
@@ -131,13 +140,22 @@ export abstract class MetricBase implements IMetric {
    * different value on each read cannot file a series under one label set and
    * export it under another.
    *
+   * Each value is kept as text, also a number or `null` that untyped data
+   * brought in: the exporters read text only.
+   *
    * @param labels - The caller's labels
    * @returns A private copy, or `undefined` when unlabeled (null included)
    */
   protected snapshotLabels(
     labels: Readonly<Record<string, string>> | undefined,
   ): Readonly<Record<string, string>> | undefined {
-    return labels ? { ...labels } : undefined;
+    if (!labels) return undefined;
+    const snapshot: Record<string, string> = { ...labels };
+    for (const name of Object.keys(snapshot)) {
+      const value: unknown = snapshot[name];
+      if (typeof value !== 'string') snapshot[name] = String(value);
+    }
+    return snapshot;
   }
 
   /**

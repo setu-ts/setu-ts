@@ -11,7 +11,7 @@ import {
   fakeFile,
   fakeService,
 } from '../fixtures/fake-connect-runtime.ts';
-import type { GrpcServiceDefinition } from '@setu-ts/common';
+import type { GrpcServiceDefinition, ILogger } from '@setu-ts/common';
 import type { EmbeddedDescriptors as EmbeddedDescriptorsType } from '../../src/descriptors/embedded-descriptors.ts';
 import type { GrpcPluginOptions } from '../../src/interfaces/index.ts';
 
@@ -72,6 +72,52 @@ describe('GrpcService — service registration', () => {
     const service = createService();
     service.addService(echoDefinition);
     expect(() => service.addService(echoDefinition)).toThrow(/already been registered/);
+  });
+
+  it('names the methods without a handler once, and nothing for a whole service', async () => {
+    const lines: unknown[] = [];
+    const logger = {
+      warn: (message: string, fields: object) => lines.push([message, fields]),
+      error: () => {},
+    } as unknown as ILogger;
+    const two = fakeService('example.Two', ['Read', 'Write'], fakeFile('two.proto'));
+    const whole = fakeService('example.Whole', ['Read'], fakeFile('whole.proto'));
+    const service = new GrpcService({
+      connectRuntime: runtimeWith([two, whole]),
+      embeddedDescriptors,
+      options: {},
+      healthService: undefined,
+      resolveLogger: () => logger,
+    });
+    const names = (of: typeof two) =>
+      (of.methods ?? []).map(
+        (method) => (method as { localName?: string }).localName ?? method.name,
+      );
+    const [read] = names(two);
+    service.addService(two as unknown as GrpcServiceDefinition, { [read!]: () => ({}), rite: 1 });
+    service.addService(whole as unknown as GrpcServiceDefinition, {
+      [names(whole)[0]!]: () => ({}),
+    });
+    await service.handleRequest(new Request('http://x/unknown'));
+    // A later service builds the router again; the line is not repeated.
+    service.addService(echoDefinition);
+    await service.handleRequest(new Request('http://x/unknown'));
+    expect(lines).toEqual([
+      [
+        'gRPC service has methods without a handler; they answer Unimplemented',
+        { service: 'example.Two', missing: [names(two)[1]] },
+      ],
+    ]);
+  });
+
+  it('refuses middleware that is no list of functions where the service is added', () => {
+    const service = createService();
+    for (const middleware of ['requireAuth', [undefined], {}]) {
+      expect(() =>
+        service.addService(echoDefinition, {}, { middleware: middleware as never }),
+      ).toThrow(/example\.Echo/);
+    }
+    expect(service.serviceCount).toBe(0);
   });
 
   it('picks up a service added after the router was already built', async () => {

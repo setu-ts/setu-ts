@@ -2,8 +2,8 @@ import { serveHttp } from '../../../../test/node-helpers.ts';
 /**
  * The `endpoint` option through the PLUGIN path (M99d review fix).
  *
- * The unit tests drive `new AwsKmsProvider({ endpoint })` directly; this suite
- * drives the documented surface — `SecretsPlugin({ provider: 'aws-kms',
+ * The unit tests drive `new AwsSecretsManagerProvider({ endpoint })` directly; this suite
+ * drives the documented surface — `SecretsPlugin({ provider: 'aws-secrets-manager',
  * options: { endpoint } })` — through the real kernel app, the real
  * `createProvider` seam, and the real `npm:@aws-sdk/client-secrets-manager`
  * import, against a local stub Secrets Manager. If `createProvider` drops the
@@ -88,7 +88,7 @@ describe('SecretsPlugin endpoint option (M99d review fix)', () => {
       plugins: [
         RuntimePlugin(),
         SecretsPlugin({
-          provider: 'aws-kms',
+          provider: 'aws-secrets-manager',
           options: {
             endpoint: stub.url,
             region: 'us-east-1',

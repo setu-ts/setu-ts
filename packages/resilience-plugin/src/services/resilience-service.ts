@@ -300,7 +300,12 @@ export class ResilienceService implements IResilienceService {
     if (breakerPolicy !== undefined) {
       // Created ONCE per chain, not per invocation: every execution of this
       // chain shares this breaker's rolling window and state.
-      const breaker = new CircuitBreaker(breakerPolicy, () => this.#runtime.hrtime());
+      const logger = this.#logger;
+      const breaker = new CircuitBreaker(
+        breakerPolicy,
+        () => this.#runtime.hrtime(),
+        callbackAnswers('resilience-plugin', 'isFailure', () => logger),
+      );
       const inner = call;
       call = (fn, signal) => breaker.execute((s) => inner(fn, s), signal);
     }

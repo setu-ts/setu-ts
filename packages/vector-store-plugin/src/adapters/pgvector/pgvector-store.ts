@@ -12,7 +12,6 @@ import {
   VectorCollectionMismatchError,
   VectorOperationUnsupportedError,
   VectorVersionConflictError,
-  toBackendFault,
 } from '@setu-ts/common';
 import type {
   ILogger,
@@ -26,28 +25,42 @@ import type {
 } from '@setu-ts/common';
 import {
   addVersionColumnStatement,
+  countStatement,
   createExtensionStatement,
+  createLockStatement,
   createStatements,
   deleteIdsStatement,
   deleteScopeStatement,
   deleteStaleStatement,
   describeStatement,
+  exactQueryStatement,
   extensionVersionStatement,
-  queryStatement,
+  INDEX_CANDIDATES,
+  indexQuerySettings,
+  indexQueryStatement,
   sourceLockStatement,
   sourceVersionStatement,
-  querySettings,
   tableNames,
   upsertStatement,
 } from './pgvector-sql.ts';
 import type { SqlTag, Statement } from './pgvector-sql.ts';
 import { pgVectorChecks } from '../../option-checks.ts';
 import { MAX_RECORDS_PER_CALL } from '../../services/limits.ts';
+import { statementFault } from './statement-error.ts';
 
 /** HNSW indexes `vector` columns of at most this many dimensions. */
 const MAX_INDEXED_DIMENSIONS = 2000;
 /** `hnsw.iterative_scan` arrived in pgvector 0.8.0. */
 const MIN_VERSION: readonly [number, number] = [0, 8];
+
+/**
+ * The default of `exactSearchLimit`. Comparing 20,000 records took 14 ms at 384 dimensions and
+ * 104 ms at 1,536, measured with pgvector 0.8.1.
+ */
+export const DEFAULT_EXACT_SEARCH_LIMIT = 20_000;
+
+/** The largest `exactSearchLimit`. */
+export const MAX_EXACT_SEARCH_LIMIT = 1_000_000;
 
 /** A Drizzle database or transaction: anything that can execute a statement. */
 export interface PgVectorExecutor {
@@ -76,11 +89,19 @@ export interface PgVectorStoreOptions {
   /**
    * `'create'` (default) creates the extension, tables and indexes when
    * missing; `'verify'` only checks them, for applications whose migrations
-   * create them (replicas starting together can race on DDL).
+   * create them.
    */
   readonly ensure?: 'create' | 'verify';
   /** Called once from `close()` at shutdown, e.g. to end a pool the app created for this store. */
   readonly onClose?: () => void | Promise<void>;
+  /**
+   * Up to how many records a search compares every one of them, so no match is missed: a whole
+   * number from 0 to 1,000,000, default 20,000. It counts the scope's records that fit the filter.
+   * Above it the search uses the index, which can miss matches. `0` always tries the index first.
+   *
+   * @since 0.15.0
+   */
+  readonly exactSearchLimit?: number;
 }
 
 /** Loads `drizzle-orm`'s `sql` tag. A seam so tests can simulate an absent package. */
@@ -125,6 +146,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
   readonly #db: PgVectorDatabase;
   readonly #ensure: 'create' | 'verify';
   readonly #onClose: (() => void | Promise<void>) | undefined;
+  readonly #exactSearchLimit: number;
   readonly #load: DrizzleLoader;
   #sql: SqlTag | undefined;
   /** The runtime's monotonic clock, from `open()`; without it progress is unobservable. */
@@ -145,10 +167,12 @@ export class PgVectorStore implements IVectorStoreAdapter {
   readonly #probeStarts: number[] = [];
 
   /**
-   * @param options - The database, ensure mode and shutdown callback
+   * @param options - The database, ensure mode, shutdown callback and search limit
    * @param load - Internal seam: how `drizzle-orm` is loaded
    * @throws {TypeError} When `db` cannot execute statements and transactions,
    *   `ensure` is not a listed word, or `onClose` is not a function
+   * @throws {RangeError} When `exactSearchLimit` is not an integer from 0 to
+   *   1,000,000
    */
   constructor(options: PgVectorStoreOptions, load: DrizzleLoader = loadDrizzleSql) {
     const db = (options as { db?: unknown } | undefined)?.db as Record<string, unknown> | undefined;
@@ -165,6 +189,12 @@ export class PgVectorStore implements IVectorStoreAdapter {
     this.#db = options.db;
     this.#ensure = pgVectorChecks.oneOf('ensure', options.ensure, ['create', 'verify']) ?? 'create';
     this.#onClose = pgVectorChecks.func('onClose', options.onClose);
+    this.#exactSearchLimit =
+      pgVectorChecks.number('exactSearchLimit', options.exactSearchLimit, {
+        min: 0,
+        max: MAX_EXACT_SEARCH_LIMIT,
+        integer: true,
+      }) ?? DEFAULT_EXACT_SEARCH_LIMIT;
     this.#load = load;
   }
 
@@ -186,7 +216,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     this.#sql = await this.#load();
     const version = await this.#versionOf();
     if (version === undefined && this.#ensure === 'create') {
-      await this.#run(() => this.#db.execute(createExtensionStatement(this.#tag())));
+      await this.#create([createExtensionStatement(this.#tag())]);
     }
     const installed = version ?? (await this.#versionOf());
     if (installed === undefined || !atLeast(installed, MIN_VERSION)) {
@@ -205,9 +235,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     const sql = this.#tag();
     if (this.#ensure === 'create') {
-      for (const statement of createStatements(sql, spec)) {
-        await this.#run(() => this.#db.execute(statement));
-      }
+      await this.#create(createStatements(sql, spec));
     }
     const [row] = await this.#rows<{
       dimensions: number;
@@ -245,7 +273,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     if (!row.source_version && this.#ensure === 'create') {
       // A table created before versioned replaceSource gains the column once.
-      await this.#run(() => this.#db.execute(addVersionColumnStatement(sql, spec)));
+      await this.#create([addVersionColumnStatement(sql, spec)]);
     } else if (!row.source_version) {
       throw new VectorCollectionMismatchError(
         `pgvector: '${table}' is missing its source_version column; add it with ALTER TABLE ${table} ADD COLUMN source_version bigint.`,
@@ -259,7 +287,9 @@ export class PgVectorStore implements IVectorStoreAdapter {
     scope: string,
     records: readonly VectorRecord[],
   ): Promise<void> {
-    await this.#run(() => this.#db.execute(upsertStatement(this.#tag(), spec, scope, records)));
+    await this.#run(() =>
+      this.#db.execute(upsertStatement(this.#tag(), spec, scope, byIdOrder(records))),
+    );
   }
 
   /** @inheritdoc */
@@ -271,6 +301,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     version?: number,
   ): Promise<void> {
     const sql = this.#tag();
+    const ordered = byIdOrder(records);
     await this.#run(() =>
       this.#db.transaction(async (tx) => {
         await this.#step(() => tx.execute(sourceLockStatement(sql, spec, scope, sourceId)));
@@ -287,14 +318,14 @@ export class PgVectorStore implements IVectorStoreAdapter {
             );
           }
         }
-        for (let start = 0; start < records.length; start += MAX_RECORDS_PER_CALL) {
+        for (let start = 0; start < ordered.length; start += MAX_RECORDS_PER_CALL) {
           await this.#step(() =>
             tx.execute(
               upsertStatement(
                 sql,
                 spec,
                 scope,
-                records.slice(start, start + MAX_RECORDS_PER_CALL),
+                ordered.slice(start, start + MAX_RECORDS_PER_CALL),
                 version,
               ),
             ),
@@ -307,7 +338,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
               spec,
               scope,
               sourceId,
-              records.map((record) => record.id),
+              ordered.map((record) => record.id),
             ),
           ),
         );
@@ -315,34 +346,53 @@ export class PgVectorStore implements IVectorStoreAdapter {
     );
   }
 
-  /** @inheritdoc */
+  /**
+   * Compares every record up to `exactSearchLimit`, and uses the index above it.
+   *
+   * @param spec - The collection
+   * @param scope - The tenant scope
+   * @param query - A validated query
+   * @returns The matches, best first
+   */
   async query(
     spec: VectorCollectionSpec,
     scope: string,
     query: VectorQuery,
   ): Promise<readonly VectorMatch[]> {
     const sql = this.#tag();
+    if (this.#exactSearchLimit > 0) {
+      const [row] = await this.#rows<{ count: number | string }>(
+        this.#db,
+        countStatement(sql, spec, scope, query.filter, this.#exactSearchLimit),
+      );
+      if (Number(row?.count ?? 0) <= this.#exactSearchLimit) {
+        return await this.#exactSearch(sql, spec, scope, query);
+      }
+    }
     const rows = await this.#run(() =>
       this.#db.transaction(async (tx) => {
-        for (const setting of querySettings(sql, query.topK)) {
+        for (const setting of indexQuerySettings(sql)) {
           await this.#step(() => tx.execute(setting));
         }
-        return await this.#rows<{
-          id: string;
-          source_id: string | null;
-          content: string | null;
-          metadata: Record<string, VectorMetadataValue> | string | null;
-          score: number | string;
-        }>(tx, queryStatement(sql, spec, scope, query));
+        return await this.#rows<IndexRow>(tx, indexQueryStatement(sql, spec, scope, query));
       }),
     );
-    return rows.map((row) => ({
-      id: row.id,
-      score: Number(row.score),
-      ...(row.source_id === null ? {} : { sourceId: row.source_id }),
-      ...(row.content === null ? {} : { content: row.content }),
-      metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata ?? {}),
-    }));
+    // Too few candidates, for example with a narrow filter: the index may have missed matches.
+    if (Number(rows[0]?.candidates ?? 0) < INDEX_CANDIDATES) {
+      return await this.#exactSearch(sql, spec, scope, query);
+    }
+    return rows.flatMap(({ id, ...row }) => (id === null ? [] : [vectorMatchOf({ id, ...row })]));
+  }
+
+  /** Compares every record of the scope that fits the filter. */
+  async #exactSearch(
+    sql: SqlTag,
+    spec: VectorCollectionSpec,
+    scope: string,
+    query: VectorQuery,
+  ): Promise<readonly VectorMatch[]> {
+    const rows = await this.#rows<QueryRow>(this.#db, exactQueryStatement(sql, spec, scope, query));
+    return rows.map(vectorMatchOf);
   }
 
   /** @inheritdoc */
@@ -387,7 +437,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
       await this.#db.execute(sql`SELECT 1`);
     } catch (error) {
       if (isPoolAcquireTimeout(error)) return this.#progressing() ? undefined : false;
-      throw toBackendFault(error, 'vector-store-plugin: pgvector') ?? error;
+      throw statementFault(error);
     } finally {
       const at = started === undefined ? -1 : this.#probeStarts.indexOf(started);
       if (at >= 0) this.#probeStarts.splice(at, 1);
@@ -398,6 +448,16 @@ export class PgVectorStore implements IVectorStoreAdapter {
   /** @inheritdoc */
   async close(): Promise<void> {
     await this.#onClose?.();
+  }
+
+  /** Runs creation statements in one transaction, one instance at a time. */
+  async #create(statements: readonly Statement[]): Promise<void> {
+    await this.#run(() =>
+      this.#db.transaction(async (tx) => {
+        for (const statement of [createLockStatement(this.#tag()), ...statements])
+          await this.#step(() => tx.execute(statement));
+      }),
+    );
   }
 
   async #versionOf(): Promise<string | undefined> {
@@ -423,7 +483,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
       this.#lastProgressAt = this.#hrtime?.();
       return result;
     } catch (error) {
-      throw toBackendFault(error, 'vector-store-plugin: pgvector') ?? error;
+      throw statementFault(error);
     } finally {
       this.#inFlight -= 1;
     }
@@ -469,6 +529,40 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     return this.#sql;
   }
+}
+
+/** One row of a search. Drivers return a number or `jsonb` value parsed or as text. */
+interface QueryRow {
+  readonly id: string;
+  readonly source_id: string | null;
+  readonly content: string | null;
+  readonly metadata: Record<string, VectorMetadataValue> | string | null;
+  readonly score: number | string;
+}
+
+/** A row of an index search; a null `id` means that no candidate is left to return. */
+type IndexRow = Omit<QueryRow, 'id'> & {
+  readonly id: string | null;
+  readonly candidates: number | string;
+};
+
+/** Reads a query row as the match the service returns. */
+function vectorMatchOf(row: QueryRow): VectorMatch {
+  return {
+    id: row.id,
+    score: Number(row.score),
+    ...(row.source_id === null ? {} : { sourceId: row.source_id }),
+    ...(row.content === null ? {} : { content: row.content }),
+    metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata ?? {}),
+  };
+}
+
+/**
+ * A copy of the records in plain code unit order by id, so two upserts that share records lock
+ * their rows in one order. Deletes don't, so one beside such a write can still end in a deadlock.
+ */
+function byIdOrder(records: readonly VectorRecord[]): VectorRecord[] {
+  return [...records].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 function atLeast(version: string, [major, minor]: readonly [number, number]): boolean {

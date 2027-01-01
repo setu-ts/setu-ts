@@ -290,6 +290,7 @@ export class WorkerPoolService implements IWorkerPool {
     maxQueue: number;
     taskTimeoutMs: number;
     startupTimeoutMs: number;
+    maxMemoryMb: number | undefined;
   } {
     // Only the validated snapshot is consulted; see SizingSnapshot.
     const sizing = this.sizing;
@@ -301,6 +302,7 @@ export class WorkerPoolService implements IWorkerPool {
       maxQueue: overrides?.maxQueue ?? sizing.maxQueue ?? DEFAULT_MAX_QUEUE,
       taskTimeoutMs: overrides?.taskTimeoutMs ?? sizing.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
       startupTimeoutMs: this.sizing.startupTimeoutMs,
+      maxMemoryMb: overrides?.maxMemoryMb ?? sizing.maxMemoryMb,
     };
   }
 }

@@ -10,7 +10,7 @@ import { FileAuditStorage } from '../../src/storage/file-audit.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { ILogger, IPluginContext } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
-import type { IAuditDbClient } from '../../src/interfaces/index.ts';
+import type { IAuditDbClient, IAuditStorage } from '../../src/interfaces/index.ts';
 import manifest from '../../deno.json' with { type: 'json' };
 
 describe('createStorage', () => {
@@ -145,11 +145,11 @@ describe('createStorage', () => {
       services: { get: () => logger, has: () => true },
       runtime: { ...fakeContext.runtime, fs: {} },
     } as unknown as IPluginContext;
-    // The logger's own level hides 'info' records.
+    // Entries are written at the logger's own level, so nothing is hidden.
     expect(createStorage('log', {}, quiet)).toBeInstanceOf(LogAuditStorage);
     // The filesystem cannot append.
     expect(createStorage('file', {}, quiet)).toBeInstanceOf(FileAuditStorage);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('file without fs throws', () => {
@@ -242,5 +242,102 @@ describe('AuditPlugin integrity validation', () => {
     expect(() => AuditPlugin({ integrity: { keys: { k1: SECRET }, current: 'nope' } })).toThrow(
       "AuditPlugin integrity current key 'nope' is not one of the configured keys",
     );
+  });
+});
+
+describe('application-owned storage options', () => {
+  function context(): IPluginContext {
+    return {
+      services: { get: () => ({}), register: () => {} },
+      runtime: { env: {} },
+      health: { register: vi.fn() },
+      lifecycle: { onClose: vi.fn() },
+      logger: { warn: vi.fn() },
+    } as unknown as IPluginContext;
+  }
+
+  const methods = {
+    append: () => Promise.resolve(),
+    query: () => Promise.resolve([]),
+    isReady: () => true,
+    close: () => Promise.resolve(),
+  };
+
+  it.each(['append', 'query', 'isReady', 'close'])('requires %s on a supplied store', (method) => {
+    const broken = { ...methods, [method]: null };
+    const missing: Record<string, unknown> = { ...methods };
+    delete missing[method];
+    for (const invalid of [broken, missing]) {
+      expect(() => AuditPlugin({ storage: invalid as never })).toThrow(
+        new RegExp(`storage\\.${method}`),
+      );
+    }
+  });
+
+  it.each(['appendIn', 'isHealthy'])('checks optional %s when present', (method) => {
+    expect(() => AuditPlugin({ storage: { ...methods, [method]: null } })).toThrow(
+      new RegExp(`storage\\.${method}`),
+    );
+  });
+
+  it.each(['appendIn', 'isHealthy'])('accepts an optional %s set to undefined', (method) => {
+    expect(() =>
+      AuditPlugin({ storage: { ...methods, [method]: undefined } as IAuditStorage }),
+    ).not.toThrow();
+  });
+
+  it('checks the factory result at synchronous registration', () => {
+    const bad = AuditPlugin({ storage: () => ({ ...methods, close: 1 }) as never });
+    const missing = AuditPlugin({ storage: () => null as never });
+    const valid = AuditPlugin({ storage: () => methods });
+    expect(() => bad.register(context())).toThrow(/storage\.close/);
+    expect(() => missing.register(context())).toThrow(TypeError);
+    expect(valid.register(context())).toBeUndefined();
+    expect(valid.optionalDependencies).toContain(CAPABILITIES.DATABASE);
+  });
+
+  it('rejects an asynchronous factory and observes its rejection', async () => {
+    const failure = Promise.reject(new Error('could not open the store'));
+    const plugin = AuditPlugin({ storage: () => failure as never });
+    expect(() => plugin.register(context())).toThrow(/storage.*object, not a promise/);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+
+  it('names the new forms when a storage name is unknown', () => {
+    expect(() => AuditPlugin({ storage: 'unavailable' as never })).toThrow(
+      /'storage' must be one of.*IAuditStorage object.*registry factory/,
+    );
+  });
+
+  it('preserves a class instance and reports unknown reachability', async () => {
+    class OwnStore {
+      #closed = false;
+      append(): Promise<void> {
+        return Promise.resolve();
+      }
+      query(): Promise<[]> {
+        return Promise.resolve([]);
+      }
+      isReady(): boolean {
+        return !this.#closed;
+      }
+      close(): Promise<void> {
+        this.#closed = true;
+        return Promise.resolve();
+      }
+    }
+    const storage = new OwnStore();
+    const plugin = AuditPlugin({ storage, options: { level: 'warn', path: './unused' } });
+    const ctx = context();
+    expect(plugin.optionalDependencies).not.toContain(CAPABILITIES.DATABASE);
+    expect(plugin.register(ctx)).toBeUndefined();
+    expect(ctx.logger?.warn).not.toHaveBeenCalled();
+    const indicator = vi.mocked(ctx.health.register).mock.calls[0]?.[1];
+    expect(await indicator?.()).toEqual({
+      status: 'up',
+      data: { storage: 'custom', reachable: 'unknown' },
+    });
+    await vi.mocked(ctx.lifecycle.onClose).mock.calls[0]?.[0]();
+    expect(storage.isReady()).toBe(false);
   });
 });

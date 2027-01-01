@@ -19,6 +19,7 @@ import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 import { SessionPlugin } from '@setu-ts/session-plugin';
 import { StaticPlugin } from '@setu-ts/static-plugin';
+import { AuditPlugin } from '@setu-ts/audit-plugin';
 import { StoragePlugin } from '@setu-ts/storage-plugin';
 import { MemoryVectorStore, VectorStorePlugin } from '@setu-ts/vector-store-plugin';
 import type { IVectorStoreAdapter } from '@setu-ts/common';
@@ -62,6 +63,9 @@ export const PRINTED_REGISTRATIONS = [
   // prettier-ignore
   MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }),
   // prettier-ignore
+  AuditPlugin({ storage: 'log' }),
+  AuditPlugin({ storage: 'memory' }),
+  AuditPlugin({ storage: 'file', options: { path: 'audit.log' } }),
   StoragePlugin({ provider: 'local', options: { rootDir: './uploads' } }),
   // prettier-ignore
   StoragePlugin({ provider: 's3', options: { bucket: process.env.STORAGE_BUCKET || '', region: process.env.STORAGE_REGION || '' } }),
@@ -83,7 +87,7 @@ export const PRINTED_REGISTRATIONS = [
   SessionPlugin(),
   GrpcPlugin({ services: [] }),
   DatabasePlugin({ type: 'memory' }),
-  FeatureFlagsPlugin({ provider: 'memory' }),
+  FeatureFlagsPlugin({ provider: 'static', options: { flags: { example: { enabled: false } } } }),
   NotificationPlugin({ channels: {} }),
   GraphqlPlugin({ typeDefs: '<your-schema>', resolvers: {} }),
   StaticPlugin({ root: '<public-directory>' }),

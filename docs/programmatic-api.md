@@ -474,6 +474,7 @@ reading one body trigger a single parse.
 ```typescript
 interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly id: string;
+  readonly logger?: ILogger; // its lines carry the request's id
   readonly request: IRequest;
   readonly response: IResponse;
   readonly services: IServiceRegistry;

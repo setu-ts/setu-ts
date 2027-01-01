@@ -178,6 +178,9 @@ export function adaptConnectModule(modules: ConnectModuleLike): ConnectRuntime {
         cause,
       );
     },
+    failure(code: number, message: string, cause?: unknown): Error {
+      return new connect.ConnectError(message, code, undefined, undefined, cause);
+    },
     isWireError(error: unknown): boolean {
       return error instanceof connect.ConnectError && error.isWireError === true;
     },

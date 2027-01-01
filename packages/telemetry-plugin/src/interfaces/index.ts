@@ -10,6 +10,7 @@ import type {
   RedactionPolicy,
   SpanContext,
   TelemetryContext,
+  PathPattern,
 } from '@setu-ts/common';
 
 export { TELEMETRY_SPAN_KEY } from '@setu-ts/common';
@@ -96,6 +97,20 @@ export interface SamplingConfig {
    * @since 0.14.0
    */
   parentBased?: boolean;
+}
+
+/**
+ * The OpenTelemetry provider methods the plugin uses.
+ *
+ * @since 0.15.0
+ */
+export interface OtelTracerProvider {
+  /** Returns the tracer for this instrumentation scope. */
+  getTracer(name: string, version?: string): unknown;
+  /** Sends pending spans, when supported. */
+  forceFlush?(): Promise<void>;
+  /** Sends pending spans and shuts down the provider, when supported. */
+  shutdown?(): Promise<void>;
 }
 
 /**
@@ -217,28 +232,35 @@ export interface BaggageConfig {
 export interface TelemetryPluginOptions {
   /**
    * The `service.name` of the exported spans, which the metrics plugin's OTLP
-   * export uses too. Defaults to `OTEL_SERVICE_NAME` when that is set, else
-   * `unknown_service`.
+   * export uses too. Defaults to `OTEL_SERVICE_NAME`, then to `service.name` in
+   * `OTEL_RESOURCE_ATTRIBUTES`, then to `unknown_service`.
    */
   serviceName?: string;
-  /** Service version (default: `'1.0.0'`). */
+  /**
+   * The `service.version` of the exported spans. Left out, it is the one
+   * `OTEL_RESOURCE_ATTRIBUTES` names, if any.
+   */
   serviceVersion?: string;
-  /** Which exporter to use. Absent = noop mode. */
+  /** Which exporter to build. Without an exporter or factory, tracing uses noop mode. */
   exporter?: SpanExporterKind;
-  /** OTLP endpoint URL (required when `exporter: 'otlp'`). */
+  /** Endpoint URL when the plugin builds the OTLP exporter. */
   endpoint?: string;
   /** Optional headers sent with OTLP requests. */
   headers?: Record<string, string>;
   /** Sampling configuration. */
   sampling?: SamplingConfig;
-  /** Injectable factory that returns a pre-built TracerHost (test seam). */
-  tracerProviderFactory?: () => Promise<TracerHost>;
+  /**
+   * Supplies a ready-made host or, since 0.15.0, an OpenTelemetry provider. The
+   * provider owns its resource, sampling, processors and exporter. The plugin shuts it
+   * down at stop.
+   */
+  tracerProviderFactory?: () => Promise<TracerHost | OtelTracerProvider>;
   /** Whether to register the request-span middleware (default: `true`). */
   middleware?: boolean;
   /** Whether real OTel spans become active for nested work (default: `true`). */
   contextPropagation?: boolean;
   /**
-   * Registers the built provider with the OTel API (default: false).
+   * Registers the provider with the OTel API (default: false).
    * One process has one global provider. A refused registration warns once;
    * shutdown leaves that registration in place.
    * @since 0.12.0
@@ -247,14 +269,15 @@ export interface TelemetryPluginOptions {
   /** Injectable loader for the OTel context manager. */
   contextManagerFactory?: () => Promise<{ enable(): unknown; disable(): unknown }>;
   /**
-   * Span processor to use (`'simple'` by default, `'batch'` as an option).
+   * How ended spans are sent: `'batch'` collects them, `'simple'` sends each one
+   * at once. Defaults to `'batch'`, and to `'simple'` with the console exporter.
    *
    * @since 0.2.0
    */
   spanProcessor?: SpanProcessorKind;
   /**
-   * Limits of the batch processor. Refused without `spanProcessor: 'batch'`,
-   * and with `tracerProviderFactory`, whose host brings its own processors.
+   * Limits of the batch processor. Refused with spans sent one by one,
+   * and with `tracerProviderFactory`, whose provider brings its own processors.
    *
    * @since 0.15.0
    */
@@ -270,8 +293,17 @@ export interface TelemetryPluginOptions {
   instrumentations?: InstrumentationsConfig;
   /** Policy or service for retained query parameters and baggage span attributes. */
   redaction?: RedactionPolicy | IRedactionService;
-  /** Query-string handling for `http.url`; defaults to `'omit'`. */
+  /** Whether request spans carry the redacted query as `url.query`; defaults to `'omit'`. */
   queryParameters?: 'omit' | 'redact';
+  /**
+   * Requests that get no span, by path: an exact path, or a
+   * `RegExp` such as `/^\/health\//`. None by default. Give the probes and the metrics page here to
+   * keep them out of the traces. What such a request calls, for example a
+   * database, can still start a trace of its own.
+   *
+   * @since 0.15.0
+   */
+  excludePaths?: readonly PathPattern[];
   /**
    * Opt-in minimized completed-span observations for the local diagnostics
    * connector (M98g). Absent, the plugin still registers an

@@ -80,7 +80,7 @@ describe('telemetry integration (fake TracerHost)', () => {
           shutdownHooks.push(fn);
         },
       },
-      runtime: { uuid: () => 'mock-uuid' },
+      runtime: { uuid: () => 'mock-uuid', env: {} },
       router: {},
     } as never;
 
@@ -150,8 +150,8 @@ describe('telemetry integration (fake TracerHost)', () => {
     // attribute appears.
     expect(recordedSpans[0]!.name).toBe('GET');
     expect(recordedSpans[0]!.attributes['http.route']).toBeUndefined();
-    expect(recordedSpans[0]!.attributes['http.method']).toBe('GET');
-    expect(recordedSpans[0]!.attributes['http.status_code']).toBe(200);
+    expect(recordedSpans[0]!.attributes['http.request.method']).toBe('GET');
+    expect(recordedSpans[0]!.attributes['http.response.status_code']).toBe(200);
 
     // Verify span was stored on ctx.state
     expect(state.has(TELEMETRY_SPAN_KEY)).toBe(true);
@@ -179,7 +179,7 @@ describe('telemetry integration (fake TracerHost)', () => {
           // no-op
         },
       },
-      runtime: { uuid: () => 'mock-uuid' },
+      runtime: { uuid: () => 'mock-uuid', env: {} },
       router: {},
     } as never;
 

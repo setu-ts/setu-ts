@@ -16,6 +16,9 @@ import {
 import type { DispatchEntry } from '../../src/transports/rpc-dispatcher.ts';
 import type { UniversalServerRequestLike } from '../../src/interfaces/connect-runtime.ts';
 import { callFromRequest, responseFromReply } from '../../src/transports/rpc-call.ts';
+import { createFakeConnectRuntime } from '../fixtures/fake-connect-runtime.ts';
+
+const runtime = createFakeConnectRuntime();
 
 it('combines cancellation only for response-streaming procedures, forwarding transport abort', async () => {
   for (const streaming of [false, true]) {
@@ -89,7 +92,7 @@ async function dispatchReply(
   basePath: string,
   transport?: RpcTransport,
 ): Promise<RpcReply | null> {
-  return dispatchRpc(await callFromRequest(request, false), map, basePath, transport);
+  return dispatchRpc(await callFromRequest(request, false), map, basePath, runtime, transport);
 }
 
 /** The response of a dispatch, as the pre-M139b tests read it; `null` falls through. */
@@ -423,6 +426,7 @@ describe('dispatchRpc — the universal request (M139b §3.11)', () => {
         },
         recordingMap(seen),
         '',
+        runtime,
         { trailers: true, signal },
       );
       expect(seen).toHaveLength(1);
@@ -449,6 +453,7 @@ describe('dispatchRpc — the universal request (M139b §3.11)', () => {
       },
       recordingMap(seen),
       '',
+      runtime,
     );
     expect('signal' in seen[0]!).toBe(false);
     expect(reply!.body).toBeNull();
@@ -467,6 +472,7 @@ describe('dispatchRpc — the universal request (M139b §3.11)', () => {
       },
       recordingMap(seen),
       '',
+      runtime,
     );
     expect(reply).not.toBeNull();
     expect(seen).toHaveLength(1);

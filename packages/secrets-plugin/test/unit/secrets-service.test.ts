@@ -59,7 +59,7 @@ describe('SecretsService', () => {
     expect(provider.getCalls).toBe(2);
   });
 
-  it('cacheTtl 0 disables caching', async () => {
+  it('cacheTtlSeconds 0 disables caching', async () => {
     const provider = new FakeProvider();
     provider.store.set('k', 'v');
     const service = new SecretsService(provider, { cacheTtlSeconds: 0 });

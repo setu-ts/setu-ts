@@ -1,16 +1,15 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IMessageBroker, IServiceDiscovery, IServiceRegistry } from '@setu-ts/common';
+import { discoveryFetch } from '@setu-ts/service-discovery-plugin';
 import { GREETING_TOPIC, SERVICE_B } from '../greeting.contract.ts';
 import type { GreetingReply, GreetingRequest } from '../greeting.contract.ts';
 
 /** Resolves service B through discovery and asks its HTTP route for a greeting. */
 export async function greetOverHttp(services: IServiceRegistry): Promise<string> {
   const discovery = services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCOVERY);
-  const url = await discovery.resolveUrl(SERVICE_B, '/hello');
-  if (url === null) throw new Error(`Service discovery did not resolve ${SERVICE_B}.`);
-
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${SERVICE_B} returned ${response.status} at ${url}.`);
+  // Reports the outcome, so an instance that keeps failing is taken out of use.
+  const response = await discoveryFetch(discovery, SERVICE_B, '/hello');
+  if (!response.ok) throw new Error(`${SERVICE_B} returned ${response.status}.`);
   const { greeting } = (await response.json()) as Partial<GreetingReply>;
   if (greeting === undefined) throw new Error(`${SERVICE_B} returned no greeting.`);
   return greeting;

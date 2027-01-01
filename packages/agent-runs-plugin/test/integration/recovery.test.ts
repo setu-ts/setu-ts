@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
 import { jsonSchema } from 'ai';
-import { harness, definition, fakeAi } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { MockLanguageModelV4 } from 'ai/test';
 import { loadAi } from '../fixtures/harness.ts';
@@ -105,7 +105,7 @@ describe('restart recovery', () => {
     });
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
       await paused.promise;
       expect(execute).not.toHaveBeenCalled();
       first.close();
@@ -124,6 +124,65 @@ describe('restart recovery', () => {
       await h.close();
     }
   });
+  for (const named of [false, true] as const)
+    it(`a ${named ? 'named' : 'plain'} tool whose entry never stored ${named ? 'replays without rerunning' : 'runs again with the same idempotency key'}`, async () => {
+      const execute = vi.fn(async () => 'effect');
+      const keys: string[] = [];
+      const ai = fakeAi([
+        {
+          messages: [
+            {
+              role: 'assistant',
+              content: [{ type: 'tool-call', toolCallId: 'c', toolName: 'act', input: {} }],
+            },
+          ],
+          finishReason: 'tool-calls',
+          usage: {},
+        },
+      ]);
+      const h = await harness(
+        definition({
+          maxSteps: 1,
+          tools: { act: { inputSchema: jsonSchema({}), execute } },
+          ...(named ? { transactionalTools: ['act'] as const } : {}),
+          toolsContext: (_run, call) => {
+            keys.push(call.idempotencyKey);
+            return {};
+          },
+        }),
+        ai,
+      );
+      const append = h.store.appendEntry.bind(h.store);
+      let crashed = false;
+      const spy = vi.spyOn(h.store, 'appendEntry').mockImplementation(async (run, entry) => {
+        if (entry.kind === 'tool' && !crashed) {
+          crashed = true;
+          throw new AgentRunLeaseLostError();
+        }
+        return append(run, entry);
+      });
+      const first = new AgentRunService(h.deps);
+      const second = new AgentRunService(h.deps);
+      try {
+        const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
+        await Promise.all([...first.work]);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect((await h.store.get(runId))?.status).toBe('running');
+        first.close();
+        h.advance(35001);
+        expect((await second.sweep()).resumed).toBe(1);
+        await Promise.all([...second.work]);
+        expect((await h.store.get(runId))?.status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(named ? 1 : 2);
+        expect(keys.length).toBe(named ? 1 : 2);
+        expect(new Set(keys).size).toBe(1);
+      } finally {
+        spy.mockRestore();
+        first.close();
+        second.close();
+        await h.close();
+      }
+    });
   for (const crashAfter of ['model', 'tool'] as const)
     it(`keeps a committed ${crashAfter} entry's chunks in the log across a crash`, async () => {
       const execute = vi.fn(async () => 'effect');
@@ -184,7 +243,7 @@ describe('restart recovery', () => {
         );
       };
       try {
-        const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
         await paused.promise;
         if (crashAfter === 'tool') {
           // Whatever the committed entry produced is already in the stored log.

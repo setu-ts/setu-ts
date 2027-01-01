@@ -53,12 +53,14 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   step_chunk_start integer NOT NULL,
   tool_timeout_key text NOT NULL,
   tool_timeouts integer NOT NULL,
+  crashes integer NOT NULL,
   cancel_requested boolean NOT NULL,
   error            text,
   created_at       bigint  NOT NULL,
   updated_at       bigint  NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_runs_status ON agent_runs (status, lease_until, updated_at);
+CREATE INDEX IF NOT EXISTS agent_runs_tenant_created ON agent_runs (tenant_id, created_at, id);
 
 CREATE TABLE IF NOT EXISTS agent_run_entries (
   id               text    PRIMARY KEY,
@@ -102,6 +104,8 @@ CREATE TABLE IF NOT EXISTS agent_run_approvals (
 );
 CREATE INDEX IF NOT EXISTS agent_run_approvals_status ON agent_run_approvals (status, deadline);
 CREATE INDEX IF NOT EXISTS agent_run_approvals_run ON agent_run_approvals (run_id, seq);
+CREATE INDEX IF NOT EXISTS agent_run_approvals_tenant_pending
+  ON agent_run_approvals (tenant_id, status, deadline, id);
 
 INSERT INTO support_orders (id, owner_id, customer, item, amount_cents) VALUES
   ('A-1001', 'priya', 'Priya Natarajan', 'Noise-cancelling headphones', 18900),

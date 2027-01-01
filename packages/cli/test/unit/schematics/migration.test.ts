@@ -12,8 +12,12 @@ describe('migration schematic', () => {
       ...options(),
       runtime: 'node',
     }).find((file) => file.path.endsWith('/run.ts'))!.contents;
-    expect(runner).toContain('node --env-file-if-exists=.env dist/src/migrations/run.js');
-    expect(runner).toContain('npx tsx --env-file-if-exists=.env src/migrations/run.ts');
+    expect(runner).toContain(
+      'node --env-file-if-exists=.env --env-file-if-exists=.env.local dist/src/migrations/run.js',
+    );
+    expect(runner).toContain(
+      'npx tsx --env-file-if-exists=.env --env-file-if-exists=.env.local src/migrations/run.ts',
+    );
   });
   const files = generateMigration(deriveNames('add-orders'), options());
   const [file] = files;
@@ -142,7 +146,10 @@ describe('the migration runner, per target', () => {
   // target compares its own URL with the script it was asked to run. A Deno
   // global there would not even type-check.
   for (const [runtime, command] of [
-    ['node', 'npx tsx --env-file-if-exists=.env src/migrations/run.ts'],
+    [
+      'node',
+      'npx tsx --env-file-if-exists=.env --env-file-if-exists=.env.local src/migrations/run.ts',
+    ],
     ['bun', 'bun run src/migrations/run.ts'],
   ] as const) {
     it(`runs as the entry script on ${runtime}`, () => {

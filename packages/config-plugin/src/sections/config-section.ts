@@ -7,6 +7,7 @@
 import type { IConfig } from '@setu-ts/common';
 
 import { checkConfigSection } from '../services/read-options.ts';
+import { formatValidationIssueDetail } from '../validators/config-validator.ts';
 import type { StructuralSchema } from '../validators/config-validator.ts';
 
 /**
@@ -41,6 +42,40 @@ const sectionCache = new WeakMap<
   ReadonlyMap<ConfigSection<unknown>, UnknownConfigSectionCacheEntry>
 >();
 
+/** Sections read from a config the loader never saw, each kept after its first valid read. */
+const firstUseSections = new WeakMap<
+  IConfig,
+  Map<ConfigSection<unknown>, UnknownConfigSectionCacheEntry>
+>();
+
+interface IConfigSectionFallback {
+  readonly raw: Readonly<Record<string, unknown>>;
+  readonly outputKeys: ReadonlySet<string>;
+}
+
+// Pre-schema values for loader-made snapshots, keyed by the snapshot itself
+// so an injected instance keeps its fallback without any visible state.
+const sectionFallbacks = new WeakMap<IConfig, IConfigSectionFallback>();
+
+/**
+ * Stores the loaded values a schema may have dropped, for section reads.
+ *
+ * @param config - The loader-made configuration snapshot
+ * @param raw - The caller's own copy of the loaded (expanded) values before schema parsing
+ * @param output - The schema's parsed output
+ * @internal
+ */
+export function storeConfigSectionFallback(
+  config: IConfig,
+  raw: Readonly<Record<string, unknown>>,
+  output: Readonly<Record<string, unknown>>,
+): void {
+  sectionFallbacks.set(config, {
+    raw,
+    outputKeys: new Set(Object.keys(output)),
+  });
+}
+
 /**
  * Declares a typed section over flat configuration keys.
  *
@@ -73,27 +108,72 @@ export function defineConfigSection<T>(definition: ConfigSection<T>): ConfigSect
 }
 
 /**
- * Reads a startup-validated configuration section.
+ * Reads a configuration section.
  *
- * The value is the exact output of the section schema that validated this
- * configuration snapshot during loading. It is never parsed or asserted at
- * read time.
+ * For a loader-made snapshot the value is the exact output of the section
+ * schema that validated it during loading. For a config that never went
+ * through the loader, the section validates on first call and a successful
+ * result is kept for that object.
  *
  * @typeParam T - The validated section value
- * @param config - The configuration snapshot registered by ConfigPlugin
- * @param definition - The section declaration passed to the plugin at startup
+ * @param config - The configuration snapshot to read from
+ * @param definition - The section declaration to validate or read
  * @returns The validated section value
- * @throws {Error} If this configuration did not validate the definition
+ * @throws {Error} If a loader-made snapshot did not validate the definition,
+ * or if a first-use validation fails
  * @since 0.7.0
  */
 export function getConfigSection<T>(config: IConfig, definition: ConfigSection<T>): T {
-  const entry = sectionCache.get(config)?.get(definition);
-  if (entry === undefined || !isEntryForDefinition(entry, definition)) {
+  const cached = sectionCache.get(config);
+  if (cached !== undefined) {
+    const entry = cached.get(definition);
+    if (entry !== undefined && isEntryForDefinition(entry, definition)) {
+      // The cache is populated only with this definition's schema.parse() output.
+      return entry.value;
+    }
     throw new Error(`Configuration section "${definition.prefix}" was not validated at startup.`);
   }
 
-  // The cache is populated only with this definition's schema.parse() output.
-  return entry.value;
+  // A config that never went through the loader has no startup record, so
+  // each section is validated on first use and only a success is kept.
+  let firstUse = firstUseSections.get(config);
+  if (firstUse === undefined) {
+    // Stored before the schema runs, so a schema that reads another section shares it.
+    firstUse = new Map<ConfigSection<unknown>, UnknownConfigSectionCacheEntry>();
+    firstUseSections.set(config, firstUse);
+  }
+  const kept = firstUse.get(definition);
+  if (kept !== undefined && isEntryForDefinition(kept, definition)) return kept.value;
+  try {
+    const selected = selectConfigSectionValues(config, definition);
+    const value = definition.schema.parse(selected);
+    firstUse.set(definition, createConfigSectionCacheEntry(definition, value));
+    return value;
+  } catch (error) {
+    // No cause: the caught error may carry values.
+    throw sectionFailure(definition.prefix, error);
+  }
+}
+
+/**
+ * Builds the error of a failed section: the settings at fault, never a value,
+ * and never the caught error as its cause.
+ *
+ * @param prefix - The section's prefix
+ * @param error - What the section's schema threw
+ * @returns The error to throw
+ * @internal
+ */
+export function sectionFailure(prefix: string, error: unknown): Error {
+  const detail = formatValidationIssueDetail(error, prefix);
+  return new Error(
+    `Configuration section "${prefix}" validation failed${detail === undefined ? '' : `: ${detail}`}.`,
+  );
+}
+
+/** Reads an own member; a name such as `constructor` is absent unless it was loaded. */
+function ownValue(values: Readonly<Record<string, unknown>>, key: string): unknown {
+  return Object.hasOwn(values, key) ? values[key] : undefined;
 }
 
 /** Selects declared prefix-plus-key values for startup validation. */
@@ -102,9 +182,16 @@ export function selectConfigSectionValues(
   definition: ConfigSection<unknown>,
 ): Record<string, unknown> {
   const values: Record<string, unknown> = {};
+  const fallback = sectionFallbacks.get(config);
 
   for (const key of definition.keys) {
-    const value = config.get<unknown>(`${definition.prefix}${key}`);
+    const fullKey = `${definition.prefix}${key}`;
+    // The schema's output wins when it owns the key; otherwise the loaded
+    // text a schema dropped is still visible to the section.
+    const value =
+      fallback !== undefined && !fallback.outputKeys.has(fullKey)
+        ? ownValue(fallback.raw, fullKey)
+        : config.get<unknown>(fullKey);
     if (value !== undefined) {
       values[key] = value;
     }

@@ -58,6 +58,12 @@ interface BuiltContext {
   readonly unsupported: string[];
 }
 
+/** A cached snapshot with the update number its fetch started at. */
+interface CachedSnapshot {
+  readonly state: ILaunchDarklyFlagsState;
+  readonly fetchStartedAt: number;
+}
+
 /**
  * Splits a context's attributes into what may be carried through and what must
  * be dropped.
@@ -210,8 +216,10 @@ function failureContextKey(context: FlagContext | undefined): string {
  *   evaluation for a given context — it returns the configured `fallbackValue`
  *   and schedules a background refill, so every subsequent call for that
  *   context is answered from real LaunchDarkly state. `start()` prewarms the
- *   anonymous context, and an SDK `update` event drops the whole cache and
- *   bumps the epoch so a refill still in flight writes nothing.
+ *   anonymous context. An SDK `update` event naming a flag records that flag's
+ *   change without dropping snapshots; an event without a usable key drops
+ *   the whole cache and bumps the epoch so a refill still in flight writes
+ *   nothing.
  * - {@linkcode LaunchDarklyProvider.isEnabledAsync} has no cold-context
  *   caveat: it awaits `boolVariation` directly and is always correct. It also
  *   schedules a background refill for a context that has no snapshot, so a
@@ -241,7 +249,15 @@ export class LaunchDarklyProvider implements FlagProvider {
   readonly #maxCachedContexts: number;
 
   /** Per-context snapshots, keyed by the context's cache key. */
-  readonly #snapshots = new Map<string, ILaunchDarklyFlagsState>();
+  readonly #snapshots = new Map<string, CachedSnapshot>();
+  /**
+   * The update number at which each flag last changed, one number per flag
+   * key and nothing per context. A snapshot is stale for a flag whose
+   * recorded number is above the number its fetch started at.
+   */
+  readonly #flagChanges = new Map<string, number>();
+  /** Raised by each keyed `update` event; snapshots remember the value at fetch start. */
+  #updateSequence = 0;
   /** Context keys with a refill already in flight, so misses do not stampede. */
   readonly #refilling = new Set<string>();
   /**
@@ -272,9 +288,10 @@ export class LaunchDarklyProvider implements FlagProvider {
    */
   #generation = 0;
   /**
-   * Bumped by `update`, so a refill that started under an earlier epoch writes
-   * nothing — a kill switch flipped mid-refill cannot be overwritten by the
-   * pre-update snapshot.
+   * Bumped by a keyless `update`, so a refill that started under an earlier
+   * epoch writes nothing — a change the provider cannot attribute to a flag
+   * cannot be overwritten by the pre-update snapshot. Keyed updates do not
+   * bump this: their refill may be stored for the other flags.
    */
   #updateEpoch = 0;
 
@@ -384,7 +401,8 @@ export class LaunchDarklyProvider implements FlagProvider {
    * @param flag - Flag name
    * @param context - Targeting context
    * @returns The snapshot value, or the configured `fallbackValue` when this
-   * context has not been evaluated yet (a background refill is scheduled)
+   * context has not been evaluated yet or the flag changed after the
+   * snapshot's fetch started (a background refill is scheduled)
    */
   isEnabled(flag: string, context?: FlagContext): boolean {
     const built = buildContext(context);
@@ -398,13 +416,20 @@ export class LaunchDarklyProvider implements FlagProvider {
       this.#scheduleRefill(built, failureContextKey(context));
       return this.#fallbackValue;
     }
+    // A flag changed after this snapshot's fetch started is not answered
+    // from it: fall back and refill, while other flags stay on the snapshot.
+    const changedAt = this.#flagChanges.get(flag);
+    if (changedAt !== undefined && snapshot.fetchStartedAt < changedAt) {
+      this.#scheduleRefill(built, failureContextKey(context));
+      return this.#fallbackValue;
+    }
     // Map insertion order is recency order; a read makes this entry newest.
     this.#snapshots.delete(cacheKey);
     this.#snapshots.set(cacheKey, snapshot);
 
     // An unknown flag reads back as null, and a non-boolean variation is not a
     // boolean flag; the committed contract says both evaluate to `false`.
-    return snapshot.getFlagValue(flag) === true;
+    return snapshot.state.getFlagValue(flag) === true;
   }
 
   /**
@@ -418,7 +443,8 @@ export class LaunchDarklyProvider implements FlagProvider {
    * @param flag - Flag name
    * @param context - Targeting context
    * @returns The evaluated value, or the configured `fallbackValue` when the
-   * client is unavailable
+   * client is unavailable. Once the client is connected, a flag it does not
+   * know or cannot evaluate is `false`
    */
   async isEnabledAsync(flag: string, context?: FlagContext): Promise<boolean> {
     const built = buildContext(context);
@@ -430,7 +456,10 @@ export class LaunchDarklyProvider implements FlagProvider {
     if (client === undefined) {
       return this.#fallbackValue;
     }
-    const value = await client.boolVariation(flag, ldContext, this.#fallbackValue);
+    // Once initialized, an unknown flag is off even when the fallback is on;
+    // before initialization the fallback stands in for the missing state.
+    const defaultValue = client.initialized() ? false : this.#fallbackValue;
+    const value = await client.boolVariation(flag, ldContext, defaultValue);
     // Opportunistically warm the sync path for this context.
     if (!this.#snapshots.has(cacheKey)) {
       this.#scheduleRefill(built, failureContextKey(context));
@@ -480,13 +509,22 @@ export class LaunchDarklyProvider implements FlagProvider {
       );
     }
 
-    // Any flag change invalidates every cached snapshot: the SDK reports which
-    // key changed, but a percentage rollout or segment edit can move users the
-    // provider has already cached under other keys. The epoch bump keeps a
-    // refill still in flight from overwriting the cleared map.
-    this.#client.on('update', () => {
-      this.#snapshots.clear();
-      this.#updateEpoch += 1;
+    // A keyed update records the flag's change and keeps every snapshot:
+    // reads of that flag fall back and refill, reads of other flags stay
+    // on their snapshot. A keyless update cannot be attributed to a flag,
+    // so every snapshot goes, and the epoch bump keeps a refill still in
+    // flight from overwriting the cleared map. A client that `stop()` still
+    // flushes no longer answers here, so its updates change nothing.
+    client.on('update', (update) => {
+      if (this.#client !== client) return;
+      const key = typeof update?.key === 'string' && update.key !== '' ? update.key : undefined;
+      if (key === undefined) {
+        this.#snapshots.clear();
+        this.#updateEpoch += 1;
+        return;
+      }
+      this.#updateSequence += 1;
+      this.#flagChanges.set(key, this.#updateSequence);
     });
 
     // The anonymous prewarm is awaited by `start()`, so it runs under the boot
@@ -506,18 +544,36 @@ export class LaunchDarklyProvider implements FlagProvider {
     });
   }
 
-  /** Closes the client and drops every cached snapshot. */
-  stop(): Promise<void> {
-    this.#client?.close();
+  /**
+   * Flushes pending events (bounded), then closes the client and drops every
+   * cached snapshot. Teardown is synchronous, so evaluations during the
+   * flush answer the fallback. A second `stop()` does nothing. An injected
+   * client that a `start()` took up again during the flush stays open.
+   */
+  async stop(): Promise<void> {
+    const client = this.#client;
+    if (client === undefined) return;
     this.#client = undefined;
     this.#snapshots.clear();
     this.#refilling.clear();
+    this.#flagChanges.clear();
     this.#unsupportedWarned.clear();
     this.#unsupportedWarningsCapped = false;
     this.#started = false;
     this.#snapshotError = undefined;
     this.#generation += 1;
-    return Promise.resolve();
+    if (client.flush !== undefined) {
+      try {
+        await this.#bounded(() => client.flush!());
+      } catch (error) {
+        // Best effort: a failed or slow flush must not keep `close()` out.
+        this.#warn('launchdarkly: flush before close did not complete; closing anyway', {
+          error: errorText(error),
+        });
+      }
+    }
+    // A `start()` during the flush may use the same injected client again.
+    if (this.#client !== client) client.close();
   }
 
   /**
@@ -586,7 +642,6 @@ export class LaunchDarklyProvider implements FlagProvider {
   /**
    * Fetches and caches the snapshot for a context.
    *
-   * @param client - The live client to fetch through
    * The SDK context and its cache key come from the caller's single
    * {@linkcode buildContext} call, never a second read of the attributes, so
    * the snapshot is always cached under the key of the context it evaluated.
@@ -605,6 +660,7 @@ export class LaunchDarklyProvider implements FlagProvider {
     const { ldContext, cacheKey: key } = built;
     const generation = this.#generation;
     const updateEpoch = this.#updateEpoch;
+    const fetchStartedAt = this.#updateSequence;
     this.#refilling.add(key);
     try {
       const fetchState = (): Promise<ILaunchDarklyFlagsState> => client.allFlagsState(ldContext);
@@ -614,12 +670,16 @@ export class LaunchDarklyProvider implements FlagProvider {
       // context); caching it would pin every flag to the fallback until the
       // next update event.
       if (state.valid) {
-        this.#snapshotError = undefined;
-        // A flag change mid-refill means this snapshot is already stale;
-        // writing it would overwrite a cache the update just cleared.
+        // A keyless change mid-refill means this snapshot is already stale;
+        // writing it would overwrite a cache the update just cleared. A
+        // keyed change may still be stored: it is right for other flags,
+        // and the changed flag falls back until a later refill.
         if (updateEpoch !== this.#updateEpoch) return;
+        const existing = this.#snapshots.get(key);
+        if (existing !== undefined && existing.fetchStartedAt > fetchStartedAt) return;
+        this.#snapshotError = undefined;
         this.#snapshots.delete(key);
-        this.#snapshots.set(key, state);
+        this.#snapshots.set(key, { state, fetchStartedAt });
         if (this.#snapshots.size > this.#maxCachedContexts) {
           // The map is non-empty because its positive cap has been exceeded.
           const oldest = this.#snapshots.keys().next().value as string;

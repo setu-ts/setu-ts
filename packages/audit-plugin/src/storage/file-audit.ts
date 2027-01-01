@@ -9,7 +9,12 @@ import { isMissingFileError } from '@setu-ts/common';
 import { checks, readAuditQuery, readAuditPath } from '../options.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
-import { freezeAuditRecord, matchAuditQuery, orderAndLimit } from './audit-record.ts';
+import {
+  freezeAuditRecord,
+  matchAuditQuery,
+  orderAndLimit,
+  unreadableEntry,
+} from './audit-record.ts';
 
 /**
  * Lexical parent directory of a path, or `undefined` when the path has no
@@ -156,14 +161,11 @@ export class FileAuditStorage implements IAuditStorage {
     criteria = readAuditQuery(criteria);
     const content = await this.readContent();
     const lines = content.split('\n').filter((l) => l.trim().length > 0);
-    // Guard per-line JSON parse so one malformed line doesn't break query().
+    // A damaged line is an entry of the answer: skipping it would hide that a
+    // record was lost, also from `verifyAuditEntries`.
     const entries: StoredAuditEntry[] = [];
     for (const line of lines) {
-      try {
-        entries.push(freezeAuditRecord(JSON.parse(line)));
-      } catch {
-        // Skip malformed lines silently.
-      }
+      entries.push(readLine(line) ?? unreadableEntry(entries.at(-1)?.timestamp ?? 0));
     }
 
     const filtered = entries.filter((e) => !criteria || matchAuditQuery(e, criteria));
@@ -223,5 +225,16 @@ export class FileAuditStorage implements IAuditStorage {
   /** Awaits the serialized write chain so no in-flight append is lost on close. */
   close(): Promise<void> {
     return this.file.tail;
+  }
+}
+
+/** The entry a line holds, or `undefined` when the line is damaged. */
+function readLine(line: string): StoredAuditEntry | undefined {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    return freezeAuditRecord(parsed as StoredAuditEntry);
+  } catch {
+    return undefined;
   }
 }
