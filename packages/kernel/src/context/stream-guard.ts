@@ -52,19 +52,22 @@ export function guardEmptyChunks(
     });
   return new ReadableStream<Uint8Array>(
     {
+      start(controller) {
+        void reader.closed.catch(async (error: unknown) => {
+          // Let a read that already received bytes hand them on.
+          await Promise.resolve();
+          try {
+            onError?.(error);
+          } catch {
+            // A broken reporter must not replace the source's error.
+          }
+          controller.error(error);
+        });
+      },
       async pull(controller): Promise<void> {
         for (;;) {
-          let chunk: ReadableStreamReadResult<Uint8Array>;
-          try {
-            chunk = await reader.read();
-          } catch (error) {
-            try {
-              onError?.(error);
-            } catch {
-              // A broken reporter must not replace the source's error.
-            }
-            throw error;
-          }
+          const chunk = await reader.read().catch(() => undefined);
+          if (chunk === undefined) return;
           if (chunk.done) {
             controller.close();
             return;

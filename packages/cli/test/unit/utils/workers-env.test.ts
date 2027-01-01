@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readWorkersEnv, readWranglerEnv } from '../../../src/utils/workers-env.ts';
+import {
+  applyWorkersVariables,
+  readWorkersEnv,
+  readWranglerEnv,
+} from '../../../src/utils/workers-env.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
 /** Each form `wrangler` documents, with the bindings and variables it declares. */
@@ -140,5 +144,20 @@ describe('readWorkersEnv', () => {
       bindings: [],
       variables: {},
     });
+  });
+});
+
+describe('applyWorkersVariables', () => {
+  it('assigns each declared variable as the platform would show it', () => {
+    const env: Record<string, string | undefined> = {};
+    applyWorkersVariables({ TEXT: 'a b', COUNT: 3, ON: true, SHAPE: { a: 1 } }, env);
+    expect(env).toEqual({ TEXT: 'a b', COUNT: '3', ON: 'true', SHAPE: '{"a":1}' });
+  });
+
+  it('never overwrites a variable the environment already holds', () => {
+    const env: Record<string, string | undefined> = { JWT_SECRET: 'from the shell' };
+    applyWorkersVariables({ JWT_SECRET: 'a'.repeat(32), OTHER: 'x' }, env);
+    expect(env['JWT_SECRET']).toBe('from the shell');
+    expect(env['OTHER']).toBe('x');
   });
 });

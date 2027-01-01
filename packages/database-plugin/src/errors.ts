@@ -39,11 +39,11 @@ import { describeValueKind, withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
 /**
- * An isolation level as a refusal shows it: text as given, any other value by
- * its kind only.
+ * An isolation level as a refusal shows it: short text on one line, any other value by its kind
+ * only.
  */
 function shownLevel(level: unknown): string {
-  return typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+  return typeof level === 'string' ? renderDiagnosticName(level) : describeValueKind(level);
 }
 
 /** Portable refusal, shared with D1. @since 0.11.0 */
@@ -72,11 +72,12 @@ export class UnsupportedIsolationLevelError extends Error {
     readonly adapter: string,
     readonly level: string,
   ) {
-    const shown = shownLevel(level);
-    super(`The '${adapter}' database adapter does not support ${shown} transaction isolation.`);
+    super(
+      `The '${adapter}' database adapter does not support ${shownLevel(level)} transaction isolation.`,
+    );
     withHttpStatusHint(this, {
       ...NOT_IMPLEMENTED,
-      detail: `Transaction isolation ${shown} is not supported by the '${adapter}' database adapter.`,
+      detail: `The requested transaction isolation is not supported by the '${adapter}' database adapter.`,
     });
   }
 }

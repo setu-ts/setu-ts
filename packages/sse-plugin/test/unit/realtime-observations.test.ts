@@ -373,8 +373,8 @@ describe('SsePlugin realtime observations (M98l)', () => {
         a.conn.comment('note');
         b.abort.abort();
         overflow(a.conn);
+        await expect(drain(a.ctx)).rejects.toThrow('a client that reads too slowly');
         return {
-          a: (await drain(a.ctx)).length,
           b: await drain(b.ctx),
           open: [a.conn.isOpen, b.conn.isOpen],
           size: harness.service.channel('n').size,

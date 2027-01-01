@@ -314,7 +314,6 @@ function streamSseError(
   response.status(200);
   response.header('Content-Type', 'text/event-stream');
   response.header('Cache-Control', 'no-cache');
-  response.header('Connection', 'keep-alive');
 
   const controller = new StreamController();
   controller.enqueue(encodeSseEvent(result));
@@ -355,7 +354,6 @@ async function streamSseResult(
   response.status(200);
   response.header('Content-Type', 'text/event-stream');
   response.header('Cache-Control', 'no-cache');
-  response.header('Connection', 'keep-alive');
 
   const controller = new StreamController({ signal: ctx.signal });
 

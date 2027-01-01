@@ -28,8 +28,9 @@ export function isLexicallyContained(relativePath: string): boolean {
     return true;
   }
 
-  // Reject path traversal attempts
-  if (relativePath.includes('..')) {
+  // Reject path traversal attempts. Whole segments only: a file name such as
+  // `report..final.pdf` has two dots in it and stays servable.
+  if (relativePath.split(/[/\\]/).includes('..')) {
     return false;
   }
 

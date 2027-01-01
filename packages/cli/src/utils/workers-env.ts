@@ -1,5 +1,5 @@
 /** What a Workers project declares for its `env`, for a boot outside `wrangler`. @module */
-import { parseEnv, type IFileSystem } from '@setu-ts/common';
+import { parseEnv, splitWorkerEnv, type IFileSystem } from '@setu-ts/common';
 import { parse, type TomlError } from 'smol-toml';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
 import { joinPath } from './file-writer.ts';
@@ -94,5 +94,33 @@ export async function readWorkersEnv(
   } catch {
     // wrangler reads a file this parser refuses; the names it declares stay unknown here.
     return declared;
+  }
+}
+
+/**
+ * Puts the declared variables into the booting process's environment.
+ *
+ * A Workers project's variables reach the Worker through `env`, but the CLI
+ * boots the application on Node, where `RuntimePlugin` reads the ambient
+ * process environment and ignores the `env` option. Assigning the declared
+ * values there is what makes a plugin that resolves a secret from the
+ * environment see what `wrangler dev` would hand the Worker. A variable the
+ * environment already holds is never overwritten: the shell wins, as it does
+ * over every dotenv file.
+ *
+ * @param variables - The variables `readWorkersEnv` declared
+ * @param env - The environment record the values land in; defaults to `process.env`
+ * @since 0.15.0
+ */
+export function applyWorkersVariables(
+  variables: Readonly<Record<string, unknown>>,
+  env: Record<string, string | undefined> = process.env,
+): void {
+  // The one reader that decides what a Worker variable's text is, so a number,
+  // a boolean or a JSON-shaped value lands as the platform itself would show it.
+  const { vars } = splitWorkerEnv(variables);
+  for (const [name, value] of Object.entries(vars)) {
+    if (env[name] !== undefined) continue;
+    env[name] = value;
   }
 }

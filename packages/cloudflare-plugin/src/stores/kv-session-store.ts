@@ -82,7 +82,7 @@ function retryTimersOf(clock: CacheClock): ((fn: () => void, ms: number) => unkn
  * a successful write to a restored session and removes the row when it sees
  * one. The marker is a KV write too and may not be visible yet, so a
  * signed-out session can come back. Use `DurableObjectSessionStore` where a
- * sign-out must hold. A retry refused again throws `BackendUnavailableError`
+ * sign-out must hold. A cancelled or refused retry throws `BackendUnavailableError`
  * (503).
  *
  * @example
@@ -199,13 +199,17 @@ export class KvSessionStore implements ISessionStore {
   ): Promise<void> {
     // Superseded: a newer write owns the row, or a destroy removed it. The
     // older data must not come back either way.
-    if (this.#unfinished.get(id) !== token) return;
+    if (this.#unfinished.get(id) !== token) {
+      throw new BackendUnavailableError(KV_SESSION_SOURCE, { cause: refused });
+    }
     const schedule = retryTimersOf(this.#clock);
     if (schedule === undefined) throw refused;
     await new Promise<void>((resolve) => {
       schedule(resolve, KV_WRITE_RETRY_MS);
     });
-    if (this.#unfinished.get(id) !== token) return;
+    if (this.#unfinished.get(id) !== token) {
+      throw new BackendUnavailableError(KV_SESSION_SOURCE, { cause: refused });
+    }
     try {
       await this.#put(key, data, ttlMs);
     } catch (error: unknown) {

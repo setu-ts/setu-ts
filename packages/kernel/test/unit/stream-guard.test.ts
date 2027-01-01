@@ -121,4 +121,23 @@ describe('guardEmptyChunks', () => {
     await expect(guarded.getReader().read()).rejects.toBe(failure);
     expect(seen).toEqual([failure]);
   });
+
+  it('reports and errors a source that fails before the reader asks for more', async () => {
+    const { runtime } = createFakeRuntime();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    });
+    const failure = new Error('source failed');
+    const seen: unknown[] = [];
+    const reader = guardEmptyChunks(body, runtime, (error) => void seen.push(error)).getReader();
+    controller.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    controller.error(failure);
+    await settle();
+    expect(seen).toEqual([failure]);
+    await expect(reader.closed).rejects.toBe(failure);
+  });
 });

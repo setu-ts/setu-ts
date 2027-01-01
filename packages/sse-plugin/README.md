@@ -166,8 +166,9 @@ value is refused when `SsePlugin()` is called.
 connector's `GET /v1/realtime` (`@setu-ts/diagnostics-plugin`), how many streams opened and closed
 and how many frames the connection enqueued or refused — messages, comments and heartbeats alike;
 the initial `retry:` frame is written before the connection is attached and is not counted. A close
-caused by the 1 MiB backlog guard is `failed` and also counted in `backpressureCloses`. On each read
-of a paired devtool the source also reports the service's current `connectionCount` and
+caused by the 1 MiB backlog guard is `failed` and also counted in `backpressureCloses`. The guard
+ends the response for a client that reads too slowly, removes the connection, and logs one line. On
+each read of a paired devtool the source also reports the service's current `connectionCount` and
 `channelCount`, which never expire the way operation records do. No message, comment, channel name,
 connection id or `Last-Event-ID` is ever captured.
 

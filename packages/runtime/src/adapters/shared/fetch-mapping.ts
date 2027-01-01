@@ -289,7 +289,7 @@ class FrameworkRequest implements IRequest {
         : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
     const declared = this.#raw.headers.get('content-length');
     if (this.#body !== undefined) {
-      return withDeclaredLength(boundedBodyStream(this.#body, bound), declared);
+      return withDeclaredLength(boundedBodyStream(this.#body, bound), declared, bound);
     }
     const stream = boundedBodyStream(this.#bodyless() ? null : this.#raw.body, {
       ...bound,
@@ -299,7 +299,7 @@ class FrameworkRequest implements IRequest {
       },
     });
     this.#streamed = true;
-    return withDeclaredLength(stream, declared);
+    return withDeclaredLength(stream, declared, bound);
   }
 
   /**
@@ -367,6 +367,7 @@ class FrameworkRequest implements IRequest {
 function withDeclaredLength(
   stream: ReadableStream<Uint8Array>,
   declared: string | null,
+  bound: { readonly maxBytes?: number; readonly limitName?: string },
 ): ReadableStream<Uint8Array> {
   const { FixedLengthStream } = globalThis as {
     readonly FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
@@ -374,7 +375,13 @@ function withDeclaredLength(
   if (FixedLengthStream === undefined || declared === null || !/^\d+$/.test(declared)) {
     return stream;
   }
-  return stream.pipeThrough(new FixedLengthStream(Number(declared)));
+  const length = Number(declared);
+  if (bound.maxBytes !== undefined && length > bound.maxBytes) {
+    const error = new RequestBodyTooLargeError(bound.maxBytes, bound.limitName);
+    void stream.cancel(error).catch(() => undefined);
+    throw error;
+  }
+  return stream.pipeThrough(new FixedLengthStream(length));
 }
 
 /**

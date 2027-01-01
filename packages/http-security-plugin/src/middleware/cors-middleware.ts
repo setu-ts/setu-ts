@@ -112,9 +112,17 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
     // those answers to an allowed origin, or an allowed origin's to a denied one.
     appendVary(ctx.response, 'Origin');
 
+    const proceed = async (): Promise<void> => {
+      try {
+        await next();
+      } finally {
+        appendVary(ctx.response, 'Origin');
+      }
+    };
+
     // No Origin header — not a CORS request, pass through
     if (!requestOrigin) {
-      await next();
+      await proceed();
       return;
     }
 
@@ -138,7 +146,7 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
       }
       // Non-preflight with disallowed origin — call next() with no CORS headers
       // (the browser enforces the block)
-      await next();
+      await proceed();
       return;
     }
 
@@ -189,7 +197,7 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
       ctx.response.header('Access-Control-Expose-Headers', exposedHeaders.join(', '));
     }
 
-    await next();
+    await proceed();
   };
 }
 

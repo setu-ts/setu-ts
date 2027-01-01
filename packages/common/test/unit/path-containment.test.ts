@@ -19,8 +19,14 @@ describe('isLexicallyContained', () => {
     expect(isLexicallyContained('../etc/passwd')).toBe(false);
     expect(isLexicallyContained('dir/../../etc/passwd')).toBe(false);
     expect(isLexicallyContained('..')).toBe(false);
+    expect(isLexicallyContained('dir\\..\\etc\\passwd')).toBe(false);
   });
 
+  it('should allow two dots inside a file name', () => {
+    expect(isLexicallyContained('report..final.pdf')).toBe(true);
+    expect(isLexicallyContained('a..b.txt')).toBe(true);
+    expect(isLexicallyContained('docs/report..final.pdf')).toBe(true);
+  });
   it('should reject absolute paths', () => {
     expect(isLexicallyContained('/etc/passwd')).toBe(false);
     expect(isLexicallyContained('\\etc\\passwd')).toBe(false);
@@ -28,6 +34,13 @@ describe('isLexicallyContained', () => {
 
   it('should reject encoded traversal', () => {
     expect(isLexicallyContained('%2e%2e/etc/passwd')).toBe(false);
+  });
+
+  it('keeps a two-dots file name contained through the lexical fallback', async () => {
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
+    };
+    expect(await isRealPathContained(fs as never, '/root', '/root/report..final.pdf')).toBe(true);
   });
 });
 

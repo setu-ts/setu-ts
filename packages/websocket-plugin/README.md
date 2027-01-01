@@ -283,8 +283,9 @@ construction** rather than silently doing nothing.
 
 ## Routing
 
-Routes match on **exact path**. Variable data belongs in the query string and reaches `onOpen` via
-`WebSocketConnectionContext.query`:
+Routes match on **exact path**. If no exact spelling is registered, the router compares the encoded
+path and ignores the case of hexadecimal escapes. Variable data belongs in the query string and
+reaches `onOpen` via `WebSocketConnectionContext.query`:
 
 ```typescript
 ws.route('/ws/chat', handlers); // matches /ws/chat and /ws/chat?room=general

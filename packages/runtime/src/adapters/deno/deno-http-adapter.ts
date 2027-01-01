@@ -184,18 +184,20 @@ export function markSourceErrors(
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
-        try {
-          next = await reader.read();
-        } catch (error) {
+      start(controller) {
+        void reader.closed.catch(async (error: unknown) => {
+          // Let a read that already received bytes hand them on.
+          await Promise.resolve();
           const marked =
             typeof error === 'object' && error !== null ? error : new Error(String(error));
           sourceErrors.add(marked);
           onEnd();
           controller.error(marked);
-          return;
-        }
+        });
+      },
+      async pull(controller) {
+        const next = await reader.read().catch(() => undefined);
+        if (next === undefined) return;
         if (next.done) {
           onEnd();
           controller.close();

@@ -6,7 +6,7 @@
  * @module
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, withHttpStatusHint } from '@setu-ts/common';
 import type {
   IGrpcService,
   IHttpAdapter,
@@ -675,6 +675,36 @@ describe('a failed response stream (V13-256)', () => {
       metadata: { method: 'GET', path: '/broken', status: 200, error: 'Error: source failed' },
     });
     expect(typeof lines[0]?.metadata?.['requestId']).toBe('string');
+  });
+
+  it('warns without a stack when the error is the fault of the client', async () => {
+    const calls: LogCall[] = [];
+    const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });
+    app.router.get('/slow', (ctx) =>
+      ctx.response.stream(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(
+              withHttpStatusHint(new Error('too slow'), {
+                status: 408,
+                title: 'Request Timeout',
+                detail: 'too slow',
+              }),
+            );
+          },
+        }),
+      ),
+    );
+    await app.start();
+    const response = await app.dispatch!(new Request('http://localhost/slow'));
+    await expect(response.text()).rejects.toThrow('too slow');
+    const lines = withMessage(calls, 'Response stream failed');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      level: 'warn',
+      metadata: { path: '/slow', status: 200, error: 'Error: too slow' },
+    });
+    expect(lines[0]?.metadata).not.toHaveProperty('stack');
   });
 });
 

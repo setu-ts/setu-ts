@@ -369,8 +369,9 @@ request served elsewhere, and a revoked session can be used there for that long.
 under `cacheMiddleware` has the same delay for replayed entries.
 
 KV also refuses a second write to one key within a second. `KvSessionStore` then waits 1.1 seconds
-and tries once more; a second refusal answers `503`. Pass the runtime services as its clock, as
-above: a clock without `setTimeout` gets no retry.
+and tries once more. The write answers `503` if another write or a delete cancels the retry, or if
+KV refuses the retry. Pass runtime services as the clock to enable retries. KV has no conditional
+write, so concurrent session updates can still overwrite one another.
 
 **Use `DurableObjectSessionStore` where a logout must hold everywhere at once**, or where one
 session is written often. It keeps one Durable Object per session:
@@ -833,9 +834,10 @@ app.router.get('/invoices/:id', {
   route (`getStream` gives you a zero-copy download) or put a custom domain in front of the bucket.
   `putStream` needs the length, because the binding takes no stream of unknown length: a request
   body with `Content-Length` has it already, and for a stream of your own pass `contentLength`.
-  Without it the upload is refused before any I/O.
+  Without it the upload is refused before any I/O and answers 500: to answer 411, check for
+  `Content-Length` in the route first.
 - **The platform's size limits have names.** A KV key above 512 bytes, prefix included, and a queue
-  message above 128 KB are refused with `CloudflareUnsupportedError`.
+  message above 128 KB are refused with `CloudflareUnsupportedError` and answer HTTP 400.
 - **Metrics count in one isolate.** `/metrics` shows the isolate that answers the scrape, not the
   whole Worker. Use Cloudflare's own analytics for totals.
 - **Drizzle over a D1 binding has no `db.transaction()`** in `@setu-ts/database-plugin`; use
@@ -872,6 +874,10 @@ app.router.get('/invoices/:id', {
   to `RuntimePlugin`: it keeps the kernel's `ctx.defer` cleanups alive after a client leaves, and
   `CloudflarePlugin` uses it for its own background work when its `waitUntil` option is omitted. An
   explicit `CloudflarePlugin({ waitUntil })` still works and wins.
+- **A caller that leaves ends a buffered handler.** When another Worker calls over a service binding
+  and its deadline passes, the platform stops the handler, and `ctx.defer` cleanups do not run, with
+  or without `waitUntil`. They do run for a handler that answers with a stream. Do work that must
+  happen before the answer, not in `ctx.defer`.
 - **The write lands with or without a `waitUntil` host.** When the plugin received no host the
   middleware awaits `Cache.put` itself before the response returns — the write delays the response
   instead of being abandoned when the isolate is released. Passing `waitUntil` moves the write off
@@ -1141,4 +1147,6 @@ D1 `create`, `update` and `updateWhere` refuse invalid payload identifiers or un
 columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400), and so do reads and write
 conditions since 0.15.0. On an ordinary table SQLite's type affinity stores a wrong-typed value as
 written; a `STRICT` table is what turns a type refusal into `InvalidFieldValueError` (400). Both
-HTTP details are fixed and contain no field names or supplied values.
+HTTP details are fixed and contain no field names or supplied values. On an ordinary table, D1
+stores `[1]` in a `TEXT` column as bytes and refuses `[300]` because it is outside the byte range.
+Validate request bodies in the application when a field must contain text.

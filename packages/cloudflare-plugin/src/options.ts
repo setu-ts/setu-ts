@@ -5,7 +5,6 @@
  */
 
 import type { WaitUntilHost } from './background/wait-until.ts';
-import type { CloudflareWorkerEnv } from './bindings/facades.ts';
 
 /**
  * Wires a KV namespace up as the application's {@linkcode ICacheStore} under
@@ -245,7 +244,7 @@ export interface CloudflarePluginOptions {
    * unresolvable outside a Worker toolchain, so importing it here would break
    * type-checking on every other runtime.
    */
-  readonly env: CloudflareWorkerEnv;
+  readonly env: object;
   /**
    * The platform's background-work sink, from
    * `import { waitUntil } from 'cloudflare:workers'` (available from

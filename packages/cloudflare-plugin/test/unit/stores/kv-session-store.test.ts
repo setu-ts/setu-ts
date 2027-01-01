@@ -247,7 +247,7 @@ describe('KvSessionStore', () => {
       expect(kv.puts).toHaveLength(0);
     });
 
-    it('a newer write cancels the older retry, and the newer data is the one that lands', async () => {
+    it('rejects a replaced write while letting the newer retry land', async () => {
       const { kv, clock, sessions } = rateLimitedStore(2);
 
       const older = sessions.write('abc', { v: 'older' }, 60_000);
@@ -258,9 +258,9 @@ describe('KvSessionStore', () => {
 
       const olderWait = clock.scheduled[0];
       const newerWait = clock.scheduled[1];
-      // The older wait fires first and must give way silently.
+      // The older wait fires first.
       olderWait?.fn();
-      await expect(older).resolves.toBeUndefined();
+      await expect(older).rejects.toBeInstanceOf(BackendUnavailableError);
       newerWait?.fn();
       await expect(newer).resolves.toBeUndefined();
 
@@ -299,9 +299,8 @@ describe('KvSessionStore', () => {
         await tick();
         await then(sessions);
         kv.refuse?.();
-        await tick();
-        clock.scheduled[0]?.fn();
-        await expect(older).resolves.toBeUndefined();
+        await expect(older).rejects.toBeInstanceOf(BackendUnavailableError);
+        expect(clock.scheduled).toHaveLength(0);
         expect(await sessions.read('abc')).toEqual(expected);
       },
     );
@@ -316,7 +315,7 @@ describe('KvSessionStore', () => {
       expect(await sessions.destroy('abc')).toBe(false);
 
       clock.fireFirst();
-      await expect(write).resolves.toBeUndefined();
+      await expect(write).rejects.toBeInstanceOf(BackendUnavailableError);
       expect(kv.entries.size).toBe(0);
       expect(kv.puts).toHaveLength(0);
     });
@@ -328,7 +327,7 @@ describe('KvSessionStore', () => {
       await tick();
       expect(await sessions.destroy('abc')).toBe(false);
       clock.fireFirst();
-      await first;
+      await expect(first).rejects.toBeInstanceOf(BackendUnavailableError);
 
       const second = sessions.write('abc', { v: 2 }, 60_000);
       await tick();
@@ -344,7 +343,7 @@ describe('KvSessionStore', () => {
       await tick();
       await sessions.write('abc', { v: 2 }, 60_000);
       clock.fireFirst();
-      await older;
+      await expect(older).rejects.toBeInstanceOf(BackendUnavailableError);
       expect(await sessions.read('abc')).toEqual({ v: 2 });
     });
 
@@ -357,7 +356,7 @@ describe('KvSessionStore', () => {
       const newer = sessions.write('abc', { v: 2 }, 60_000);
       await tick();
       clock.fireFirst();
-      await older;
+      await expect(older).rejects.toBeInstanceOf(BackendUnavailableError);
       expect(kv.entries.size).toBe(0);
       clock.fireFirst();
       await newer;
