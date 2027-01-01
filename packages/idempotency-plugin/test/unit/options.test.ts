@@ -28,6 +28,17 @@ function optionOf(fn: () => unknown): string {
   throw new Error('expected a throw');
 }
 
+/** Runs `fn` and returns the thrown configuration error's message. */
+function messageOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof IdempotencyConfigurationError) return error.message;
+    throw error;
+  }
+  throw new Error('expected a throw');
+}
+
 const defaults = resolveDefaults(undefined);
 
 describe('validateRouteOptionShape (M109a §3.13)', () => {
@@ -120,6 +131,23 @@ describe('validateRouteOptionShape (M109a §3.13)', () => {
     }
     expect(() => idempotent({ redaction: { fields: {} } })).not.toThrow();
     expect(() => idempotent({ redaction: service })).not.toThrow();
+  });
+
+  it('names the policy fault in a refused redaction', () => {
+    expect(
+      messageOf(() => validateRouteOptionShape({ redaction: { fields: ['password'] } as never })),
+    ).toBe(
+      "idempotency: redaction must be a policy with fields, or a service: TypeError: common: 'fields' must be a plain object with non-empty text keys with clean edges; received a list. Supply an object literal or a null-prototype record.",
+    );
+    expect(
+      messageOf(() =>
+        validateRouteOptionShape({
+          redaction: { fields: { card: 'secret' }, defaultRedactor: 'mask' } as never,
+        }),
+      ),
+    ).toBe(
+      "idempotency: redaction must be a policy with fields, or a service: TypeError: common: 'defaultRedactor' must be a function; received a string. Supply a callback.",
+    );
   });
 
   it('does NOT check ttlMs >= leaseMs; resolution does', () => {

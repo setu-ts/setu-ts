@@ -29,13 +29,37 @@ export function errorLabel(error: unknown): string {
   }
 }
 
+/** A `statusCode` from 400 to 599, as an error of a model provider carries. */
+function ownStatusCode(value: unknown): number | undefined {
+  const code = (value as { readonly statusCode?: unknown } | null | undefined)?.statusCode;
+  return typeof code === 'number' && Number.isInteger(code) && code >= 400 && code <= 599
+    ? code
+    : undefined;
+}
+
+/**
+ * The status code of the thrown value, or of the `lastError` of a retry error.
+ * A getter that throws gives no status.
+ */
+function statusCodeOf(error: unknown): number | undefined {
+  try {
+    return (
+      ownStatusCode(error) ??
+      ownStatusCode((error as { readonly lastError?: unknown } | null | undefined)?.lastError)
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The label and status hint a log line gives a thrown value.
  *
  * @param error - The thrown value
- * @returns The error's class name, with `status` only when the value carries
- *   an HTTP status hint, and `reason` only for a
- *   `UnitOfWorkUnavailableError`, whose message names no value
+ * @returns The error's class name, with `status` from the HTTP status hint,
+ *   else from a whole-number `statusCode` (400–599) on the value or its
+ *   `lastError`, and `reason` only for a `UnitOfWorkUnavailableError`, whose
+ *   message names no value
  * @internal
  */
 export function errorLabelWithStatus(error: unknown): {
@@ -43,7 +67,7 @@ export function errorLabelWithStatus(error: unknown): {
   readonly status?: number;
   readonly reason?: string;
 } {
-  const status = httpStatusHintOf(error)?.status;
+  const status = httpStatusHintOf(error)?.status ?? statusCodeOf(error);
   const label =
     status === undefined ? { error: errorLabel(error) } : { error: errorLabel(error), status };
   try {

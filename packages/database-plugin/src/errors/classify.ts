@@ -212,6 +212,9 @@ const MONGO_NOT_WRITABLE_PRIMARY = 10107;
 /** MongoDB `Interrupted`: the operation was stopped, for example by `killOp`. */
 const MONGO_INTERRUPTED = 11601;
 
+/** MongoDB `MaxTimeMSExpired`: the server ended the call at its own `maxTimeMS` bound. */
+const MONGO_MAX_TIME_MS_EXPIRED = 50;
+
 /**
  * A driver refuses a statement on a connection that already failed: node-postgres's two messages,
  * and mysql2's closed-connection message.
@@ -563,6 +566,7 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22007',
   '22008',
   '22021',
+  '22P05',
   'ER_DATA_TOO_LONG',
   'ER_WARN_DATA_OUT_OF_RANGE',
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
@@ -639,7 +643,8 @@ export function isLockTimeout(
  * column: a SQLSTATE input refusal (`22001` too long,
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow, `22021` a NUL
- * character in text) anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
+ * character in text, `22P05` a Unicode escape a JSON column cannot take)
+ * anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
  * length, range, wrong-type, wrong-value and JSON-depth codes (numeric codes are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
  * before any SQL. The other class 22 codes count too, except division by zero (`22012`), a data fault the server
@@ -945,6 +950,7 @@ function classifyStructured(
   if (typeof code === 'number') {
     if (adapterType === 'mongodb' && code === MONGO_DUPLICATE_KEY) return 'duplicate';
     if (adapterType === 'mongodb' && code === MONGO_NOT_WRITABLE_PRIMARY) return 'unavailable';
+    if (adapterType === 'mongodb' && code === MONGO_MAX_TIME_MS_EXPIRED) return 'timeout';
     if (adapterType === 'bigtable') {
       if (code === 4) return 'timeout';
       if (code === GRPC_ABORTED) return 'conflict';

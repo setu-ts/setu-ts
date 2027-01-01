@@ -7,8 +7,21 @@ import type { AiRuntime, CheckBound } from '../runtime/ai-runtime.ts';
 export function json(value: unknown): AgentRunJson {
   // A tool returning nothing records null; JSON.stringify(undefined) is not JSON.
   const text = JSON.stringify(value);
-  return text === undefined ? null : (JSON.parse(text) as AgentRunJson);
+  return text === undefined ? null : (JSON.parse(storableJson(text)) as AgentRunJson);
 }
+
+/**
+ * JSON text that a PostgreSQL JSON column accepts: U+0000 removed and a lone
+ * surrogate replaced with U+FFFD, in values and keys. `JSON.stringify` writes
+ * both as escapes, and only these two can be a problem.
+ */
+function storableJson(text: string): string {
+  return text.replace(/\\(?:u0000|(ud[89a-f][\da-f]{2})|.)/g, (escape, surrogate) => {
+    if (surrogate !== undefined) return '\ufffd';
+    return escape === '\\u0000' ? '' : escape;
+  });
+}
+
 /** Strip caller-owned tool/approval history; only persisted server entries execute. @internal */
 export function inputMessages(input: readonly AgentRunJson[]): readonly AgentRunJson[] {
   const cleaned: AgentRunJson[] = [];

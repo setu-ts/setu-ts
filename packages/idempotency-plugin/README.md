@@ -202,7 +202,9 @@ stored body. Only an ALLOW list of headers is stored and replayed; a fixed DENY 
 `Content-Language`, `RateLimit-*`, `Retry-After`, `X-Request-Id`, `traceparent`, `Date`,
 `Content-Length`, …) is never stored and is refused in `replayHeaders`. The stored record is
 re-validated on every replay (status `200`–`499` or `504`, current allow/deny lists, body size), so
-a tampered record answers `503` instead of being replayed.
+a tampered record answers `503` instead of being replayed. The record holds the answer as it left
+`idempotent()`: when a middleware outside it rewrites the first answer with `json()`, a replay can
+have another `Content-Type`, such as `application/problem+json`.
 
 **A response whose body was not stored** is replayed with its status and
 `Idempotent-Body-Omitted: true`. That is every body with `response: 'status'`, a stream, and a body

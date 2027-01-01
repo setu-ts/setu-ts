@@ -10,7 +10,7 @@
  *
  * @module
  */
-import { PrimaryKeyChangeError } from '@setu-ts/common';
+import { InvalidFieldValueError, PrimaryKeyChangeError } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import { createMongoDataSource } from '../../src/adapters/mongo/mongo-data-source.ts';
 import type { IMongoSession } from '../../src/adapters/mongo/mongo-client-types.ts';
@@ -445,6 +445,55 @@ describe('an update with nothing left to set issues no write', () => {
     await ds.update(7, { name: 'second' });
     const calls = client.db('testdb').collection('Widget').calls;
     expect(calls.some((c) => c.method === 'findOneAndUpdate')).toBe(true);
+  });
+});
+
+describe('a write carrying an invalid Date is refused', () => {
+  // The driver serializes a `Date` whose time is not a finite number as
+  // 1 January 1970, so the value must be refused before the driver is called —
+  // reads refuse it through the shared input check already.
+  const invalid = new Date('not-a-date');
+
+  it('create refuses the value and issues no driver write', async () => {
+    const client = makeClient();
+    const ds = makeDataSource(client);
+    await expect(ds.create({ name: 'Bolt', bornAt: invalid })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
+    const calls = client.db('testdb').collection('Widget').calls;
+    expect(calls.some((c) => c.method === 'insertOne')).toBe(false);
+  });
+
+  it('update refuses the value, issues no driver write and leaves the row unchanged', async () => {
+    const client = makeClient();
+    const ds = makeDataSource(client);
+    const created = await ds.create({ name: 'Bolt' });
+    await expect(ds.update(String(created.id), { bornAt: invalid })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
+    const calls = client.db('testdb').collection('Widget').calls;
+    expect(calls.some((c) => c.method === 'findOneAndUpdate')).toBe(false);
+    expect(await ds.findById(String(created.id))).toEqual({ name: 'Bolt', id: created.id });
+  });
+
+  it('updateWhere refuses the value and issues no driver write', async () => {
+    const client = makeClient();
+    const ds = makeDataSource(client);
+    const created = await ds.create({ name: 'Bolt' });
+    await expect(
+      ds.updateWhere!(String(created.id), { name: 'Bolt' }, { bornAt: invalid }),
+    ).rejects.toBeInstanceOf(InvalidFieldValueError);
+    const calls = client.db('testdb').collection('Widget').calls;
+    expect(calls.some((c) => c.method === 'findOneAndUpdate')).toBe(false);
+  });
+
+  it('a valid Date is written and read back unchanged', async () => {
+    const ds = makeDataSource();
+    const bornAt = new Date('2020-06-01T12:00:00Z');
+    const created = await ds.create({ name: 'Bolt', bornAt });
+    expect(created.bornAt).toEqual(bornAt);
+    const found = await ds.findById(String(created.id));
+    expect(found?.bornAt).toEqual(bornAt);
   });
 });
 

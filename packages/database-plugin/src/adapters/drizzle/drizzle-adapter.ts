@@ -57,6 +57,7 @@ import {
 import {
   DATABASE_POOL_CAPACITY,
   DATABASE_PROBE_ACQUIRE_TIMEOUT,
+  DATABASE_PROBE_ERROR,
   DATABASE_QUERY_PROGRESS,
   DATABASE_UNCOUNTED_QUERIES,
   isSaturated,
@@ -394,6 +395,8 @@ export class DrizzleAdapter implements IDatabaseAdapter {
 
   private readonly _warn: ((message: string) => void) | undefined;
   private _proxyWarned = false;
+  /** The error the last liveness probe answered `false` for, kept for the plugin's log. */
+  #lastProbeError: unknown = undefined;
 
   /** Creates the adapter; warn reports a transactionless MySQL proxy read-back once. */
   constructor(
@@ -416,6 +419,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     seams[DATABASE_QUERY_PROGRESS] = () => this.#completedQueries;
     seams[DATABASE_UNCOUNTED_QUERIES] = () => this.#nativeHandleIssued;
     seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
+    seams[DATABASE_PROBE_ERROR] = () => this.#lastProbeError;
     // The typed-query seam (M70j) is attached here rather than declared as a
     // computed-key method for the same TS9038 reason recorded on the capacity
     // seams above; `readDrizzleQueryHandle` reads it structurally.
@@ -659,6 +663,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     }
     try {
       await this.rawQuery('SELECT 1');
+      this.#lastProbeError = undefined;
       return true;
     } catch (error) {
       if (isUnansweredConnect(error)) {
@@ -667,6 +672,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         }
         throw error;
       }
+      this.#lastProbeError = error;
       return false;
     }
   }
@@ -1090,7 +1096,7 @@ function createDrizzleDataSourceInner(
     conditional = false,
   ): Promise<Record<string, unknown>[]> => {
     const query = make(instance);
-    if (typeof query.returning === 'function') return await query.returning();
+    if (typeof query.returning === 'function') return refusedJsonDepth(entity, query.returning());
     const run = async (db: DrizzleInstance): Promise<Record<string, unknown>[]> => {
       const count = affectedRowsOf(await (make(db) as unknown), entity, operation);
       if (operation === 'delete') return count > 0 ? [{}] : [];
@@ -1098,7 +1104,9 @@ function createDrizzleDataSourceInner(
       const row = await readBack(db, id, true);
       return row === null ? [] : [row];
     };
-    return operation === 'delete' ? await run(instance) : await pair(run);
+    return operation === 'delete'
+      ? await refusedJsonDepth(entity, run(instance))
+      : await refusedJsonDepth(entity, pair(run));
   };
 
   return checkedSource({
@@ -1148,7 +1156,7 @@ function createDrizzleDataSourceInner(
       assertPayloadColumns(data);
       const query = instance.insert(drizzleTable).values(data);
       if (typeof query.returning === 'function')
-        return oneReturnedRow(entity, 'create', await query.returning());
+        return oneReturnedRow(entity, 'create', await refusedJsonDepth(entity, query.returning()));
       const missing = keyColumns.filter((column) => data[column] === undefined);
       const generated =
         missing.length === 1
@@ -1177,12 +1185,16 @@ function createDrizzleDataSourceInner(
         const insert = db.insert(drizzleTable).values(data);
         let key = { ...data };
         if (missing.length > 0) {
-          const ids = await insert.$returningId!();
+          const ids = await refusedJsonDepth(entity, insert.$returningId!());
           if (ids[0] === undefined)
             throw new Error(`Drizzle create on '${entity}' returned no generated key`);
           key = { ...key, ...ids[0] };
         } else {
-          affectedRowsOf(await (insert as unknown), entity, 'create');
+          affectedRowsOf(
+            await refusedJsonDepth(entity, insert as unknown as Promise<unknown>),
+            entity,
+            'create',
+          );
         }
         const row = await readBack(
           db,
@@ -1204,11 +1216,15 @@ function createDrizzleDataSourceInner(
         operators.eq(columnFor(drizzleTable, entity, col), values[i]),
       );
       const predicate = predicates.length === 1 ? predicates[0] : operators.and(...predicates);
-      const rows = await write(
-        'update',
-        (db) => db.update(drizzleTable).set(data).where!(predicate),
-        id,
-      );
+      // Drizzle refuses `.set({})` ("No values to set"). Nothing to set changes
+      // nothing, so the row is read, with the lock the write would take.
+      const settable = Object.values(data).some((value) => value !== undefined);
+      const rows = settable
+        ? await write('update', (db) => db.update(drizzleTable).set(data).where!(predicate), id)
+        : await pair(async (db) => {
+            const row = await readBack(db, id, true);
+            return row === null ? [] : [row];
+          });
       return oneReturnedRow(entity, 'update', rows);
     },
 
@@ -1244,12 +1260,16 @@ function createDrizzleDataSourceInner(
         predicateFor(drizzleTable, entity, where, operators),
         ...exactTextPredicates(drizzleTable, entity, where, plain.exact, operators),
       );
-      const rows = await write(
-        'update',
-        (db) => db.update(drizzleTable).set(data).where!(predicate),
-        id,
-        true,
-      );
+      // Nothing to set: the row is read under the condition of the write.
+      const settable = Object.values(data).some((value) => value !== undefined);
+      const rows = settable
+        ? await write(
+            'update',
+            (db) => db.update(drizzleTable).set(data).where!(predicate),
+            id,
+            true,
+          )
+        : await pair(async (db) => await db.select().from(drizzleTable).where(predicate));
       return rows[0] ?? null;
     },
     async deleteWhere(id, where) {
@@ -2059,6 +2079,27 @@ function oneReturnedRow(
   throw new Error(
     `Drizzle ${operation} for entity '${entity}' returned no row: RETURNING produced none, or on MySQL the read-back by key found none.`,
   );
+}
+
+/**
+ * Waits for a write and turns a `RangeError` into the field refusal. Drizzle's
+ * JSON columns throw one before anything is sent, for a payload nested deeper
+ * than `JSON.stringify` can walk.
+ *
+ * @param entity - The addressed entity, for the error's message
+ * @param work - The write
+ * @returns What the write answered
+ * @throws {InvalidFieldValueError} When the write threw a `RangeError`
+ */
+async function refusedJsonDepth<T>(entity: string, work: PromiseLike<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new InvalidFieldValueError(entity, { cause: error });
+    }
+    throw error;
+  }
 }
 
 /** Reads only the mysql2 matched-row result shapes established by the MySQL conformance cell. */

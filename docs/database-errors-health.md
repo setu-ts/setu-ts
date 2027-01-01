@@ -251,8 +251,9 @@ write condition: a number, bigint or boolean is sent as text to a text column, a
 refuses a `Date` and text that is not a number (a whole number for an integer column) with
 `InvalidFieldValueError` (400), before the statement runs. A `timestamp` or `datetime` column takes
 a `Date`, or text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any
-other value with a `TypeError`, a masked 500. A page cursor that holds a value of the wrong type for
-its column is refused with `InvalidCursorError` (400).
+other value with a `TypeError`, a masked 500. That holds on PostgreSQL and MySQL, for ISO text too.
+A page cursor that holds a value of the wrong type for its column is refused with
+`InvalidCursorError` (400).
 
 On Drizzle and D1, `select`, `orderBy`, `where` and `filter` take the columns of the table; another
 name is refused with `UnknownPayloadFieldError` (400), and so is one in a write condition on D1. The

@@ -351,6 +351,45 @@ describe('createHttpMiddleware — recorded-without-body warnings (M109a §3.10)
     expect(warnings.join(' ')).toContain('not a JSON object');
   });
 
+  it('warns and completes without a body when a redactor throws', async () => {
+    const { logger, warnings } = captureLogger();
+    const redaction: IRedactionService = {
+      redactValue: (_p, v) => v,
+      redactRecord: () => {
+        throw new Error('redactor failed');
+      },
+    };
+    const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
+    const json = {
+      streaming: false,
+      status: 201,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      body: '{"card":4242}',
+    };
+    let ran = 0;
+    await middleware(
+      store,
+      { redaction },
+      logger,
+    )(makeCtx({ snapshot: json } as never).ctx, () => {
+      ran += 1;
+      return Promise.resolve();
+    });
+    // The handler's answer stands and the claim completes without a body.
+    expect(ran).toBe(1);
+    expect(calls.release).toHaveLength(0);
+    expect(calls.complete).toHaveLength(1);
+    const record = JSON.parse((calls.complete[0] as unknown[])[2] as string) as {
+      s: number;
+      b: unknown;
+      o: unknown;
+    };
+    expect(record.s).toBe(201);
+    expect(record.b).toBeNull();
+    expect(record.o).toBe(true);
+    expect(warnings.join(' ')).toContain('redacting the response body failed');
+  });
+
   it('warns when the record exceeds the store limit', async () => {
     const { logger, warnings } = captureLogger();
     const { store } = recordingStore({ outcome: 'claimed', takeover: false });

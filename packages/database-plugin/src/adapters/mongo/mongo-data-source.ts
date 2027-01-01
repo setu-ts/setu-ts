@@ -18,6 +18,7 @@ import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
   EntityNotFoundError,
+  InvalidFieldValueError,
 } from '@setu-ts/common';
 
 import { unwrapExactText } from '../../tenancy/exact-text.ts';
@@ -89,6 +90,26 @@ interface MongoCollectionOptions {
  * @since 0.2.0
  */
 type MongoEntityMapping = import('./mongo-mapping.ts').MongoEntityMapping;
+
+/**
+ * Refuses a write payload that carries an invalid `Date`, which the driver
+ * would store as 1 January 1970.
+ *
+ * @param entity - The addressed entity, for the error's message
+ * @param payload - The document or `$set` patch about to be written
+ * @throws {InvalidFieldValueError} When a field value is an invalid `Date`
+ */
+function refuseInvalidDateValues(entity: string, payload: Record<string, unknown>): void {
+  for (const value of Object.values(payload)) {
+    if (value instanceof Date && !Number.isFinite(value.getTime())) {
+      throw new InvalidFieldValueError(entity, {
+        cause: new Error(
+          'MongoDB stores a Date whose time is not a finite number as 1 January 1970.',
+        ),
+      });
+    }
+  }
+}
 
 /**
  * Builds an `IDataSource` over an entity's collection, resolving the entity
@@ -241,6 +262,7 @@ export function createMongoDataSource(
 
     create: async (data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> => {
       const document = toDriverDocument(data, target, objectIdCtor);
+      refuseInvalidDateValues(entity, document);
       const result = await collection.insertOne(document, options());
       // Compose the returned document from what we inserted plus the generated
       // `_id`, rather than re-reading: the driver always returns
@@ -294,6 +316,7 @@ export function createMongoDataSource(
         if (existing === null || existing === undefined) throw missing();
         return fromDriverDocument(existing, target);
       }
+      refuseInvalidDateValues(entity, patch);
 
       const result = await collection.findOneAndUpdate(
         filter,
@@ -335,6 +358,7 @@ export function createMongoDataSource(
       );
       for (const column of target.primaryKey) delete patch[column];
       delete patch._id;
+      refuseInvalidDateValues(entity, patch);
       const result =
         Object.keys(patch).length === 0
           ? await collection.findOne(filter, options())

@@ -224,6 +224,17 @@ describe('driver condition signals', () => {
       expect(refusedInputOf({ code })).toBeNull();
     }
   });
+
+  it('classifies a Unicode escape a JSON column cannot take as a refused value', () => {
+    // PostgreSQL answers SQLSTATE 22P05 (untranslatable content) for a U+0000
+    // escape in a jsonb column. The named-refusal mapping (`refusedInputOf`,
+    // which feeds `InvalidFieldValueError`) reads only the refusal-code table,
+    // so 22P05 belongs there — the wider class-22 regex in
+    // `isValueTypeRefusal` covers it already and answers nothing on its own.
+    expect(refusedInputOf({ code: '22P05' })).toEqual({ kind: 'value' });
+    // Control: a class-22 sibling outside the table stays unclassified.
+    expect(refusedInputOf({ code: '22P06' })).toBeNull();
+  });
 });
 
 describe('MongoDB calls the server did not confirm', () => {
@@ -268,6 +279,16 @@ describe('MongoDB calls the server did not confirm', () => {
     expect(classifyDriverError({ code: 11601 }, 'mongodb')).toBe('timeout');
     for (const adapter of [undefined, 'cosmos', 'bigtable', 'drizzle'] as const) {
       expect(classifyDriverError({ code: 11601 }, adapter)).toBeNull();
+    }
+  });
+
+  it('reads MaxTimeMSExpired (50) only under the mongodb adapter', () => {
+    // The server ended the call at its own `maxTimeMS` bound — a bound that
+    // elapsed, like PostgreSQL 57014 and MySQL 3024, not a failure to send.
+    expect(classifyDriverError({ code: 50 }, 'mongodb')).toBe('timeout');
+    expect(classifyDriverError({ code: 50, name: 'MongoServerError' }, 'mongodb')).toBe('timeout');
+    for (const adapter of [undefined, 'cosmos', 'bigtable', 'drizzle'] as const) {
+      expect(classifyDriverError({ code: 50 }, adapter)).toBeNull();
     }
   });
 

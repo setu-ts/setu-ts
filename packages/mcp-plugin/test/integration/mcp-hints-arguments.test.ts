@@ -146,11 +146,12 @@ it('names bad arguments in a real tools/call and keeps sent values out', async (
       (await client.callTool({ name: 'search', arguments: { q: 'hello' } })).isError,
     ).toBeUndefined();
     expect(
-      (await client.callTool({ name: 'search', arguments: { q: null } })).isError,
-    ).toBeUndefined();
-    expect(
       (await client.callTool({ name: 'search', arguments: { q: ['hello'] } })).isError,
     ).toBeUndefined();
+    // A `null` query argument is left out, so the required parameter is
+    // missing and the route refuses by name; it never reaches the route as
+    // the text "null".
+    expect(await text('search', { q: null })).toContain('q');
   } finally {
     await client.close();
     await app.stop();

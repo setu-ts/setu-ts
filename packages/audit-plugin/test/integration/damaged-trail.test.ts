@@ -87,6 +87,21 @@ describe('a changed trail', () => {
     expect(await reasons(entries)).toHaveLength(1);
   });
 
+  it('in a file: a damaged line stays in a filtered and limited read', async () => {
+    const file = signedFile();
+    await filled(file.storage);
+    const lines = file.text().trimEnd().split('\n');
+    lines[2] = lines[2]!.slice(0, 20);
+    file.setText(`${lines.join('\n')}\n`);
+    const filtered = await file.storage.query({ resource: 'order' });
+    expect(filtered).toHaveLength(5);
+    expect(filtered[2]).toMatchObject({ action: 'unreadable', result: 'failure' });
+    expect(await reasons(filtered)).toHaveLength(1);
+    const limited = await file.storage.query({ limit: 2 });
+    expect(limited.map((entry) => entry.action)).toEqual(['unreadable', 'pay', 'pay']);
+    expect(await reasons(limited)).toHaveLength(1);
+  });
+
   /**
    * A signed file trail whose single line is changed by `tamper`, then read
    * back: its entries and verification result.
@@ -182,6 +197,22 @@ describe('a changed trail', () => {
       undefined,
     ]);
     expect(await reasons(entries)).toEqual(['mac-mismatch', 'mac-mismatch', 'mac-mismatch']);
+  });
+
+  it('in a table: a damaged row stays in a time-filtered and limited read', async () => {
+    const client = new FakeAuditDbClient();
+    const storage = new DatabaseAuditStorage({ client });
+    await filled(storage);
+    const rows = await client.select('audit_logs');
+    rows[0]!.integrity = '{not json';
+    const from = Number(rows[1]!.timestamp);
+    const filtered = await storage.query({ from });
+    expect(filtered).toHaveLength(5);
+    expect(filtered[0]!.integrity).toEqual({ keyId: '', mac: '' });
+    expect(await reasons(filtered)).toEqual(['mac-mismatch']);
+    const limited = await storage.query({ limit: 2 });
+    expect(limited).toHaveLength(3);
+    expect(limited[0]!.integrity).toEqual({ keyId: '', mac: '' });
   });
 });
 

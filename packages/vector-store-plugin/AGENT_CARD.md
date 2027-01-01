@@ -16,19 +16,19 @@ export const vectorStore = VectorStorePlugin({
 ```
 
 An adapter may be a factory `(runtime) => adapter | Promise<adapter>`. Collections are created or
-verified at registration, so a bad backend fails startup.
+verified at registration: a bad backend fails startup.
 
 ## Behavior
 
 - The scope is a required second argument of every data method, never a filter key.
-  `IVectorStore.scopeFor` returns the request's tenant id, or a `{ fixed }` scope. A tenant-less
-  request refuses with `VectorScopeRequiredError`.
+  `IVectorStore.scopeFor` returns the request's tenant id or a `{ fixed }` scope. No tenant: refused
+  with `VectorScopeRequiredError`.
 - Methods: `upsert`, `replaceSource`, `query`, `delete`, `deleteScope`. `replaceSource` writes the
-  source's new records, then deletes its stale ones in the same scope, so a re-run leaves one copy.
-  Pass `{ version }` for out-of-order retries: an older one is refused with
+  source's new records, then deletes its stale ones in the scope: a re-run leaves one copy, an empty
+  list deletes the source. Pass `{ version }` for out-of-order retries: an older one is refused with
   `VectorVersionConflictError` (409); an equal one is rewritten. Vectorize refuses versions.
-- Cosine similarity only, in `[-1, 1]`, ordered by score descending, then id ascending. `topK` is
-  1–50 and an adapter may return fewer.
+- Cosine only, in `[-1, 1]`, ordered by score descending, then id ascending. `topK` is 1–50;
+  adapters may return fewer.
 - Filters use `eq`, `in`, `gt`, `gte`, `lt`, `lte` and `and` over declared `filterable` fields.
   Ranges need a `number` field; string values are at most 64 UTF-8 bytes; `in` takes 1–100 values;
   `and` nests at most 4 deep, 32 clauses total. No `or`, substring match or negation; anything else

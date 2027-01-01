@@ -73,6 +73,7 @@ import {
 } from '../../query/transaction-outcome.ts';
 import { endsMysqlTransaction, isValueTypeRefusal } from '../../errors/classify.ts';
 import { refusalErrorOf } from '../../errors/refusal.ts';
+import { DATABASE_PROBE_ERROR } from '../../health/database-capacity.ts';
 import type { IDataSource } from '@setu-ts/common';
 import {
   InvalidQueryError,
@@ -434,6 +435,8 @@ export class PrismaAdapter implements IDatabaseAdapter {
   private readonly _warn: ((message: string) => void) | undefined;
   private _relationModeWarned = false;
   private _planCacheWarned = false;
+  /** The error the last liveness probe answered `false` for, kept for the plugin's log. */
+  private _lastProbeError: unknown = undefined;
 
   /** Portable levels available from the resolved Prisma connector. */
   get transactionIsolationLevels(): readonly TransactionIsolationLevel[] {
@@ -490,6 +493,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
       }
     }
     this._options = options ?? undefined;
+    (this as unknown as Record<symbol, unknown>)[DATABASE_PROBE_ERROR] = () => this._lastProbeError;
   }
 
   /**
@@ -674,8 +678,10 @@ export class PrismaAdapter implements IDatabaseAdapter {
     }
     try {
       await this._client!.$queryRawUnsafe('SELECT 1');
+      this._lastProbeError = undefined;
       return true;
-    } catch {
+    } catch (error) {
+      this._lastProbeError = error;
       return false;
     }
   }

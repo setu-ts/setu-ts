@@ -351,6 +351,18 @@ export function createFakeDrizzleInstance(): {
               const store = getStore(tableName);
               const results: Record<string, unknown>[] = [];
               for (const item of items) {
+                // Real drizzle serializes a JSON column's write with
+                // `JSON.stringify` at execution, which throws `RangeError`
+                // before anything is sent for a payload nested deeper than the
+                // serializer can walk. Probed here so the fault reproduces;
+                // any other serialization error stays out of this double.
+                for (const value of Object.values(item)) {
+                  try {
+                    JSON.stringify(value);
+                  } catch (error) {
+                    if (error instanceof RangeError) throw error;
+                  }
+                }
                 const row = { ...item };
                 if (row.id === undefined) {
                   store.idCounter += 1;
@@ -374,13 +386,31 @@ export function createFakeDrizzleInstance(): {
       return {
         set(data: Record<string, unknown>) {
           recordedCalls.push({ action: 'update', entity: tableName, args: { data } });
+          // Real drizzle-orm filters undefined values out of a `.set()` payload
+          // and throws `No values to set` when none remain, at execution. The
+          // fake refuses at the same two execution points for the same
+          // payloads, so an update that would fail on the driver fails here.
+          const refuses = !Object.values(data).some((value) => value !== undefined);
           return {
             async returning(): Promise<Record<string, unknown>[]> {
+              if (refuses) throw new Error('No values to set');
               return [];
             },
             where(expr: unknown): { returning: () => Promise<Record<string, unknown>[]> } {
               return {
                 async returning(): Promise<Record<string, unknown>[]> {
+                  if (refuses) throw new Error('No values to set');
+                  // Same JSON-serialization probe as the insert path: real
+                  // drizzle serializes a JSON column's write at execution and
+                  // throws `RangeError` for a payload nested deeper than the
+                  // serializer can walk.
+                  for (const value of Object.values(data)) {
+                    try {
+                      JSON.stringify(value);
+                    } catch (error) {
+                      if (error instanceof RangeError) throw error;
+                    }
+                  }
                   const store = getStore(tableName);
                   const conditions = conditionsFor(expr);
                   const found = [...store.records.entries()].find(([id, row]) =>

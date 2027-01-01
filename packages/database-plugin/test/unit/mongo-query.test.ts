@@ -17,7 +17,7 @@ import {
   translateFilter,
   translateQuery,
 } from '../../src/adapters/mongo/mongo-query.ts';
-import { UnsupportedQueryFeatureError } from '../../src/errors.ts';
+import { UnsupportedQueryFeatureError, InvalidQueryError } from '../../src/errors.ts';
 
 function query(partial: Partial<NormalizedQuery> = {}): NormalizedQuery {
   return {
@@ -201,6 +201,35 @@ describe('escapeRegex — the metacharacters the driver treats specially', () =>
     const escaped = escapeRegex('3.5');
     expect(new RegExp(escaped).test('315')).toBe(false);
     expect(new RegExp(escaped).test('3.5')).toBe(true);
+  });
+});
+
+describe('a contains search value the server cannot take as a pattern', () => {
+  // The server refuses a `$regex` with an embedded NUL byte, and the SQL
+  // adapters answer 400 for the same search, so the refusal is answered by
+  // name rather than surfacing as a driver failure.
+  it('refuses a NUL character by name, without echoing the value', () => {
+    const search = 'needle\0in';
+    let caught: unknown;
+    try {
+      translateFilter({ type: 'comparison', field: 'name', operator: 'contains', value: search });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InvalidQueryError);
+    expect((caught as Error).message).not.toContain(search);
+  });
+
+  it('the same text under eq is still translated', () => {
+    expect(
+      translateFilter({ type: 'comparison', field: 'name', operator: 'eq', value: 'needle\0in' }),
+    ).toEqual({ name: { $eq: 'needle\0in' } });
+  });
+
+  it('text without a NUL still translates to an escaped $regex', () => {
+    expect(
+      translateFilter({ type: 'comparison', field: 'name', operator: 'contains', value: '3.5' }),
+    ).toEqual({ name: { $regex: '3\\.5', $options: '' } });
   });
 });
 

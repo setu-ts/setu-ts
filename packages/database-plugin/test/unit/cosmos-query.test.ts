@@ -9,6 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { FilterExpression, NormalizedQuery } from '@setu-ts/common';
+import { InvalidQueryError } from '../../src/errors.ts';
 import {
   buildCountQuery,
   buildIdLookupQuery,
@@ -266,6 +267,14 @@ describe('field-name refusal', () => {
 
   it('refuses a segment carrying a double quote', () => {
     expect(() => fieldExpression('we"ird', target)).toThrow(/double quote/);
+  });
+
+  it('answers the named query refusal, as the other wrong field names do', () => {
+    // A field name with a double quote comes from a request body on `where`
+    // and `orderBy`; the refusal is a caller fault answered 400, not a
+    // statement the service rejects as a 500.
+    expect(() => fieldExpression('bad"name', target)).toThrow(InvalidQueryError);
+    expect(() => fieldExpression('we\\', target)).toThrow(InvalidQueryError);
   });
 });
 

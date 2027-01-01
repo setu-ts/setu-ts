@@ -48,6 +48,7 @@ import type {
   IdempotencyStoreConfig,
   TransactionalIdempotencyOptions,
 } from '../interfaces/index.ts';
+import { describeThrown } from './safe-log.ts';
 import { validateInjectedClient } from '../stores/redis-client.ts';
 import { checks } from '../option-checks.ts';
 
@@ -269,10 +270,12 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Check
     } else {
       try {
         redaction = createRedactionService(givenRedaction);
-      } catch {
+      } catch (error) {
+        // The validator's message names the fault (a field path and a value
+        // kind, never a value), so a wrong policy names its reason.
         throw new IdempotencyConfigurationError(
           'redaction',
-          'idempotency: redaction must be a policy with fields, or a service',
+          `idempotency: redaction must be a policy with fields, or a service: ${describeThrown(error)}`,
         );
       }
     }

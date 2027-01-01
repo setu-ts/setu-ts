@@ -60,6 +60,8 @@ const OMISSION_WARNINGS: Readonly<Record<string, string>> = {
   size: 'idempotency: the response body exceeds maxResponseBytes and is recorded without its body',
   'store-limit': 'idempotency: the record exceeds the store limit and is recorded without its body',
   redaction: 'idempotency: the response body is not a JSON object and is recorded without its body',
+  'redaction-failed':
+    'idempotency: redacting the response body failed and it is recorded without its body',
 };
 
 /** The extracted client key, distinguishing a missing key from an invalid one. */

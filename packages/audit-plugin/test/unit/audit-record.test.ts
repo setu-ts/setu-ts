@@ -9,6 +9,7 @@ import {
   matchAuditQuery,
   orderAndLimit,
   toAuditRow,
+  unreadableEntry,
 } from '../../src/storage/audit-record.ts';
 import type { AuditQuery, StoredAuditEntry } from '../../src/interfaces/index.ts';
 
@@ -51,6 +52,11 @@ describe('orderAndLimit', () => {
   it('returns the newest `limit` records, still ascending', () => {
     const out = orderAndLimit([entry('a', 100), entry('b', 200), entry('c', 300)], 2);
     expect(out.map((e) => e.id)).toEqual(['b', 'c']);
+  });
+
+  it('keeps an unreadable entry that the limit would drop', () => {
+    const out = orderAndLimit([unreadableEntry(100), entry('b', 200), entry('c', 300)], 2);
+    expect(out.map((e) => e.id)).toEqual(['', 'b', 'c']);
   });
 });
 

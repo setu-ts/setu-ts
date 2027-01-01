@@ -11,6 +11,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
 import {
   freezeAuditRecord,
+  isUnreadableEntry,
   matchAuditQuery,
   orderAndLimit,
   unreadableEntry,
@@ -168,7 +169,11 @@ export class FileAuditStorage implements IAuditStorage {
       entries.push(readLine(line) ?? unreadableEntry(entries.at(-1)?.timestamp ?? 0));
     }
 
-    const filtered = entries.filter((e) => !criteria || matchAuditQuery(e, criteria));
+    // A damaged line is an entry of the answer: skipping it would hide that a
+    // record was lost, also from `verifyAuditEntries`. So no filter drops it.
+    const filtered = entries.filter(
+      (e) => isUnreadableEntry(e) || !criteria || matchAuditQuery(e, criteria),
+    );
     return orderAndLimit(filtered, criteria?.limit);
   }
 
