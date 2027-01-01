@@ -81,6 +81,11 @@ while the scope stays alive until the handler and cleanup finish. Shutdown drain
 existing bound. Boot validation reports controller-reachable and unrelated graph findings together,
 once per failing edge/cycle/captive pair, including class aliases.
 
+A request-scoped service is cleaned up through the provider's `dispose` callback, not through the
+class itself: a class carrying `Symbol.dispose` or `Symbol.asyncDispose` is not cleaned up by
+itself, also not when it is registered with `@Injectable`. Give the provider a `dispose` callback
+that calls the method, as `{ scope: 'scoped', dispose: (value) => value[Symbol.dispose]() }`.
+
 A factory declares its dependencies in `inject` and receives them as arguments:
 `{ useFactory: (clock: Clock) => new UnitOfWork(clock), inject: [Clock] }`. An `inject` entry may be
 `{ token, optional }`: `optional: true` passes `undefined` when the token is missing, and

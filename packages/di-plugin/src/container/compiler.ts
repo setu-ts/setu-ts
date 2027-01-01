@@ -1,7 +1,7 @@
 /** Internal graph validation and direct resolver compilation. */
 import type { ContainerToken, InjectEntry } from '@setu-ts/common';
 import { CircularDetector } from './circular-detector.ts';
-import { ContainerValidationError } from './errors.ts';
+import { ContainerValidationError, tokenName } from './errors.ts';
 import type { ValidationFinding } from './errors.ts';
 import type { ExternalResolver } from './container.ts';
 import type { ProviderEntry, ProviderRegistry } from './provider-registry.ts';
@@ -169,7 +169,20 @@ export class Compiler {
         try {
           detector.enter(token);
         } catch {
-          add({ kind: 'cycle', token, path: next.slice(next.indexOf(token)) });
+          const path = next.slice(next.indexOf(token));
+          add({
+            kind: 'cycle',
+            token,
+            path,
+            labels: path.map((entryToken) => {
+              const provider = this.#registry.get(entryToken)?.provider;
+              return provider !== undefined &&
+                'useClass' in provider &&
+                provider.useClass.name !== ''
+                ? `${tokenName(entryToken)} (${provider.useClass.name})`
+                : tokenName(entryToken);
+            }),
+          });
           return;
         }
         try {

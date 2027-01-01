@@ -634,16 +634,16 @@ export class MeController {
 ## Response Shaping
 
 A decorated handler that returns a plain value is answered with `ctx.response.json(result)`. One
-that returns nothing answers an empty body, unless the route declares a schema for a successful
-response. Left undecorated that is the DEFAULT — `200`, JSON, no headers — and the three method
-decorators below change it, each writing to the response builder before the handler runs. So a
-handler can state something fixed about its response in its declaration, without accepting a request
-context it has no other use for.
+that returns nothing answers an empty body, unless it has already answered through `ctx.response` or
+the route declares a schema for a successful response. Left undecorated that is the DEFAULT — `200`,
+JSON, no headers — and the three method decorators below change it, each writing to the response
+builder before the handler runs. So a handler can state something fixed about its response in its
+declaration, without accepting a request context it has no other use for.
 
 For bytes or a stream, take the context with `@Params(Ctx())`. Return `ctx.response.send(bytes)`
 with a `Uint8Array` or `ctx.response.stream(body)` with a `ReadableStream<Uint8Array>`. Returning a
-web `Response`, `ArrayBuffer`, array-buffer view, `Blob`, or `ReadableStream` directly logs
-`UnsupportedReturnValueError` and answers `500`, including on a rendered route.
+web `Response`, `ArrayBuffer`, array-buffer view, `Blob`, `ReadableStream`, or a Node stream
+directly logs `UnsupportedReturnValueError` and answers `500`, including on a rendered route.
 
 | Decorator                      | What it sets                                     |
 | ------------------------------ | ------------------------------------------------ |
@@ -704,7 +704,9 @@ that already carries the status.
 handler still runs and a plain return is still serialised alongside the `Location` header. That is
 the point of the declarative form: the handler's work is the side effect. A handler that wants to
 decide per request should call `ctx.response.redirect(url)` itself through `Ctx()`, which terminates
-the response.
+the response. `@ResponseHeader('Location')` on an override of an inherited `@Redirect` is refused,
+because the inherited redirect still writes `Location`; declare `@HttpCode` and the header together
+on the override instead.
 
 **Every argument is checked at startup, never per request.** `@HttpCode` takes an integer in
 `[200, 599]`; `@Redirect` takes one in `[300, 399]` and a non-blank target with no control character

@@ -495,6 +495,12 @@ export interface MethodMeta {
   readonly bindings: RouteBinding[];
   /** Handler parameters. */
   readonly params: ParameterMetadata[];
+  /**
+   * Whether `@Params` was applied to this method, even with no sources. An
+   * empty application declares no parameters, so the merge drops inherited
+   * ones instead of keeping them for an empty list.
+   */
+  paramsDeclared?: boolean;
   /** Method-level middleware. */
   readonly middleware: MiddlewareEntry[];
   /**
@@ -683,7 +689,8 @@ function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
     ...inherited,
     ...own,
     bindings: own.bindings.length > 0 ? own.bindings : base.bindings,
-    params: own.params.length > 0 ? own.params : base.params,
+    // An empty `@Params()` declares a method without parameters.
+    params: own.paramsDeclared === true || own.params.length > 0 ? own.params : base.params,
     guards: [...base.guards, ...own.guards],
     middleware: [...base.middleware, ...own.middleware],
     middlewareAfterIdempotency: [
