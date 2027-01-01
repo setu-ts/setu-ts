@@ -125,7 +125,7 @@ export class HttpCollector {
     };
     this.#requestsOptions = { help: 'Total HTTP requests', labels };
     this.#errorsOptions = {
-      help: 'Total HTTP request errors (5xx, or a streamed body that broke)',
+      help: 'Total HTTP request errors (5xx, or a streamed body that broke through no fault of the client)',
       labels,
     };
     this.#activeOptions = { help: 'Active HTTP requests' };

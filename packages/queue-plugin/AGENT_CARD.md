@@ -44,8 +44,8 @@ export function createReceiptJobProcessor(
 
 - `add` returns the ID; `delayMs` delays; `priority` (0–9) runs higher first — SQS, Workers and
   Redis without scripting refuse above 0.
-- One processor per job: a second throws `DuplicateProcessorError`.
-- Polls each `pollIntervalMs` (1000 ms).
+- One processor per job name; a second throws `DuplicateProcessorError`.
+- Polls each `pollIntervalMs` (1000).
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs after the last attempt and can run
   twice: make both repeatable.
 - `timeoutMs` bounds each attempt. Pass on `job.signal`: it aborts at the timeout and before the

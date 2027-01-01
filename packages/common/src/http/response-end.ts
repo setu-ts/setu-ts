@@ -33,7 +33,8 @@ interface ObservedBody {
  * shutdown drain because of it, unlike one with a `ctx.defer` cleanup.
  *
  * Code that replaces a streamed answer with another stream has to cancel the
- * first one. Nobody reads or ends it otherwise, so `listener` is never called.
+ * first one. Nobody reads or ends it otherwise, so `listener` is only called if
+ * its source fails.
  *
  * @param response - The response
  * @param listener - Gets how the body ended and, for `failed`, the error of its source; what the
@@ -86,24 +87,26 @@ function observe(
     state.ended ??= [end, error];
     tell(state, ...state.ended);
   };
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    const chunk = await reader.read().catch(() => undefined);
+    if (chunk === undefined) return;
+    if (!chunk.done) return controller.enqueue(chunk.value);
+    report('sent');
+    controller.close();
+  };
   return new ReadableStream<Uint8Array>(
     {
       start(controller): void {
         // Also seen while nobody reads: a client that stopped reading asks for no chunk.
         void reader.closed.catch(async (error: unknown) => {
-          // Let a read that already received bytes hand them on.
-          await Promise.resolve();
+          // A read that already received bytes hands them on first.
+          await reading;
           report('failed', error);
           controller.error(error);
         });
       },
-      async pull(controller): Promise<void> {
-        const chunk = await reader.read().catch(() => undefined);
-        if (chunk === undefined) return;
-        if (!chunk.done) return controller.enqueue(chunk.value);
-        report('sent');
-        controller.close();
-      },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason: unknown): Promise<void> {
         report('cancelled');
         return reader.cancel(reason);

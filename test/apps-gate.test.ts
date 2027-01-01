@@ -637,7 +637,7 @@ describe('real-backend CI wiring', () => {
     // value would start the Prisma suites too. The `skip:` guards are pinned so
     // an unset variable is reported IGNORED, never passed by an early return.
     // The lookbehind admits the prefixed `OUTBOX_POSTGRES_URL`.
-    const assigned = /^ *(?<![A-Z_])POSTGRES_URL:.*$/gm;
+    const assigned = /(?<![A-Z_])POSTGRES_URL\s*[:=]/g;
     for (const workflow of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
       const text = await readFile(workflow, 'utf8');
       expect(text).not.toContain('VAULT_ADDR');

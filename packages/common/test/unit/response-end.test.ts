@@ -97,6 +97,23 @@ describe('onResponseEnd', () => {
     await expect(new Response(state.body).text()).rejects.toThrow('source broke');
   });
 
+  it('hands on every chunk that came before the failure', async () => {
+    let part = 0;
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        part++;
+        if (part < 3) controller.enqueue(new Uint8Array([part]));
+        else controller.error(new Error('source broke'));
+      },
+    });
+    const { response, state } = responseWith(source);
+    onResponseEnd(response, () => undefined);
+    const reader = state.body!.getReader();
+    expect([...(await reader.read()).value!]).toEqual([1]);
+    expect([...(await reader.read()).value!]).toEqual([2]);
+    await expect(reader.read()).rejects.toThrow('source broke');
+  });
+
   it('reports a reader that leaves, and stops the source', async () => {
     let cancelled: unknown;
     const { response, state } = responseWith(

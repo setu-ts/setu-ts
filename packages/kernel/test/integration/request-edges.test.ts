@@ -1043,7 +1043,7 @@ describe('streamed RPC replies hold the drain (V13-23)', () => {
 });
 
 describe('an error that a middleware dropped', () => {
-  const LOST = 'A middleware finished without awaiting next(), so this error reached nobody';
+  const LOST = 'next() failed after the middleware that did not await it had finished';
 
   it.each([
     ['answers without awaiting', 1, (next: () => Promise<void>) => void next()],

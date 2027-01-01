@@ -50,12 +50,30 @@ export function guardEmptyChunks(
     new Promise<void>((resolve) => {
       runtime.setTimeout(resolve, 0);
     });
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    for (;;) {
+      const chunk = await reader.read().catch(() => undefined);
+      if (chunk === undefined) return;
+      if (chunk.done) {
+        controller.close();
+        return;
+      }
+      if (!isEmptyChunk(chunk.value)) {
+        controller.enqueue(chunk.value);
+        return;
+      }
+      // Yield a whole turn of the event loop, not a microtask: only a timer
+      // lets I/O, other requests and timeouts run between empty chunks.
+      await nextTurn();
+    }
+  };
   return new ReadableStream<Uint8Array>(
     {
       start(controller) {
         void reader.closed.catch(async (error: unknown) => {
-          // Let a read that already received bytes hand them on.
-          await Promise.resolve();
+          // A read that already received bytes hands them on first.
+          await reading;
           try {
             onError?.(error);
           } catch {
@@ -64,23 +82,7 @@ export function guardEmptyChunks(
           controller.error(error);
         });
       },
-      async pull(controller): Promise<void> {
-        for (;;) {
-          const chunk = await reader.read().catch(() => undefined);
-          if (chunk === undefined) return;
-          if (chunk.done) {
-            controller.close();
-            return;
-          }
-          if (!isEmptyChunk(chunk.value)) {
-            controller.enqueue(chunk.value);
-            return;
-          }
-          // Yield a whole turn of the event loop, not a microtask: only a timer
-          // lets I/O, other requests and timeouts run between empty chunks.
-          await nextTurn();
-        }
-      },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason: unknown): Promise<void> {
         return reader.cancel(reason);
       },

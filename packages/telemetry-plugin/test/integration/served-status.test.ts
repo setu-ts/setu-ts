@@ -7,7 +7,12 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES, isWebSocketUpgradeRequest, TELEMETRY_CONTEXT_OPAQUE } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  isWebSocketUpgradeRequest,
+  TELEMETRY_CONTEXT_OPAQUE,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type {
   IWebSocketService,
   RouteHandler,
@@ -260,6 +265,34 @@ describe('the request span of the served status (real kernel app)', () => {
     expect(endedAtShutdown).toBeDefined();
     expect(recorded[0]!.statusCode).not.toBe(STATUS.error);
     await answer.body?.cancel().catch(() => undefined);
+  });
+
+  it('marks no error on a streamed body that broke through a fault of the client', async () => {
+    const { host, recorded } = createRecordingHost();
+    const app = await start(host);
+    try {
+      app.router.get('/feed', (ctx) =>
+        ctx.response.stream(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(
+                withHttpStatusHint(new Error('too slow'), {
+                  status: 408,
+                  title: 'Request Timeout',
+                  detail: 'too slow',
+                }),
+              );
+            },
+          }),
+        ),
+      );
+      const answer = await app.fetch(new Request('http://localhost/feed'));
+      await expect(answer.text()).rejects.toThrow('too slow');
+      expect(recorded[0]!.endedAt).toBeDefined();
+      expect(recorded[0]!.statusCode).not.toBe(STATUS.error);
+    } finally {
+      await app.stop();
+    }
   });
 
   it('marks a streamed body that broke an error, and ends its span once it failed', async () => {

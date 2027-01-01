@@ -82,8 +82,9 @@ function retryTimersOf(clock: CacheClock): ((fn: () => void, ms: number) => unkn
  * a successful write to a restored session and removes the row when it sees
  * one. The marker is a KV write too and may not be visible yet, so a
  * signed-out session can come back. Use `DurableObjectSessionStore` where a
- * sign-out must hold. A cancelled or refused retry throws `BackendUnavailableError`
- * (503).
+ * sign-out must hold. A refused retry, or a cancelled retry of a changed session,
+ * throws `BackendUnavailableError` (503); a cancelled retry that only extends the
+ * lifetime ends quietly.
  *
  * @example
  * ```typescript

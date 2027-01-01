@@ -401,8 +401,9 @@ fires at most once, and is cleared when `cancel()` settles or at `stop()`; with 
 is set. The kernel tries to unref it through `IRuntimeServices.unrefTimer` (a no-op on Workers;
 without that hook, whether the timer stays referenced depends on the runtime), and a timer that
 stays referenced can delay process exit until it fires or is cleared. A streamed body whose source
-fails is logged once as `Response stream failed` (`{ requestId, method, path, status, error }`), and
-the error still aborts the response.
+fails is logged once as `Response stream failed` (`{ requestId, method, path, status, error }`), or,
+when the client left, as `Response stream ended: the client left` at `info`. The error still aborts
+the response.
 
 ### Route Introspection
 
@@ -6063,12 +6064,12 @@ const user = await cache.getOrSet(`user:${id}`, async () => await getUser(id), 3
 Rules of `getOrSet` (since 0.15.0 unless noted):
 
 - After `CachePluginOptions.joinTimeoutMs` (default 5,000) without a result, one waiting caller
-  starts another load. The first successful load answers every caller, and a load stores its value
-  unless a newer one stored first or the key changed.
+  starts another load. The first successful load answers every caller; loads that still run then
+  store nothing. A `set` or `delete` of the key also stops them from storing.
 - A caller whose own load fails gets that error at once. When the newest load fails, every caller
-  that only waited gets its error; the next call loads again. When the first caller was cancelled
-  (`AbortError` or a text, thrown or as a `cause`), one of the others loads for all of them; after a
-  second one, each loads for itself.
+  that only waited gets its error; the next call loads again. When the caller whose load failed was
+  cancelled (`AbortError` or a text, thrown or as a `cause`), one of the others loads for all of
+  them; after a second one, each loads for itself.
 - `undefined` from the loader is returned and not stored. A value that cannot be stored is returned,
   and one warning per outage is logged.
 - A `set`, `delete` or `clear` ends the running loads of the key: they answer and do not write. This

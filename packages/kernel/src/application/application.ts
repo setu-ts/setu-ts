@@ -2886,12 +2886,12 @@ class Application implements IKernelApplication {
     );
   }
 
-  /** Logs an error that a middleware dropped by not awaiting `next()`. */
+  /** Logs an error of `next()` that came after its middleware had finished. */
   #reportLostError = (ctx: IRequestContext, error: unknown): void => {
     if (isClientAbort(ctx, error)) return;
     this.#logSafely(
       'error',
-      'A middleware finished without awaiting next(), so this error reached nobody',
+      'next() failed after the middleware that did not await it had finished',
       { ...requestErrorFields(ctx, error, fallbackErrorStatus(error)) },
     );
   };

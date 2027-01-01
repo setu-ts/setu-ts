@@ -224,7 +224,7 @@ async function loadFiles(
 
 /**
  * Reads the validated file's entries as Node's `--env-file` does: without filling in references.
- * Deno and Bun fill them in themselves, so their environment values need nothing more.
+ * Deno and Bun fill them in by rules of their own, and the environment value wins as it is.
  */
 function nodeFileValues(content: string): Map<string, string> {
   const values = new Map<string, string>();

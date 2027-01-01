@@ -3,8 +3,8 @@
  * Manager, Azure Key Vault) bound a backend call and classify its failure.
  *
  * An outage — a refused or lost connection, an expired `requestTimeoutMs`, a
- * `5xx` or `429` answer, an AWS `ThrottlingException`, a gRPC `UNAVAILABLE`
- * or `DEADLINE_EXCEEDED` — becomes
+ * `5xx` or `429` answer, an AWS `ThrottlingException`, a gRPC `UNAVAILABLE`,
+ * `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED` — becomes
  * {@linkcode SecretProviderUnavailableError} (`503`), as the Vault provider
  * has answered since 0.9.0. Any other failure (a refused credential, a
  * malformed name) becomes a plain `Error` naming the provider and the call,
@@ -160,8 +160,7 @@ export function toSecretsError(error: unknown, provider: string, operation: stri
 /**
  * The readiness rule of the cloud secrets probes: the backend answered. A
  * refused credential is an answer (a least-privilege credential may lack the
- * list permission the probe needs); a network failure, the bound, a `5xx` or a
- * gRPC `UNAVAILABLE`/`DEADLINE_EXCEEDED` is not.
+ * list permission the probe needs); an outage is not.
  *
  * @param probe - The listing call
  * @returns `true` when the backend answered

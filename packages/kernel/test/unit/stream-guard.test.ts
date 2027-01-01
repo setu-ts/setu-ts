@@ -40,6 +40,22 @@ describe('guardEmptyChunks', () => {
     expect((await reader.read()).done).toBe(true);
   });
 
+  it('hands on every chunk that came before the source failed', async () => {
+    const { runtime } = createFakeRuntime();
+    let part = 0;
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        part++;
+        if (part < 3) controller.enqueue(new Uint8Array([part]));
+        else controller.error(new Error('source broke'));
+      },
+    });
+    const reader = guardEmptyChunks(failing, runtime).getReader();
+    expect([...(await reader.read()).value!]).toEqual([1]);
+    expect([...(await reader.read()).value!]).toEqual([2]);
+    await expect(reader.read()).rejects.toThrow('source broke');
+  });
+
   it('drops an empty chunk and waits a timer turn before reading on', async () => {
     const { runtime, tick } = createFakeRuntime();
     const data = new Uint8Array([7]);

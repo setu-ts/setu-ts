@@ -237,7 +237,7 @@ describe('a reply inbox whose open never settles', () => {
   );
 });
 
-it('reports gateway timeout when Service Bus refuses the subscription', async () => {
+it('answers 503 when Service Bus refuses the subscription', async () => {
   const clock = clockRuntime();
   const { transport } = serviceBusTransport();
   vi.mocked(transport.createSubscription).mockRejectedValueOnce(new Error('Manage required'));

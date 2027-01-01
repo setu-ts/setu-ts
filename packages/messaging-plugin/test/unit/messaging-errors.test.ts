@@ -55,7 +55,7 @@ describe('messaging errors', () => {
     expect(err).toBeInstanceOf(Error);
   });
 
-  it('maps an otherwise unclassified reply inbox failure to gateway timeout', () => {
+  it('answers 503 for a reply inbox that could not be opened', () => {
     const error = new ReplyInboxUnavailableError('messaging.replies');
     expect(httpStatusHintOf(error)).toMatchObject({ status: 503, title: 'Service Unavailable' });
   });

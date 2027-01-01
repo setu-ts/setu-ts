@@ -139,6 +139,21 @@ describe('two templates differing only in parameter names share one path item', 
     expect(warnings[0]).toContain(`the route "${answering}", which answers it`);
   });
 
+  it('documents a route that joins a path whose first route is left out', () => {
+    const doc = generate(
+      [
+        route('GET', '/files/:id/*'),
+        route('POST', '/files/:name/*'),
+        route('GET', '/files/:id/:wildcard'),
+      ],
+      { onWarning: () => undefined },
+    );
+    expect(pathsOf(doc)).toEqual(['/files/{id}/{wildcard}']);
+    const item = operationsOf(doc, '/files/{id}/{wildcard}');
+    expect(item.get).toBeDefined();
+    expect(item.post).toBeDefined();
+  });
+
   it('takes the template of whichever route registered first', () => {
     const doc = generate([route('GET', '/users/:userId'), route('PUT', '/users/:id')]);
     expect(pathsOf(doc)).toEqual(['/users/{userId}']);

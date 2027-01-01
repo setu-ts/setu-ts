@@ -495,9 +495,10 @@ leaves may be cut off, and so may trace exports, mail events, auth events, passw
 stale cache refreshes. The platform caps that extra time at 30 seconds, the same as the kernel's 30
 s warning for a `cancel()` that does not settle, so on Workers that warning may not fire first.
 
-A failed stream is logged once by the kernel, `Response stream failed`, through the application's
-logger. On Node a refused upgrade is written by the adapter itself, with the reason phrase from a
-status table and an empty one for a status the table does not name.
+A failed stream is logged once by the kernel, `Response stream failed` (or
+`Response stream ended: the client left`), through the application's logger. On Node a refused
+upgrade is written by the adapter itself, with the reason phrase from a status table and an empty
+one for a status the table does not name.
 
 On Deno, `request.signal` aborts after every successful response (Deno's legacy behaviour), and the
 first read of it prints Deno's own notice once per process ("Deno.serve: request.signal aborts on

@@ -83,8 +83,9 @@ Values are merged in the following order (highest precedence first):
 2. **Earlier file paths** (`.env.local` overrides `.env`)
 3. **Later file paths**
 
-`undefined` entries in `runtime.env` are filtered out. A value the runtime has already loaded from
-one of these files still counts as a file value, so its `${NAME}` references are filled in.
+`undefined` entries in `runtime.env` are filtered out. A value that Node's `--env-file` has already
+loaded from one of these files still counts as a file value, so its `${NAME}` references are filled
+in.
 
 The plugin reads the same files while your tests run. For a value of their own, set it in the
 environment of the test process, for example with a test script that loads `.env.test`.
@@ -108,6 +109,10 @@ source is a file. A reference may name a real environment variable, because refe
 against the final merged configuration. Environment values arrive exactly as set: they are not
 scanned, and a `${NAME}` in one stays literal. In a file value, `\$` keeps a dollar sign without
 starting a reference.
+
+When the runtime loads the same file first, Node passes references on unfilled, and this plugin
+fills them. Deno and Bun fill them by their own rules: Deno leaves a reference in single quotes as
+it is, and one to a later line empty.
 
 ```env
 # .env

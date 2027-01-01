@@ -1376,7 +1376,8 @@ export class OpenApiGenerator {
         // A later template differing only in parameter names joins the first
         // one. The method the first template already documents stays; the
         // warning names both templates and says what happened.
-        const item = paths[owner.template] as Record<string, OpenApiOperation>;
+        // The first template has no path item while its own route is left out.
+        const item = (paths[owner.template] ??= {}) as Record<string, OpenApiOperation>;
         if (item[method] !== undefined) {
           this.#warn(
             `The route templates ${JSON.stringify(owner.registered)} and ` +

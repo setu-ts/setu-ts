@@ -66,7 +66,8 @@ internal.
   Cloudflare Workers, cleanup after the response, whether the body ends, is cancelled or its request
   aborts, is kept alive through `runtime.waitUntil` when `RuntimePlugin({ waitUntil })` set it, and
   the platform cuts it at 30 s), so a handler that never settles keeps what it holds; a failed
-  response stream is logged once as `Response stream failed`.
+  response stream is logged once as `Response stream failed`, or as
+  `Response stream ended: the client left` at `info` when the client left.
 
 <!-- version:history -->
 

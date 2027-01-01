@@ -137,15 +137,15 @@ can coexist in one application.
 callers in one process that ask for the same key share the first successful result:
 
 - After `joinTimeoutMs` without a result, one waiting caller starts another load, and so on. The
-  first successful load answers every waiting caller. A load can store its value while callers are
-  waiting if a newer one has not already stored a value and the key has not changed.
+  first successful load answers every waiting caller. Loads that still run then store nothing, and
+  neither does a load whose key was changed in the meantime.
 - A caller whose own load fails gets that error at once. When the newest load fails, its error
-  reaches every caller that only waited, also while an older load still runs. When the first caller
-  was cancelled, one of the others loads for all of them; when that one was cancelled too, each of
-  the rest loads for itself. The cache sees a cancellation in an `AbortError` or a text, thrown or
-  as the `cause` of the error. A loader with a time limit of its own should throw another error, as
-  `AbortSignal.timeout` does: a limit that keeps throwing `AbortError` ends with every waiting
-  caller loading for itself.
+  reaches every caller that only waited, also while an older load still runs. When the caller whose
+  load failed was cancelled, one of the others loads for all of them; when that one was cancelled
+  too, each of the rest loads for itself. The cache sees a cancellation in an `AbortError` or a
+  text, thrown or as the `cause` of the error. A loader with a time limit of its own should throw
+  another error, as `AbortSignal.timeout` does: a limit that keeps throwing `AbortError` ends with
+  every waiting caller loading for itself.
 - A waiting caller gets its own copy of the value.
 - A loader that gives `undefined` is not stored; a loader that gives `null` counts as a miss at the
   next call. `has()` returns `true` for a stored `null`; `get()` and `getOrSet()` treat it as a
