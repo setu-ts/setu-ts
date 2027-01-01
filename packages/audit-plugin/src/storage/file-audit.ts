@@ -228,11 +228,39 @@ export class FileAuditStorage implements IAuditStorage {
   }
 }
 
+/** The fields a stored record has. */
+const RECORD_FIELDS: ReadonlySet<string> = new Set([
+  'action',
+  'resource',
+  'resourceId',
+  'userId',
+  'result',
+  'before',
+  'after',
+  'metadata',
+  'integrity',
+  'id',
+  'timestamp',
+]);
+
+/** The fields whose value is a body object. */
+const BODY_FIELDS = ['before', 'after', 'metadata'] as const;
+
 /** The entry a line holds, or `undefined` when the line is damaged. */
 function readLine(line: string): StoredAuditEntry | undefined {
   try {
     const parsed: unknown = JSON.parse(line);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    // Parsing keeps only the last of two fields with one name, so a line that
+    // repeats a field is not the same text when it is written again.
+    if (JSON.stringify(parsed) !== line.trim()) return undefined;
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).some((name) => !RECORD_FIELDS.has(name))) return undefined;
+    for (const field of BODY_FIELDS) {
+      if (!Object.hasOwn(record, field)) continue;
+      const body = record[field];
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
+    }
     return freezeAuditRecord(parsed as StoredAuditEntry);
   } catch {
     return undefined;

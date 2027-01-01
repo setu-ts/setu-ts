@@ -168,14 +168,20 @@ export function unreadableEntry(timestamp: number): StoredAuditEntry {
   });
 }
 
-/** Reads a JSON body column; a damaged one is replaced by a marker, never thrown. */
+/** Reads a JSON body column; an absent one stays absent and any other unreadable value is marked. */
 function parseBodyColumn(column: unknown): Readonly<Record<string, unknown>> | undefined {
-  if (typeof column !== 'string') return undefined;
+  if (column === undefined || column === null) return undefined;
+  if (typeof column !== 'string') return UNREADABLE_BODY;
+  let parsed: unknown;
   try {
-    return JSON.parse(column);
+    parsed = JSON.parse(column);
   } catch {
     return UNREADABLE_BODY;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return UNREADABLE_BODY;
+  }
+  return parsed as Readonly<Record<string, unknown>>;
 }
 
 /**

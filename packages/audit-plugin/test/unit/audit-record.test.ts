@@ -420,4 +420,20 @@ describe('fromAuditRow — the integrity column', () => {
     expect(entry.metadata).toEqual({ unreadable: true });
     expect(JSON.stringify(entry)).not.toContain('{not json');
   });
+
+  it('a JSON body column that is not an object is marked unreadable', () => {
+    for (const column of ['false', '0', 'null', '"text"', '[1]']) {
+      const entry = fromAuditRow({ ...baseRow, after: column });
+      expect(entry.after, column).toEqual({ unreadable: true });
+    }
+  });
+
+  it('a non-string body column is marked unreadable unless it is absent', () => {
+    for (const column of [false, 0, ['a']]) {
+      const entry = fromAuditRow({ ...baseRow, after: column });
+      expect(entry.after, String(column)).toEqual({ unreadable: true });
+    }
+    expect(fromAuditRow({ ...baseRow, after: null }).after).toBeUndefined();
+    expect(fromAuditRow({ ...baseRow }).after).toBeUndefined();
+  });
 });
