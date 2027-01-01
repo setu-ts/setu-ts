@@ -231,7 +231,7 @@ function flattenModules(
       if (typeof provider === 'function') {
         assertSameCopy(provider);
         providers.push(provider);
-      } else factories.push(provider);
+      } else if (!factories.includes(provider)) factories.push(provider);
     }
     for (const controller of meta.controllers) assertSameCopy(controller);
     controllers.push(...meta.controllers);
@@ -432,6 +432,8 @@ function assertUniqueClassTokens(
   container: boolean,
   services: readonly Constructor[],
   others: readonly Constructor[],
+  moduleClasses: readonly Constructor[],
+  factories: readonly ModuleFactoryProvider[],
 ): void {
   const listed = new Map<string, Constructor>();
   const check = (target: Constructor, registered: boolean): void => {
@@ -446,6 +448,24 @@ function assertUniqueClassTokens(
   };
   for (const target of services) check(target, true);
   for (const target of others) check(target, container);
+  const moduleEntries = new Map<ModuleFactoryProvider['provide'], string>(
+    moduleClasses.map((target) => [
+      serviceToken(metadataStore.getService(target), target),
+      className(target),
+    ]),
+  );
+  for (const { provide, useFactory } of factories) {
+    // An inline `useFactory: () => …` is named after its property.
+    const own = useFactory.name;
+    const name = own === '' || own === 'useFactory' ? 'a factory' : `the factory ${own}`;
+    const previous = moduleEntries.get(provide);
+    if (previous !== undefined) {
+      throw new Error(
+        `Two module providers are listed for token '${providedName(provide)}': ${previous} and ${name}. Give one its own token.`,
+      );
+    }
+    moduleEntries.set(provide, name);
+  }
 }
 
 /** Describes a cycle through the class whose dependency could not be resolved. */
@@ -2164,11 +2184,17 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       const policies = dedup(opts.policies ?? []);
       warnCrossFamilyMisregistration(ctx, controllers, services, policies, ingress);
 
-      assertUniqueClassTokens(ctx.container !== undefined, services, [
-        ...policies,
-        ...controllers.filter((target) => metadataStore.getController(target) !== undefined),
-        ...ingress,
-      ]);
+      assertUniqueClassTokens(
+        ctx.container !== undefined,
+        services,
+        [
+          ...policies,
+          ...controllers.filter((target) => metadataStore.getController(target) !== undefined),
+          ...ingress,
+        ],
+        fromModules.providers,
+        fromModules.factories,
+      );
 
       for (const entry of fromModules.factories) {
         registerFactory(ctx, entry, bindingResolver);
