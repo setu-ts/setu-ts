@@ -11,6 +11,7 @@
 import { callbackAnswers } from '@setu-ts/common/checks';
 import { checks, endpoint, readHeaders, requestChecks, suppliedFetch } from './client-checks.ts';
 import { createAttemptTimeout, createDefaultClientTiming } from './timing.ts';
+import { markFetchFailure } from './transport-status.ts';
 import type {
   ClientOptions,
   ClientRequest,
@@ -597,6 +598,11 @@ export class HttpClient implements IHttpClient {
         }
 
         return result;
+      } catch (error) {
+        if (!responseInterceptorFailed && !(error instanceof HttpClientError)) {
+          markFetchFailure(error, req.signal);
+        }
+        throw error;
       } finally {
         // No timer and no caller-signal listener outlives the attempt — body
         // reading and response interceptors included, so a caller abort still

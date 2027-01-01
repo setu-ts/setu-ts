@@ -191,6 +191,16 @@ What to do about an unknown outcome:
   new error each time: one error object kept in a constant releases every key it is thrown for.
 - Queue jobs and broker messages behind `idempotentIngress` run again after any thrown error.
 
+A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
+through `errorHandler()`. To answer 504, import `withHttpStatusHint` from `@setu-ts/common` and use
+these two lines in the catch block for that fetch. Here `timeoutHint` is
+`{ status: 504, title: 'Gateway Timeout', detail: 'The upstream service did not answer.' }`.
+
+```typescript
+if (error instanceof DOMException && error.name === 'TimeoutError') throw withHttpStatusHint(error, timeoutHint);
+throw error;
+```
+
 ## Replay rules
 
 A replay writes the stored status and headers, adds `Idempotent-Replayed: true`, and sends the

@@ -122,6 +122,16 @@ terminal — a guard's `401`, the rate limiter's `429`, and an unmatched-path `4
 `respondToUnmatched` is `true` — is emitted outside `errorHandler`, so each keeps its formatter's
 JSON no matter what this callback renders.
 
+A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
+through `errorHandler()`. To answer 504, import `withHttpStatusHint` from `@setu-ts/common` and use
+these two lines in the catch block for that fetch. Here `timeoutHint` is
+`{ status: 504, title: 'Gateway Timeout', detail: 'The upstream service did not answer.' }`.
+
+```typescript
+if (error instanceof DOMException && error.name === 'TimeoutError') throw withHttpStatusHint(error, timeoutHint);
+throw error;
+```
+
 ## What it exports
 
 - **`HttpError`** — the error type, carrying a status, a message and optional details. The status is

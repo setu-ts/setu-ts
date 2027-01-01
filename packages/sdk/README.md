@@ -670,6 +670,21 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `ClientCircuitOpenError` | Circuit breaker is open for the request origin              |
 | `OpenApiCodegenError`    | Invalid OpenAPI document during code generation             |
 
+With `errorHandler()`, an uncaught SDK deadline or a lost connection after sending answers 504. A
+connection the transport reports as refused or never made answers 503. Some transports, including
+browser fetch, give no connection stage for a failed request. An unclassified failure keeps its
+usual 500 response.
+
+A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
+through `errorHandler()`. To answer 504, import `withHttpStatusHint` from `@setu-ts/common` and use
+these two lines in the catch block for that fetch. Here `timeoutHint` is
+`{ status: 504, title: 'Gateway Timeout', detail: 'The upstream service did not answer.' }`.
+
+```typescript
+if (error instanceof DOMException && error.name === 'TimeoutError') throw withHttpStatusHint(error, timeoutHint);
+throw error;
+```
+
 ## Public Surface
 
 | Export                        | Kind        | Description                              |

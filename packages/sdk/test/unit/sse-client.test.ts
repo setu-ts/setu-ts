@@ -1,3 +1,4 @@
+import { httpStatusHintOf } from '@setu-ts/common';
 /** Behavior tests for the fetch-based SSE client. */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -324,6 +325,25 @@ describe('createSseClient', () => {
 
     expect(calls[1]?.has('last-event-id')).toBe(false);
     expect(client.state).toBe('closed');
+  });
+
+  it.each([
+    ['ECONNREFUSED', 503],
+    ['UND_ERR_SOCKET', 504],
+  ] as const)('reports the original transport error %s with status %s', async (code, status) => {
+    const failure = new TypeError('connection ended', { cause: { code } });
+    const errors: unknown[] = [];
+    createSseClient({
+      url: 'https://example.test/events',
+      timing: immediateTiming,
+      reconnect: { maxAttempts: 0 },
+      fetch: () => Promise.reject(failure),
+      onEvent: () => {},
+      onError: (error) => errors.push(error),
+    });
+    await flush();
+    expect(errors).toEqual([failure]);
+    expect(httpStatusHintOf(failure)?.status).toBe(status);
   });
 
   it('reports transport and payload errors before giving up', async () => {

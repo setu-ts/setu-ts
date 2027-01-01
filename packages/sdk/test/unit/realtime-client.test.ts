@@ -1,3 +1,4 @@
+import { httpStatusHintOf } from '@setu-ts/common';
 /** Behavior tests for the WebSocket realtime client. */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -1076,7 +1077,9 @@ it('answers requests in flight when the server closes with a refusal code', asyn
     socket.open();
     const pending = client.request('save', { id: 1 });
     socket.serverCloses(1008);
-    await expect(pending).rejects.toThrow(RealtimeDisconnectedError);
+    const error: unknown = await pending.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RealtimeDisconnectedError);
+    expect(httpStatusHintOf(error)?.status).toBe(504);
     expect(client.state).toBe('closed');
   } finally {
     client.close();

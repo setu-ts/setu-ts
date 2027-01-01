@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { createClient } from '@setu-ts/sdk';
 /**
  * A thrown handler error settles on the answer the client was given, through a
  * REAL kernel application: the answer-format table, the recorded and released
@@ -86,6 +88,55 @@ const send = (app: IKernelApplication, key: string, body = '{"amount":1}'): Prom
       body,
     }),
   );
+
+describe('outbound HTTP failures in an idempotent route', () => {
+  it.each([
+    ['SDK deadline', 504, 1],
+    ['SDK refused connection', 503, 2],
+    ['SDK lost connection', 504, 1],
+    ['plain fetch deadline', 500, 2],
+  ] as const)('%s answers %d and runs the handler %d times', async (mode, status, runs) => {
+    const upstream = createServer((request) => {
+      if (mode === 'SDK lost connection') request.socket.destroy();
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const address = upstream.address();
+    if (address === null || typeof address === 'string') throw new Error('No test listener');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const stopUpstream = () =>
+      new Promise<void>((resolve) => {
+        upstream.closeAllConnections();
+        upstream.close(() => resolve());
+      });
+    if (mode === 'SDK refused connection') await stopUpstream();
+    const client = createClient({ baseUrl, timeoutMs: 30 });
+    const { app, state } = await buildApp(
+      { errors: { logErrors: false } },
+      async (ctx, current) => {
+        current.count += 1;
+        if (mode === 'plain fetch deadline') {
+          await fetch(baseUrl, { signal: AbortSignal.timeout(30) });
+        } else {
+          await client.request({ method: 'POST', path: 'payments' });
+        }
+        return ctx.response.send();
+      },
+    );
+    try {
+      const first = await send(app, 'outbound');
+      expect(first.status).toBe(status);
+      expect(await first.clone().text()).not.toContain(baseUrl);
+      const repeat = await send(app, 'outbound');
+      expect(repeat.status).toBe(status);
+      expect(repeat.headers.get('Idempotent-Replayed')).toBe(runs === 1 ? 'true' : null);
+      if (runs === 1) expect(await repeat.text()).toBe(await first.text());
+      expect(state.count).toBe(runs);
+    } finally {
+      await app.stop();
+      if (mode !== 'SDK refused connection') await stopUpstream();
+    }
+  });
+});
 
 describe('a thrown 504 is recorded under the key', () => {
   it.each([

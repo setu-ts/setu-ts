@@ -4,6 +4,7 @@ import { callbackAnswers, observeCallback } from '@setu-ts/common/checks';
 import { checks, endpoint, reconnectOptions, requestChecks } from '../http/client-checks.ts';
 import { RealtimeDisconnectedError } from '../errors.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
+import { markFetchFailure, markTransportError } from '../http/transport-status.ts';
 import type { IClientTiming } from '../http/contracts.ts';
 import { jitteredReconnectDelay } from './reconnect-jitter.ts';
 import { RealtimeRequests } from './realtime-requests.ts';
@@ -103,7 +104,10 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   }
 
   send(message: TOutgoing): void {
-    if (this.#socket?.readyState !== OPEN) throw new Error('Realtime client is not connected.');
+    if (this.#socket?.readyState !== OPEN) {
+      const error = new Error('Realtime client is not connected.');
+      throw this.#closed ? error : markTransportError(error, 503);
+    }
     this.#socket.send(typeof message === 'string' ? message : JSON.stringify(message));
   }
 
@@ -134,7 +138,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     this.#closed = true;
     // Every request in flight is answered now rather than at its deadline: no
     // reply can arrive once this client stops listening.
-    this.#requests.disconnect();
+    this.#requests.disconnect(true);
     // Aborting disarms a reconnect delay already sleeping. Without this the
     // timer stays pending for up to `maxDelayMs`, holding the process open
     // long after the caller closed the client.
@@ -151,7 +155,8 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
    */
   #sendText(text: string): void {
     if (this.#closed || this.#socket?.readyState !== OPEN) {
-      throw new RealtimeDisconnectedError('Realtime client is not connected.');
+      const error = new RealtimeDisconnectedError('Realtime client is not connected.');
+      throw this.#closed ? error : markTransportError(error, 503);
     }
     this.#socket.send(text);
   }
@@ -199,6 +204,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     try {
       socket = this.#factory(url);
     } catch (error: unknown) {
+      markFetchFailure(error, this.#controller.signal);
       this.#reportFrameError(error);
       void this.#scheduleReconnect();
       return;
@@ -216,7 +222,13 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       this.#setState('open');
     };
     this.#listenForMessages(socket);
-    socket.onerror = () => this.#reportFrameError(new Error('Realtime WebSocket error.'));
+    socket.onerror = () =>
+      this.#reportFrameError(
+        markTransportError(
+          new Error('Realtime WebSocket error.'),
+          openedAt === undefined ? 503 : 504,
+        ),
+      );
     socket.onclose = (event: CloseEvent) => {
       if (!this.#isCurrentSocket(socket)) return;
       const code = closeCodeOf(event);
@@ -224,6 +236,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
         // A refusal repeats identically, so the client stops for good instead
         // of reconnecting.
         this.#reportFrameError(new Error(`Realtime connection refused with close code ${code}.`));
+        this.#requests.disconnect();
         this.close();
         return;
       }

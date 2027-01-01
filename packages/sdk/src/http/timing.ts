@@ -8,6 +8,7 @@
  */
 
 import type { IClientTiming } from './contracts.ts';
+import { markTransportError } from './transport-status.ts';
 
 /**
  * Factory returning the default `IClientTiming` backed by
@@ -125,7 +126,10 @@ export function createAttemptTimeout(
   const deadline = new Promise<never>((_resolve, reject) => {
     rejectDeadline = reject;
     timer = setTimeout(() => {
-      const reason = new DOMException(`No answer within ${timeoutMs} ms.`, 'TimeoutError');
+      const reason = markTransportError(
+        new DOMException(`No answer within ${timeoutMs} ms.`, 'TimeoutError'),
+        504,
+      );
       // The attempt's own controller is aborted first: a fetch honoring its
       // signal stops here. The race against `deadline` then rejects the
       // attempt even when the fetch ignores the signal.
