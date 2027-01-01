@@ -133,6 +133,66 @@ describe('knownIssuesProblems', () => {
       version: '0.15.0',
       problem: null,
     },
+    {
+      name: 'a prerelease heading is refused for another release',
+      page: good.replace('## 0.15.0', '## 0.14.0-rc.1'),
+      version: '0.15.0',
+      problem: 'names 0.14.0-rc.1, older than the release 0.15.0',
+    },
+    {
+      name: 'a prerelease heading passes for that prerelease',
+      page: good.replace('## 0.15.0', '## 0.16.0-rc.1'),
+      version: '0.16.0-rc.1',
+      problem: null,
+    },
+    {
+      name: 'the prerelease heading of this release is refused for the release',
+      page: good.replace('## 0.15.0', '## 0.15.0-rc.1'),
+      version: '0.15.0',
+      problem: 'names 0.15.0-rc.1, older than the release 0.15.0',
+    },
+    {
+      name: 'the release heading passes for a prerelease of it',
+      page: good,
+      version: '0.15.0-rc.1',
+      problem: null,
+    },
+    {
+      name: 'a second version heading in another form is counted',
+      page: `${good}\n## [0.14.1] (2026-12-24)\n\nOld.\n`,
+      version: '0.15.0',
+      problem: 'has 2 version headings',
+    },
+    {
+      name: 'the same page with the extra heading in inline code passes',
+      page: `${good}\nA heading such as \`## [0.14.1]\` or \`<!--\` is text.\n`,
+      version: '0.15.0',
+      problem: null,
+    },
+    {
+      name: 'a heading with more than the version is refused',
+      page: good.replace('## 0.15.0', '## 0.15.0 (2027-01-10)'),
+      version: '0.15.0',
+      problem: 'write only the version',
+    },
+    {
+      name: 'a comment after the content on one line passes',
+      page: lines('# Known issues', '', '## 0.15.0', '', 'No confirmed issue. <!-- checked -->'),
+      version: '0.15.0',
+      problem: null,
+    },
+    {
+      name: 'an old section after an inline comment marker is still counted',
+      page: lines('## 0.15.0', '', 'Write `<!--` here.', '', '## 0.14.1', '', 'Old.', '<!-- x -->'),
+      version: '0.15.0',
+      problem: 'has 2 version headings',
+    },
+    {
+      name: 'headings inside a longer fence are text',
+      page: lines('## 0.15.0', '', 'Shape:', '', '````', '```', '## 0.14.1', '```', '````'),
+      version: '0.15.0',
+      problem: null,
+    },
     // The section must hold content a reader could follow.
     {
       name: 'an empty section is refused',

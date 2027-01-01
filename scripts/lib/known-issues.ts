@@ -18,58 +18,31 @@
  * versions itself.
  */
 
+import { scanFences } from '../check-docs.ts';
 import { bumpKind } from '../release-shape.ts';
 
 /** The page the check reads, relative to the repository root. */
 export const KNOWN_ISSUES_PAGE = 'docs/known-issues.md';
 
-/**
- * A `## <version>` heading: the whole heading text is one SemVer version.
- * Matching the SHAPE, never comparing values, is what keeps a heading such as
- * `## Notes` out of the count — and keeps a non-version string away from
- * `bumpKind`, which throws on one.
- */
-const VERSION_HEADING = /^## (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\s*$/;
+/** A `## ` heading that starts with a version, however the version is written. */
+const VERSION_HEADING = /^## +(\[?v?\d+\.\d+\.\d+.*?)\s*$/;
 
-const FENCE = /^\s*(```|~~~)/;
+/** A heading text that is one SemVer version and nothing else. */
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-/** One line of the page, with whether it counts as content. */
-interface PageLine {
-  readonly text: string;
-  /** Outside every code fence and HTML comment. */
-  readonly live: boolean;
-}
-
-/**
- * Marks each line as inside a code fence, inside an HTML comment, or neither.
- * Either may span several lines, and a marker of one inside the other is text.
- *
- * @param page - The page's full text
- * @returns One entry per line, in file order
- */
-function scanLines(page: string): readonly PageLine[] {
-  let openFence = false;
-  let inComment = false;
-  return page.split('\n').map((text) => {
-    if (openFence) {
-      if (FENCE.test(text)) openFence = false;
-      return { text, live: false };
-    }
-    if (inComment) {
-      if (text.includes('-->')) inComment = false;
-      return { text, live: false };
-    }
-    if (FENCE.test(text)) {
-      openFence = true;
-      return { text, live: false };
-    }
-    if (text.includes('<!--')) {
-      // A comment that opens and closes on one line leaves the state alone.
-      if (text.indexOf('-->', text.indexOf('<!--') + 4) === -1) inComment = true;
-      return { text, live: false };
-    }
-    return { text, live: true };
-  });
+/** The page's lines with code blocks and HTML comments blanked. */
+function visibleLines(page: string): readonly string[] {
+  const lines = page.split('\n');
+  const { fenced } = scanFences(lines);
+  return (
+    lines
+      .map((line, index) => (fenced[index] === true ? '' : line))
+      .join('\n')
+      // Inline code stays content, but a comment marker inside it is only text.
+      .replace(/(`+)[^`\n]+\1/g, 'code')
+      .replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\n]/g, ''))
+      .split('\n')
+  );
 }
 
 /**
@@ -96,11 +69,10 @@ export function knownIssuesProblems(page: string | undefined, version: string): 
         'release (docs/releasing.md, "Prepare on a release branch").',
     ];
   }
-  const lines = scanLines(page);
+  const lines = visibleLines(page);
   const headings: { readonly name: string; readonly line: number }[] = [];
-  for (const [index, entry] of lines.entries()) {
-    if (!entry.live) continue;
-    const match = VERSION_HEADING.exec(entry.text);
+  for (const [index, text] of lines.entries()) {
+    const match = VERSION_HEADING.exec(text);
     if (match !== null) headings.push({ name: match[1], line: index });
   }
   if (headings.length === 0) {
@@ -117,27 +89,31 @@ export function knownIssuesProblems(page: string | undefined, version: string): 
     ];
   }
   const heading = headings[0]!; // exactly one heading was found above
+  if (!PLAIN_VERSION.test(heading.name)) {
+    return [
+      `${KNOWN_ISSUES_PAGE} has the heading '## ${heading.name}' — write only the version, ` +
+        "for example '## 0.15.0'.",
+    ];
+  }
   // Older means the page still describes the previous release; newer is the
   // next release already written up, which CI sees before the version moves.
-  if (bumpKind(version, heading.name) === 'backwards') {
+  // A prerelease of the same version is older too: only the release itself fits.
+  const core = heading.name.split('-')[0]!;
+  const prereleaseOfThis = heading.name !== core && version.split('-')[0] === core;
+  if (heading.name !== version && (prereleaseOfThis || bumpKind(version, core) === 'backwards')) {
     return [
       `${KNOWN_ISSUES_PAGE} names ${heading.name}, older than the release ${version} — set its ` +
         'heading to the version being cut. A newer version passes: CI runs this check before ' +
         'the version is raised.',
     ];
   }
-  // The section runs from its heading to the next `## ` heading. Only live,
-  // non-heading text counts, so the entry template comment alone leaves
-  // nothing a reader could follow.
-  let hasContent = false;
-  for (const entry of lines.slice(heading.line + 1)) {
-    if (!entry.live) continue;
-    if (/^## /.test(entry.text)) break;
-    if (!/^#/.test(entry.text) && entry.text.trim() !== '') {
-      hasContent = true;
-      break;
-    }
-  }
+  // The section runs from its heading to the next `## ` heading, and a
+  // sub-heading alone leaves nothing a reader could follow.
+  const rest = lines.slice(heading.line + 1);
+  const end = rest.findIndex((text) => /^## /.test(text));
+  const hasContent = rest
+    .slice(0, end === -1 ? undefined : end)
+    .some((text) => text.trim() !== '' && !text.startsWith('#'));
   if (!hasContent) {
     return [
       `${KNOWN_ISSUES_PAGE}'s ${heading.name} section is empty — write "No confirmed issue." ` +
