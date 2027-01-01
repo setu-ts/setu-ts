@@ -322,6 +322,8 @@ sessions.
   the user's other sessions once; the session this sign-in creates stays.
 - On a password change page, sign the user in again afterwards, or their own session ends too. The
   recipe is under [Ending every session of a user](#ending-every-session-of-a-user).
+- A sign-in that is being checked while the password changes can still start a session. Change the
+  password again to end it.
 - To switch the check off, delete the `sessionStamp` setting and its import from `setu.config.ts`.
 
 #### Add a field to the user table
