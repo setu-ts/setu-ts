@@ -140,6 +140,13 @@ export interface RpcReply {
    * streamed.
    */
   readonly trailers?: Promise<Headers>;
+  /**
+   * The path of the procedure that answered; absent when no procedure has this
+   * path.
+   *
+   * @since 0.15.0
+   */
+  readonly procedure?: string;
 }
 
 /**

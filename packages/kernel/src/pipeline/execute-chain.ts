@@ -155,7 +155,12 @@ function executeUnobserved(
     const next = (): Promise<void> => {
       if (nextCalled) throw doubleNextError(names, position, fn);
       nextCalled = true;
-      return dispatch();
+      const promise = dispatch();
+      // A rejected next() that nobody awaited stays within its request: the
+      // empty handler keeps the rejection from reaching the process. The
+      // ORIGINAL promise is returned, so an awaiting stage still gets the error.
+      promise.catch(() => undefined);
+      return promise;
     };
     try {
       const result = fn(ctx, next);
@@ -217,7 +222,12 @@ async function executeObserved(
         // caller's completion record — the outcome, not a new behavior.
         downstreamSkipped = true;
       }
-      return run();
+      const promise = run();
+      // A rejected next() that nobody awaited stays within its request: the
+      // empty handler keeps the rejection from reaching the process. The
+      // ORIGINAL promise is returned, so an awaiting stage still gets the error.
+      promise.catch(() => undefined);
+      return promise;
     };
     const startedAtMs = observer.clock();
     try {

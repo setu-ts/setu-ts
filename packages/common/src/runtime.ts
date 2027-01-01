@@ -837,7 +837,19 @@ export interface IHttpAdapter {
    * @param options - `graceMs`: how long, in milliseconds, answers that are
    *   still being sent may take to finish. An adapter may ignore it.
    */
-  close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void>;
+  close(
+    handle: ServerHandle,
+    options?: {
+      readonly graceMs?: number;
+      /**
+       * Called when the limit ended before every answer was sent, and the rest
+       * is dropped.
+       *
+       * @since 0.15.0
+       */
+      readonly onCut?: () => void;
+    },
+  ): Promise<void>;
   /**
    * Starts the drain: tells clients with persistent connections that this
    * server is going away, while every request already in flight continues.

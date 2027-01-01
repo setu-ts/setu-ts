@@ -89,6 +89,17 @@ export class LifecycleManager implements ILifecycleApi {
   #closeStarted = false;
 
   /**
+   * Clears the close phase of an earlier, failed start. Otherwise a close hook
+   * registered while the next start is cancelled would run on its own, and
+   * `stop()` would not wait for it.
+   *
+   * @since 0.15.0
+   */
+  beginStart(): void {
+    this.#closeStarted = false;
+  }
+
+  /**
    * Installs the diagnostics observer for hook invocations. Pass `undefined`
    * to detach (teardown).
    *

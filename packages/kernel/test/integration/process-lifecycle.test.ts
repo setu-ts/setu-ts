@@ -221,6 +221,46 @@ describe('stop and drain log lines (V13-13)', () => {
     });
     held.resolve();
   });
+
+  it('stops an application that never listened with a single line', async () => {
+    const fake = createFakeRuntime();
+    const calls: LogCall[] = [];
+    const app = createApplication({ plugins: [runtimeWith(fake), recordingLogger(calls)] });
+    await app.start();
+    await app.stop();
+    expect(calls.map((call) => call.message)).toEqual(['Server stopped']);
+  });
+
+  it('still reports a timed-out drain of an application that never listened', async () => {
+    const fake = createFakeRuntime();
+    const calls: LogCall[] = [];
+    const held = deferred();
+    const app = createApplication({
+      plugins: [runtimeWith(fake), recordingLogger(calls)],
+    });
+    app.router.get('/held', async (ctx) => {
+      await held.promise;
+      return ctx.response.text('late');
+    });
+    await app.start({ drainTimeoutMs: 100 });
+    void app.inject({ method: 'GET', url: '/held' });
+    await flush();
+
+    const stopping = app.stop();
+    await advance(fake, 200);
+    await stopping;
+
+    const messages = calls.map((call) => call.message);
+    expect(messages).not.toContain('Server stopping');
+    expect(withMessage(calls, 'Shutdown drain finished')).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        metadata: expect.objectContaining({ timedOut: true }),
+      }),
+    ]);
+    expect(messages).toContain('Server stopped');
+    held.resolve();
+  });
 });
 
 describe('the drain bound is one setting (V13-26)', () => {

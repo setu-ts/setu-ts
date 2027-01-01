@@ -199,12 +199,13 @@ waiting for events, keeps it, as does a request whose body never ends — as in 
 bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
 s) and `requestTimeout` (300 s), as on the plain listener.
 
-`close(handle, { graceMs })` closes the server and lets answers that are still being sent finish,
-for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno refuse
-new connections at once, Node once those answers are sent or `graceMs` is over; until then the
-kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such answer,
-or without `graceMs`, there is no extra wait. On Deno the time comes after the 1000 ms below, and
-none is given while a stream is open.
+`close(handle, { graceMs, onCut })` closes the server and lets answers that are still being sent
+finish, for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno
+refuse new connections at once, Node once those answers are sent or `graceMs` is over; until then
+the kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such
+answer, or without `graceMs`, there is no extra wait. The Node adapter calls `onCut` when the time
+ended before every answer was sent. On Deno the time comes after the 1000 ms below, and none is
+given while a stream is open.
 
 `close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
 ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket
@@ -443,6 +444,9 @@ obligation; its close-only handle does not let the adapter observe binding itsel
 `The request body could not be read; the client closed the connection.` Logging through the shared
 serializer includes only the cause's class and fixed detail, never native request data. These client
 faults log at warn and do not increment the HTTP metrics 5xx errors counter.
+
+When a client leaves, `ctx.signal.reason` is an `AbortError` on Node, Deno and Bun, so
+`ctx.signal.throwIfAborted()` throws an error that other code recognises.
 
 `RequestBodyTooLargeError(maxBodyBytes?: number, limitName?: string)` carries status 413. The limit
 that applied is kept in `maxBodyBytes` and named in the message; a Bun native-size refusal with no

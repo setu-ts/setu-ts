@@ -71,6 +71,11 @@ class FrameworkRequest implements IRequest {
   #routeLimit: number | undefined;
   #effective: number | undefined;
   #assigned = false;
+  // The host asked for the abort reason to be rebound (see ListenerTransport);
+  // always assigned, so served and in-process requests share one hidden class.
+  readonly #rebindAbortReason: boolean;
+  // The bridged signal, created on first read when the reason is rebound.
+  #signalBridge: AbortSignal | undefined;
 
   constructor(
     raw: Request,
@@ -80,6 +85,7 @@ class FrameworkRequest implements IRequest {
     maxBodyBytes?: number,
     peerAddress?: string,
     responseTrailers = false,
+    rebindAbortReason = false,
   ) {
     // The single-write guard over `user`, `tenant` and `locale` lives on this
     // class's prototype, installed by the first construction (idempotent after
@@ -95,6 +101,7 @@ class FrameworkRequest implements IRequest {
     this.#maxBodyBytes = maxBodyBytes;
     this.#effective = maxBodyBytes;
     this.responseTrailers = responseTrailers;
+    this.#rebindAbortReason = rebindAbortReason;
     const ip = normalizePeerAddress(peerAddress);
     if (ip !== undefined) this.ip = ip;
   }
@@ -141,9 +148,34 @@ class FrameworkRequest implements IRequest {
    * Request logging reads it once per logged request (the 499 rule), so an
    * application that logs requests pays that controller; one that does not,
    * does not.
+   *
+   * On a host that asks for it ({@linkcode ListenerTransport.rebindAbortReason}),
+   * the first read bridges the signal: the host aborts with plain text, so the
+   * bridge raises the abort again as the platform's `AbortError`. A request
+   * that never reads its signal creates nothing, as before.
    */
   get signal(): AbortSignal {
-    return this.#raw.signal;
+    const raw = this.#raw.signal;
+    if (!this.#rebindAbortReason) return raw;
+    const bridged = this.#signalBridge;
+    if (bridged !== undefined) return bridged;
+    if (raw.aborted) {
+      // Already aborted at first read: settle the bridge now, with no listener.
+      const settled = new AbortController();
+      settled.abort(reboundAbortReason(raw));
+      this.#signalBridge = settled.signal;
+      return this.#signalBridge;
+    }
+    const bridge = new AbortController();
+    raw.addEventListener(
+      'abort',
+      () => {
+        bridge.abort(reboundAbortReason(raw));
+      },
+      { once: true },
+    );
+    this.#signalBridge = bridge.signal;
+    return bridge.signal;
   }
 
   /**
@@ -549,6 +581,16 @@ export interface ListenerTransport {
   readonly scheme?: 'http' | 'https';
   /** Whether the response to this request can carry trailers. */
   readonly responseTrailers?: boolean;
+  /**
+   * The host aborts the request's own signal with plain text —
+   * `@hono/node-server` aborts with the string its socket error prints — so
+   * the first `signal` read raises the abort again as the platform's
+   * `AbortError` `DOMException`. A reason that is already a value is forwarded
+   * unchanged. Absent, the native signal is handed over as it is.
+   *
+   * @since 0.15.0
+   */
+  readonly rebindAbortReason?: boolean;
 }
 
 /**
@@ -564,6 +606,21 @@ export function withListenerScheme(url: string, scheme: 'http' | 'https'): strin
   if (url.startsWith(scheme) && url.startsWith('://', scheme.length)) return url;
   const separator = url.indexOf('://');
   return separator === -1 ? url : `${scheme}${url.slice(separator)}`;
+}
+
+/**
+ * The reason the bridged signal reports: the platform's `AbortError` for the
+ * plain text the host aborted with, and any value of its own forwarded
+ * unchanged.
+ *
+ * @param raw - The aborted native signal
+ * @returns The reason to abort the bridge with
+ */
+function reboundAbortReason(raw: AbortSignal): unknown {
+  const reason: unknown = raw.reason;
+  return typeof reason === 'object' && reason !== null
+    ? reason
+    : new DOMException('The client closed the connection.', 'AbortError');
 }
 
 /**
@@ -601,6 +658,7 @@ export function mapWebRequestToFrameworkRequest(
     maxBodyBytes,
     peerAddress,
     transport?.responseTrailers === true,
+    transport?.rebindAbortReason === true,
   );
 }
 

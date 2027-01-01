@@ -349,7 +349,8 @@ native listening banner, so a Deno start shows both lines.
 
 With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it begins,
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
-`Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
+`Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). Since 0.15.0 an
+application that never listened logs only `Server stopped`, unless its drain timed out. After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
 HTTP/1.1 connections closed once no answer is still being sent; since 0.15.0 later HTTP/1.1
 responses close theirs, on Bun too, and on Deno ask the client to), then waits up to
@@ -18348,17 +18349,20 @@ Contract notes:
   itself; on Deno the response carries `Connection: close` and the client closes. Deno sends no
   `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when HTTP/2 is
   configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
-- `IHttpAdapter.close(handle, { graceMs }?)` starts closing the server and resolves when the adapter
-  has finished closing: the promise settles when the adapter finished closing, or when its bound is
-  reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
-  and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse new
-  connections at once; Node does so once those answers are sent, or that time is up. A streamed body
-  does not count (on Deno, no extra time is given while one is open), Workers ignores the option,
-  and so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms
-  are ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve
-  and report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
-  connections are left to finish. A handle that is not one of the adapter's rejects the returned
-  promise rather than throwing before it is returned.
+- `IHttpAdapter.close(handle, { graceMs, onCut }?)` starts closing the server and resolves when the
+  adapter has finished closing: the promise settles when the adapter finished closing, or when its
+  bound is reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on
+  Node, Bun and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse
+  new connections at once; Node does so once those answers are sent, or that time is up. A streamed
+  body does not count (on Deno, no extra time is given while one is open), Workers ignores the
+  option, and so may a custom adapter. An adapter calls `onCut` (since 0.15.0) once when that time
+  ended before every answer was sent; the kernel then logs
+  `Shutdown limit reached before every answer was sent` at `warn`. Of the shipped adapters only the
+  Node one reports it. After that, on Node and Bun, connections still open after 1 000 ms are ended
+  — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and report a
+  warning once the second bound passes; on Deno the wait ends after 1 000 ms and open connections
+  are left to finish. A handle that is not one of the adapter's rejects the returned promise rather
+  than throwing before it is returned.
 - `EnvVarSpec.default` (0.14.0) is written into `runtime.env` as a string when the variable is
   absent, or present as blank text and a declaration requires it — `process.env` on Node and Bun —
   after it is type-checked, so a default that fails its `type` fails the start. All plugins' specs
@@ -21226,8 +21230,9 @@ metadata values are ASCII by spec.
   client-streaming work on every runtime.
 - **RPC replies stream, request streams reach the procedure (`0.13.0`).** `RpcTransport`
   (`{ readonly trailers: boolean; readonly signal?: AbortSignal }`) and `RpcReply`
-  (`{ status, headers, body: Uint8Array | ReadableStream<Uint8Array> | null, trailers? }` — the
-  kernel writes a stream body as a stream and anything else whole) and `RpcCall`
+  (`{ status, headers, body: Uint8Array | ReadableStream<Uint8Array> | null, trailers?, procedure? }`,
+  where `procedure` (since 0.15.0) is the path that answered and becomes `ctx.route` — the kernel
+  writes a stream body as a stream and anything else whole) and `RpcCall`
   (`{ method, url, path, headers, body: Uint8Array | ReadableStream<Uint8Array>, context? }`,
   `context` since 0.15.0) are exported from `@setu-ts/common`: plain fields, because building a
   fetch `Request` and `Response` per RPC was the largest share of an RPC's CPU. The kernel computes

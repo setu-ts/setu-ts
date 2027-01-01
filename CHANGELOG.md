@@ -1444,6 +1444,17 @@ All notable changes to this project are documented here. The format follows
   error has its name as `exception.type`, not a number.
 - **audit-plugin** (#PENDING) — A stored record with an unknown or repeated field, or a body that is
   no JSON object, is reported as unreadable.
+- **kernel** (#PENDING) — The error of a request that ended without an answer names the request path
+  when no route matched and carries the handler's own error as `cause`. A diagnostics record keeps
+  the status that was served.
+- **kernel** (#PENDING) — An application that never listened logs one line when it stops, and
+  `stop()` during a second start waits for a close hook that is registered late.
+- **common, kernel, runtime** (#PENDING) — On Node, a `warn` line says when the shutdown limit cut
+  an answer off. `IHttpAdapter.close` has the option `onCut` for it.
+- **common, kernel, grpc-plugin** (#PENDING) — A gRPC call has its procedure as `ctx.route`, so
+  metrics and spans name it instead of `unmatched`. `RpcReply` has the field `procedure` for it.
+- **runtime** (#PENDING) — On Node, `ctx.signal.reason` is an `AbortError` when the client leaves;
+  it was plain text.
 - **grpc-plugin** (#PENDING) — The warning about methods without a handler is logged at the start,
   not with the first request. `gRPC handler failed` lines carry `requestId`.
 - **cli** (#PENDING) — The README of a gRPC workspace member says how a `.proto` file reaches a

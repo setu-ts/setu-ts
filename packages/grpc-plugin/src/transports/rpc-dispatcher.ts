@@ -154,13 +154,16 @@ export function dispatchRpc(
           : AbortSignal.any([transport.signal, abort.signal]);
     const universal = universalRequest(call, connectRuntime, signal);
     if (isNativeGrpcContentType(call.headers.get('content-type'))) {
-      return transport?.trailers === true
-        ? entry.handle(universal).then((response) => nativeGrpcReply(response, abort))
-        : Promise.resolve(trailersOnlyUnimplementedReply());
+      const pending =
+        transport?.trailers === true
+          ? entry.handle(universal).then((response) => nativeGrpcReply(response, abort))
+          : Promise.resolve(trailersOnlyUnimplementedReply());
+      return pending.then((reply) => withProcedure(reply, call.path));
     }
     return entry
       .handle(universal)
-      .then((response) => replyFromUniversal(response, entry.streamsResponse, abort));
+      .then((response) => replyFromUniversal(response, entry.streamsResponse, abort))
+      .then((reply) => withProcedure(reply, call.path));
   }
 
   if (basePath === '' || !isWithinBasePath(call.path, basePath)) {
@@ -168,4 +171,18 @@ export function dispatchRpc(
   }
 
   return Promise.resolve(textReply(404, 'Not Found'));
+}
+
+/**
+ * Names the answering procedure on a reply, for the kernel's route label.
+ * Only a path found in the dispatch map gets here, so an unknown path under
+ * the base path never names one: anyone can send any path, and each named
+ * path would become a new metric series.
+ *
+ * @param reply - The reply the procedure produced
+ * @param path - The dispatched call's path
+ * @returns The reply with `procedure` set
+ */
+function withProcedure(reply: RpcReply, path: string): RpcReply {
+  return { ...reply, procedure: path };
 }

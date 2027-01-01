@@ -759,7 +759,7 @@ export class NodeHttpServerHandle {
       request,
       this.#maxBodyBytes,
       incoming.socket?.remoteAddress,
-      { scheme: this.#scheme },
+      { scheme: this.#scheme, rebindAbortReason: true },
     );
     await this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
   }
@@ -917,6 +917,10 @@ export class NodeHttpServerHandle {
                 // HTTP/1.1 request can claim `HTTP/2.0` and has no trailers.
                 responseTrailers:
                   isHttp2Stream(env.incoming) && typeof env.outgoing?.addTrailers === 'function',
+                // node-server aborts the served request with plain text; the
+                // bridge raises it again as the platform's AbortError. An
+                // in-process request owns its signal and is left alone.
+                rebindAbortReason: true,
               },
             );
 
@@ -1172,7 +1176,10 @@ export class NodeHttpAdapter implements IHttpAdapter {
   }
 
   /** Closes the listener, giving buffered responses their remaining grace. */
-  async close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void> {
+  async close(
+    handle: ServerHandle,
+    options?: { readonly graceMs?: number; readonly onCut?: () => void },
+  ): Promise<void> {
     if (!isNodeHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for NodeHttpAdapter');
     }
@@ -1181,15 +1188,23 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   async #closeHandle(
     handle: NodeHttpServerHandle,
-    options?: { readonly graceMs?: number },
+    options?: { readonly graceMs?: number; readonly onCut?: () => void },
   ): Promise<void> {
     handle.closeWebSocketServer();
     const server = handle.server;
     handle.server = null;
     if (server === null) return;
     // Before `server.close()`, which ends connections that Node counts as idle.
+    // Only buffered answers are counted (`#trackBufferedResponse` never sees a
+    // stream body), so a stream the README says does not hold the drain is
+    // never reported here.
     const sent = handle.responsesSent();
-    if (sent !== undefined && options?.graceMs) await settlesWithin(sent, options.graceMs);
+    if (sent !== undefined && options?.graceMs) {
+      if (!(await settlesWithin(sent, options.graceMs))) options.onCut?.();
+    } else if (sent !== undefined && options?.graceMs === 0) {
+      // No wait was owed, so answers still unsent are cut now.
+      options.onCut?.();
+    }
 
     let complete!: () => void;
     let fail!: (error: Error) => void;
