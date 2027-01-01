@@ -38,9 +38,10 @@ function visibleLines(page: string): readonly string[] {
     lines
       .map((line, index) => (fenced[index] === true ? '' : line))
       .join('\n')
-      // Inline code stays content, but a comment marker inside it is only text.
-      .replace(/(`+)[^`\n]+\1/g, 'code')
-      .replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\n]/g, ''))
+      // Inline code stays content and a comment goes, whichever of the two opens first.
+      .replace(/(`+)[^`\n]+\1|<!--[\s\S]*?(?:-->|$)/g, (text) =>
+        text.startsWith('`') ? 'code' : text.replace(/[^\n]/g, ''),
+      )
       .split('\n')
   );
 }
@@ -97,10 +98,13 @@ export function knownIssuesProblems(page: string | undefined, version: string): 
   }
   // Older means the page still describes the previous release; newer is the
   // next release already written up, which CI sees before the version moves.
-  // A prerelease of the same version is older too: only the release itself fits.
+  // A prerelease of this release is older too; two prereleases compare by their numbers.
   const core = heading.name.split('-')[0]!;
-  const prereleaseOfThis = heading.name !== core && version.split('-')[0] === core;
-  if (heading.name !== version && (prereleaseOfThis || bumpKind(version, core) === 'backwards')) {
+  const olderPrerelease =
+    heading.name !== core &&
+    version.split('-')[0] === core &&
+    (version === core || heading.name.localeCompare(version, 'en', { numeric: true }) < 0);
+  if (olderPrerelease || bumpKind(version, core) === 'backwards') {
     return [
       `${KNOWN_ISSUES_PAGE} names ${heading.name}, older than the release ${version} — set its ` +
         'heading to the version being cut. A newer version passes: CI runs this check before ' +

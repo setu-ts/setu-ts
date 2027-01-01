@@ -158,6 +158,30 @@ describe('knownIssuesProblems', () => {
       problem: null,
     },
     {
+      name: 'an earlier prerelease heading is refused for a later prerelease',
+      page: good.replace('## 0.15.0', '## 0.16.0-rc.2'),
+      version: '0.16.0-rc.10',
+      problem: 'names 0.16.0-rc.2, older than the release 0.16.0-rc.10',
+    },
+    {
+      name: 'a later prerelease heading passes for an earlier prerelease',
+      page: good.replace('## 0.15.0', '## 0.16.0-rc.10'),
+      version: '0.16.0-rc.2',
+      problem: null,
+    },
+    {
+      name: 'an old section after a comment that holds one backtick is counted',
+      page: lines('## 0.15.0', '', '<!-- a ` b --> c ` d', '', '## 0.14.1', '', 'Old. <!-- x -->'),
+      version: '0.15.0',
+      problem: 'has 2 version headings',
+    },
+    {
+      name: 'the same comment without an old section passes',
+      page: lines('## 0.15.0', '', '<!-- a ` b --> c ` d'),
+      version: '0.15.0',
+      problem: null,
+    },
+    {
       name: 'a second version heading in another form is counted',
       page: `${good}\n## [0.14.1] (2026-12-24)\n\nOld.\n`,
       version: '0.15.0',
