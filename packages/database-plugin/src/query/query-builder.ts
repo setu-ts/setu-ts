@@ -23,7 +23,7 @@ import {
  * Re-exported from `@setu-ts/common`, where it was promoted in M52c
  * so a backend in another package can name the type its `findAll` receives.
  * Before the promotion this type was reachable only through an internal path
- * while the exported `DataSource` interface referenced it — so a consumer
+ * while an exported data-source type referenced it — so a consumer
  * could not annotate against it at all.
  *
  * @since 0.1.0

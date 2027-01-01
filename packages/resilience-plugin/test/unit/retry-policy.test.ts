@@ -2,7 +2,7 @@
  * The retry policy — jitter, cap and predicate — as the plugin
  * resolves, merges and applies it: `defaultRetryOn`'s status table (one row
  * per status source), a custom `retryOn` winning, full jitter through the
- * service with a stubbed Math.random, `maxDelay` capping, partials merging over
+ * service with a stubbed Math.random, `maxDelayMs` capping, partials merging over
  * `defaultRetry`, and the merge refusals.
  *
  * @module
@@ -144,7 +144,7 @@ describe('defaultRetryOn through the retry loop', () => {
             calls++;
             return Promise.reject(row.error);
           },
-          { limit: 3, delay: 10, backoff: 'fixed' },
+          { limit: 3, delayMs: 10, backoff: 'fixed' },
           runtime,
         );
       } catch (error) {
@@ -178,7 +178,7 @@ describe('defaultRetryOn through the retry loop', () => {
           calls++;
           return Promise.reject(original);
         },
-        { limit: 3, delay: 10, backoff: 'fixed' },
+        { limit: 3, delayMs: 10, backoff: 'fixed' },
         runtime,
       );
     } catch (error) {
@@ -203,7 +203,7 @@ describe('defaultRetryOn through the retry loop', () => {
           call,
           {
             limit: 2,
-            delay: 60_000,
+            delayMs: 60_000,
             retryOn: () => {
               controller.abort(reason);
               return decision;
@@ -225,7 +225,7 @@ describe('defaultRetryOn through the retry loop', () => {
       () => Promise.reject(new Error('attempt failed')),
       {
         limit: 2,
-        delay: 10,
+        delayMs: 10,
         retryOn: (() => new Promise<boolean>(() => {})) as unknown as RetryPolicy['retryOn'] & {},
       },
       new FakeRuntime(),
@@ -235,17 +235,17 @@ describe('defaultRetryOn through the retry loop', () => {
     await expect(run).rejects.toBe(reason);
   });
 
-  it.each(['limit', 'delay', 'backoff', 'jitter', 'maxDelay', 'retryOn'])(
+  it.each(['limit', 'delayMs', 'backoff', 'jitter', 'maxDelayMs', 'retryOn'])(
     'refuses explicit null for %s even when a default is available',
     (field) => {
       const runtime = new FakeRuntime();
       const service = new ResilienceService(runtime, {
         defaultRetry: {
           limit: 3,
-          delay: 10,
+          delayMs: 10,
           backoff: 'fixed',
           jitter: 'none',
-          maxDelay: 100,
+          maxDelayMs: 100,
           retryOn: () => true,
         },
       });
@@ -266,7 +266,7 @@ describe('defaultRetryOn through the retry loop', () => {
           controller.abort(new Error('cancelled mid-flight'));
           return Promise.reject(new Error('boom'));
         },
-        { limit: 3, delay: 10, backoff: 'fixed', retryOn: () => true },
+        { limit: 3, delayMs: 10, backoff: 'fixed', retryOn: () => true },
         runtime,
         controller.signal,
       );
@@ -303,7 +303,7 @@ describe('the retry hint beats the status fields', () => {
           calls++;
           return Promise.reject(error);
         },
-        { limit: 3, delay: 10, backoff: 'fixed' },
+        { limit: 3, delayMs: 10, backoff: 'fixed' },
         runtime,
       );
     } catch (caughtError) {
@@ -327,7 +327,7 @@ describe('the retry hint beats the status fields', () => {
           calls++;
           return Promise.reject(error);
         },
-        { limit: 3, delay: 10, backoff: 'fixed' },
+        { limit: 3, delayMs: 10, backoff: 'fixed' },
         runtime,
       );
     } catch (caughtError) {
@@ -352,7 +352,7 @@ describe('the retry hint beats the status fields', () => {
           calls++;
           return Promise.reject(error);
         },
-        { limit: 3, delay: 10, backoff: 'fixed' },
+        { limit: 3, delayMs: 10, backoff: 'fixed' },
         runtime,
       );
     } catch (caughtError) {
@@ -378,7 +378,7 @@ describe('the retry hint beats the status fields', () => {
           calls++;
           return Promise.reject(error);
         },
-        { retry: { limit: 3, delay: 1 } },
+        { retry: { limit: 3, delayMs: 1 } },
       );
       await expect(guarded()).rejects.toBe(error);
       expect(calls).toBe(attempts);
@@ -397,7 +397,7 @@ describe('a custom retryOn', () => {
           calls++;
           return Promise.reject({ statusCode: 404 });
         },
-        { limit: 3, delay: 10, backoff: 'fixed', retryOn: () => true },
+        { limit: 3, delayMs: 10, backoff: 'fixed', retryOn: () => true },
         runtime,
       );
     } catch (error) {
@@ -421,7 +421,7 @@ describe('a custom retryOn', () => {
         },
         {
           limit: 3,
-          delay: 10,
+          delayMs: 10,
           backoff: 'fixed',
           retryOn: (error) => {
             seen.push(error);
@@ -444,7 +444,7 @@ describe('the service applies the schedule', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' },
+      defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential' },
     });
     let calls = 0;
     const result = await service.wrap(
@@ -463,7 +463,7 @@ describe('the service applies the schedule', () => {
   it("waits the exact base with jitter 'none'", async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 3, delay: 100, backoff: 'exponential', jitter: 'none' },
+      defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential', jitter: 'none' },
     });
     let calls = 0;
     let caught: unknown;
@@ -483,14 +483,14 @@ describe('the service applies the schedule', () => {
     expect(runtime.armedDelays).toEqual([100, 200]);
   });
 
-  it('caps the schedule at maxDelay', async () => {
+  it('caps the schedule at maxDelayMs', async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
       defaultRetry: {
         limit: 4,
-        delay: 1000,
+        delayMs: 1000,
         backoff: 'exponential',
-        maxDelay: 1500,
+        maxDelayMs: 1500,
         jitter: 'none',
       },
     });
@@ -517,7 +517,7 @@ describe('partial policies', () => {
   it('merges a partial over defaultRetry', async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 3, delay: 100, backoff: 'fixed' },
+      defaultRetry: { limit: 3, delayMs: 100, backoff: 'fixed' },
     });
     let calls = 0;
     let caught: unknown;
@@ -527,7 +527,7 @@ describe('partial policies', () => {
           calls++;
           return Promise.reject(new Error('transient'));
         },
-        { retry: { delay: 250 } },
+        { retry: { delayMs: 250 } },
       )();
     } catch (error) {
       caught = error;
@@ -541,7 +541,7 @@ describe('partial policies', () => {
   it('lets the partial override any default field', async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 4, delay: 100, backoff: 'fixed' },
+      defaultRetry: { limit: 4, delayMs: 100, backoff: 'fixed' },
     });
     let calls = 0;
     let caught: unknown;
@@ -551,7 +551,7 @@ describe('partial policies', () => {
           calls++;
           return Promise.reject(new Error('transient'));
         },
-        { retry: { limit: 2, delay: 0 } },
+        { retry: { limit: 2, delayMs: 0 } },
       )();
     } catch (error) {
       caught = error;
@@ -564,7 +564,7 @@ describe('partial policies', () => {
   it('carries a partial retryOn through the merge', async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 3, delay: 0, backoff: 'fixed' },
+      defaultRetry: { limit: 3, delayMs: 0, backoff: 'fixed' },
     });
     let calls = 0;
     let caught: unknown;
@@ -585,7 +585,7 @@ describe('partial policies', () => {
 
   it('refuses a partial without defaultRetry and without limit or delay', () => {
     const service = new ResilienceService(new FakeRuntime());
-    expect(() => service.wrap(() => Promise.resolve(1), { retry: { delay: 100 } })).toThrow(
+    expect(() => service.wrap(() => Promise.resolve(1), { retry: { delayMs: 100 } })).toThrow(
       /limit and delay/,
     );
     expect(() => service.wrap(() => Promise.resolve(1), { retry: { limit: 2 } })).toThrow(
@@ -602,7 +602,7 @@ describe('partial policies', () => {
         calls++;
         return calls < 2 ? Promise.reject(new Error('transient')) : Promise.resolve('ok');
       },
-      { retry: { limit: 2, delay: 10, backoff: 'fixed' } },
+      { retry: { limit: 2, delayMs: 10, backoff: 'fixed' } },
     )();
     expect(result).toBe('ok');
     expect(calls).toBe(2);
@@ -618,7 +618,7 @@ describe('partial policies', () => {
         // The FIRST read is the policy; every later read is a swap attempt.
         return limitReads === 1 ? 3 : 1_000_000;
       },
-      delay: 0,
+      delayMs: 0,
       backoff: 'fixed',
     };
     const service = new ResilienceService(runtime, { defaultRetry: getterPolicy });
@@ -646,26 +646,29 @@ describe('partial policies', () => {
   });
 });
 
-describe('validateRetryPolicy — maxDelay, jitter and retryOn', () => {
+describe('validateRetryPolicy — maxDelayMs, jitter and retryOn', () => {
   it('accepts in-range values', () => {
     expect(() =>
-      validateRetryPolicy({ limit: 2, delay: 10, backoff: 'fixed', maxDelay: 0 }, 'test'),
+      validateRetryPolicy({ limit: 2, delayMs: 10, backoff: 'fixed', maxDelayMs: 0 }, 'test'),
     ).not.toThrow();
     expect(() =>
-      validateRetryPolicy({ limit: 2, delay: 10, backoff: 'fixed', maxDelay: TIMER_MAX }, 'test'),
+      validateRetryPolicy(
+        { limit: 2, delayMs: 10, backoff: 'fixed', maxDelayMs: TIMER_MAX },
+        'test',
+      ),
     ).not.toThrow();
     expect(() =>
-      validateRetryPolicy({ limit: 2, delay: 10, backoff: 'fixed', jitter: 'none' }, 'test'),
+      validateRetryPolicy({ limit: 2, delayMs: 10, backoff: 'fixed', jitter: 'none' }, 'test'),
     ).not.toThrow();
     expect(() =>
-      validateRetryPolicy({ limit: 2, delay: 10, backoff: 'fixed', jitter: 'full' }, 'test'),
+      validateRetryPolicy({ limit: 2, delayMs: 10, backoff: 'fixed', jitter: 'full' }, 'test'),
     ).not.toThrow();
   });
 
-  it('refuses an out-of-range maxDelay with a RangeError', () => {
-    for (const maxDelay of [-1, NaN, Infinity, TIMER_MAX + 1]) {
+  it('refuses an out-of-range maxDelayMs with a RangeError', () => {
+    for (const maxDelayMs of [-1, NaN, Infinity, TIMER_MAX + 1]) {
       expect(() =>
-        validateRetryPolicy({ limit: 2, delay: 10, backoff: 'fixed', maxDelay }, 'test'),
+        validateRetryPolicy({ limit: 2, delayMs: 10, backoff: 'fixed', maxDelayMs }, 'test'),
       ).toThrow(RangeError);
     }
   });
@@ -674,7 +677,7 @@ describe('validateRetryPolicy — maxDelay, jitter and retryOn', () => {
     // The union type cannot express a JavaScript caller's wrong value.
     expect(() =>
       validateRetryPolicy(
-        { limit: 2, delay: 10, backoff: 'fixed', jitter: 'half' as never },
+        { limit: 2, delayMs: 10, backoff: 'fixed', jitter: 'half' as never },
         'test',
       ),
     ).toThrow(RangeError);
@@ -685,21 +688,21 @@ describe('validateRetryPolicy — maxDelay, jitter and retryOn', () => {
     // The union type cannot express a JavaScript caller's wrong value.
     expect(() =>
       service.wrap(() => Promise.resolve(1), {
-        retry: { limit: 2, delay: 0, backoff: 'fixed', retryOn: true as never },
+        retry: { limit: 2, delayMs: 0, backoff: 'fixed', retryOn: true as never },
       }),
     ).toThrow(RangeError);
     expect(() =>
       service.wrap(() => Promise.resolve(1), {
-        retry: { limit: 2, delay: 0, backoff: 'fixed', retryOn: true as never },
+        retry: { limit: 2, delayMs: 0, backoff: 'fixed', retryOn: true as never },
       }),
     ).toThrow(/retryOn must be a function/);
   });
 
-  it('refuses an invalid maxDelay at wrap time', () => {
+  it('refuses an invalid maxDelayMs at wrap time', () => {
     const service = new ResilienceService(new FakeRuntime());
     expect(() =>
       service.wrap(() => Promise.resolve(1), {
-        retry: { limit: 2, delay: 10, backoff: 'fixed', maxDelay: -5 },
+        retry: { limit: 2, delayMs: 10, backoff: 'fixed', maxDelayMs: -5 },
       }),
     ).toThrow(RangeError);
   });

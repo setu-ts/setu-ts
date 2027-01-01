@@ -56,7 +56,7 @@ describe('client resilience composition', () => {
       baseUrl: 'https://api.example.com',
       timing,
       fetch: fetchImpl,
-      retry: { limit: 3, delay: 10, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 10, backoff: 'fixed' },
     });
 
     const resp = await client.request({ method: 'GET', path: 'x' });
@@ -73,8 +73,8 @@ describe('client resilience composition', () => {
       baseUrl: 'https://api.example.com',
       timing,
       fetch: fetchImpl,
-      retry: { limit: 2, delay: 10, backoff: 'fixed' },
-      circuitBreaker: { threshold: 2, timeout: 10_000, resetTimeout: 5000 },
+      retry: { limit: 2, delayMs: 10, backoff: 'fixed' },
+      circuitBreaker: { threshold: 2, windowMs: 10_000, resetTimeoutMs: 5000 },
     });
 
     // First request: retries twice, then throws HttpClientError. Counts as 1 failure for breaker.
@@ -103,7 +103,7 @@ describe('client resilience composition', () => {
       baseUrl: 'https://api.example.com',
       timing,
       fetch: fetchImpl,
-      circuitBreaker: { threshold: 2, timeout: 10_000, resetTimeout: 5000 },
+      circuitBreaker: { threshold: 2, windowMs: 10_000, resetTimeoutMs: 5000 },
     });
 
     // Multiple 400s should not trip breaker (isFailure returns false for HttpClientError).
@@ -134,8 +134,8 @@ describe('client resilience composition', () => {
       baseUrl: 'https://origin-a.example.com',
       timing,
       fetch: fetchImpl,
-      retry: { limit: 1, delay: 10, backoff: 'fixed' },
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 5000 },
+      retry: { limit: 1, delayMs: 10, backoff: 'fixed' },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 5000 },
     });
 
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow('503');
@@ -157,7 +157,7 @@ describe('client resilience composition', () => {
       timing,
       fetch: () =>
         Promise.resolve(new Response('', { status: 503, statusText: 'Service Unavailable' })),
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 5000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 5000 },
     });
     const healthy = new HttpClient({
       baseUrl: 'https://origin-b.example.com',
@@ -169,7 +169,7 @@ describe('client resilience composition', () => {
             headers: { 'Content-Type': 'application/json' },
           }),
         ),
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 5000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 5000 },
     });
 
     await expect(down.request({ method: 'GET', path: 'x' })).rejects.toThrow('503');
@@ -199,7 +199,7 @@ describe('client resilience composition', () => {
       baseUrl: 'https://api.example.com',
       timing,
       fetch: fetchImpl,
-      retry: { limit: 3, delay: 10, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 10, backoff: 'fixed' },
     });
 
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(HttpClientError);
@@ -235,7 +235,7 @@ describe('client resilience composition', () => {
       fetch: fetchImpl,
       retry: {
         limit: 3,
-        delay: 10,
+        delayMs: 10,
         backoff: 'fixed',
         maxRetryAfterMs: 30_000,
       },
@@ -263,7 +263,7 @@ describe('client resilience composition', () => {
           }),
         );
       },
-      retry: { limit: 2, delay: 100, backoff: 'exponential' },
+      retry: { limit: 2, delayMs: 100, backoff: 'exponential' },
     });
 
     try {
@@ -283,13 +283,13 @@ describe('client resilience composition', () => {
     const build = (retry: ClientRetryPolicy) => () =>
       new HttpClient({ baseUrl: 'https://api.example.com', timing, fetch, retry });
 
-    expect(build({ limit: 0, delay: 10, backoff: 'fixed' })).toThrow(
+    expect(build({ limit: 0, delayMs: 10, backoff: 'fixed' })).toThrow(
       'retry.limit must be a positive safe integer',
     );
-    expect(build({ limit: 1, delay: 2_147_483_648, backoff: 'fixed' })).toThrow(
-      'retry.delay exceeds the maximum timer delay',
+    expect(build({ limit: 1, delayMs: 2_147_483_648, backoff: 'fixed' })).toThrow(
+      'retry.delayMs exceeds the maximum timer delay',
     );
-    expect(build({ limit: 1, delay: 10, backoff: 'fixed', maxRetryAfterMs: Infinity })).toThrow(
+    expect(build({ limit: 1, delayMs: 10, backoff: 'fixed', maxRetryAfterMs: Infinity })).toThrow(
       'retry.maxRetryAfterMs must be a finite non-negative number',
     );
   });
@@ -297,7 +297,7 @@ describe('client resilience composition', () => {
   it('keeps the validated cap when the caller mutates its retry object later', async () => {
     const { timing, sleepDelays } = createTiming();
     let attempts = 0;
-    const retry = { limit: 2, delay: 10, backoff: 'fixed' as const, maxRetryAfterMs: 1_000 };
+    const retry = { limit: 2, delayMs: 10, backoff: 'fixed' as const, maxRetryAfterMs: 1_000 };
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timing,
@@ -330,8 +330,8 @@ describe('client resilience composition', () => {
       circuitBreaker: {
         failureRateThreshold: 50,
         minimumCalls: 4,
-        timeout: 10_000,
-        resetTimeout: 5000,
+        windowMs: 10_000,
+        resetTimeoutMs: 5000,
       },
     });
 
@@ -359,8 +359,8 @@ describe('client resilience composition', () => {
           circuitBreaker: {
             failureRateThreshold: 50,
             minimumCalls: 0,
-            timeout: 1000,
-            resetTimeout: 0,
+            windowMs: 1000,
+            resetTimeoutMs: 0,
           },
         }),
     ).toThrow(
@@ -371,7 +371,7 @@ describe('client resilience composition', () => {
   it('keeps the validated breaker policy when the caller mutates it later', async () => {
     const { timing } = createTiming();
     let fetchCount = 0;
-    const policy = { threshold: 1, timeout: 10_000, resetTimeout: 5000 };
+    const policy = { threshold: 1, windowMs: 10_000, resetTimeoutMs: 5000 };
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timing,
@@ -396,10 +396,10 @@ describe('client resilience composition', () => {
   it('takes a policy whose fields are inherited and keeps it for every request', async () => {
     const { timing } = createTiming();
     let fetchCount = 0;
-    const policy = Object.create({ threshold: 1, timeout: 10_000, resetTimeout: 5000 }) as {
+    const policy = Object.create({ threshold: 1, windowMs: 10_000, resetTimeoutMs: 5000 }) as {
       threshold: number;
-      timeout: number;
-      resetTimeout: number;
+      windowMs: number;
+      resetTimeoutMs: number;
     };
     const client = createClient({
       baseUrl: 'https://api.example.com',
@@ -432,8 +432,8 @@ describe('client resilience composition', () => {
         },
         circuitBreaker: value as unknown as {
           threshold: number;
-          timeout: number;
-          resetTimeout: number;
+          windowMs: number;
+          resetTimeoutMs: number;
         },
       });
       for (let i = 0; i < 3; i++) {

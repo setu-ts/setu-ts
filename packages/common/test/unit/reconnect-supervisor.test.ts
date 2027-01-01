@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
-import { fullJitterDelay, ReconnectSupervisor } from '../../src/index.ts';
+import { ReconnectSupervisor } from '../../src/index.ts';
+import { fullJitterDelay } from '../../src/reconnect/reconnect-supervisor.ts';
 
 /**
  * Drains the microtask queue: a real 0ms macrotask runs only after every

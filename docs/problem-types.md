@@ -1,9 +1,8 @@
 # Database problem types
 
 A status alone does not tell a client what to do. Several different refusals use 409. With
-`errorHandler({ format: 'rfc9457' })` (or the older `rfc7807`, which writes the same body), use the
-Problem Details `type` to distinguish them. The `default` error format has no `type` and ignores
-problem metadata.
+`errorHandler({ format: 'rfc9457' })`, use the Problem Details `type` to distinguish them. The
+`default` error format has no `type` and ignores problem metadata.
 
 The base is `https://setu-ts.dev/errors`, exported as `ERROR_TYPE_BASE` from `@setu-ts/common`. Each
 slug below identifies `https://setu-ts.dev/errors/<slug>`. That address is also a page, which says
@@ -72,7 +71,7 @@ retries, supply a predicate that selects the transaction faults you can safely r
 
 ## HTTP negotiation problem types
 
-These types and extensions apply with `errorHandler({ format: 'rfc9457' })` or `'rfc7807'`.
+These types and extensions apply with `errorHandler({ format: 'rfc9457' })`.
 
 - **406 `not-acceptable`.** Select a representation from the `offered` extension. The default
   formatter lists the offers in `details.detail`.
@@ -81,8 +80,7 @@ These types and extensions apply with `errorHandler({ format: 'rfc9457' })` or `
 
 ## Idempotency problem types
 
-`idempotent()` from `@setu-ts/idempotency-plugin` writes these with `format: 'rfc9457'` or
-`'rfc7807'`.
+`idempotent()` from `@setu-ts/idempotency-plugin` writes these with `format: 'rfc9457'`.
 
 - **409 `idempotency-key-in-use`.** A request with the same key is still running. Wait for the
   `Retry-After` header, then send the same request with the same key.

@@ -38,8 +38,7 @@ const resolveRfc9457Type = (): string => ABOUT_BLANK;
  * `type` is `about:blank` for problems whose only semantics are their status
  * code, the framework validation problem type for the validation problem (a
  * `400` carrying an `errors` extension, titled `Validation Error`), and a
- * supplied problem identity when the error carries one. Every other member is
- * assembled identically to the deprecated RFC 7807 formatter.
+ * supplied problem identity when the error carries one.
  *
  * @param error - The thrown error to format
  * @param ctx - Optional request context (used for `instance`)

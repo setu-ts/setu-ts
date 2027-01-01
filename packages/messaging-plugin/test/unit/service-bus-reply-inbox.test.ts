@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ServiceBusBroker, adaptServiceBusModule } from '../../src/index.ts';
+import { ServiceBusBroker } from '../../src/index.ts';
+import { adaptServiceBusModule } from '../../src/brokers/service-bus-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { flushCloud } from '../fixtures/cloud-transports.ts';

@@ -300,7 +300,7 @@ describe('SchedulerPlugin behaviour chain (M86 §3.4/§3.10)', () => {
       'boom',
       wrapped,
       undefined,
-      { limit: 2, delay: 50, backoff: 'fixed' },
+      { limit: 2, delayMs: 50, backoff: 'fixed' },
       { runtime },
     );
 

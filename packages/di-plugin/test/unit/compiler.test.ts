@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createToken } from '@setu-ts/common';
 import { ContainerValidationError, createContainer } from '../../src/index.ts';
-import { CircularDetector, ProviderRegistry } from '../../src/index.ts';
+import { CircularDetector } from '../../src/container/circular-detector.ts';
+import { ProviderRegistry } from '../../src/container/provider-registry.ts';
 
 describe('graph validation', () => {
   it('resolves compiled dependency edges without registry reads or detector work', () => {

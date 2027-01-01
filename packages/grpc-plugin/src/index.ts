@@ -47,7 +47,6 @@ export {
   GrpcExcessiveLoadError,
   GrpcHeaderListTooLargeError,
   GrpcRuntimeLoadError,
-  GrpcUnavailableError,
 } from './errors/grpc-errors.ts';
 
 /**
@@ -70,7 +69,6 @@ export type {
   GrpcServiceRegistration,
   GrpcServingStatus,
   IGrpcService,
-  RpcFetchHandler,
 } from '@setu-ts/common';
 export { CAPABILITIES } from '@setu-ts/common';
 

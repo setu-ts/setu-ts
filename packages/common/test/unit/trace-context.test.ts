@@ -12,7 +12,7 @@ import {
   TRACESTATE_HEADER,
   traceHeaders,
 } from '../../src/index.ts';
-import type { SpanContext, TraceparentSource } from '../../src/index.ts';
+import type { SpanContext, TraceHeaderSource } from '../../src/index.ts';
 
 describe('W3C trace context codec', () => {
   it('round-trips a valid traceparent', () => {
@@ -30,7 +30,7 @@ describe('W3C trace context codec', () => {
       spanId: '0123456789abcdef',
       traceFlags: '01',
     };
-    const source: TraceparentSource = span;
+    const source: TraceHeaderSource = span;
     expect(contextToTraceparent(source)).toBe(
       '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
     );

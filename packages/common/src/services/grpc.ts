@@ -17,27 +17,6 @@ import type { IRequestContext, MiddlewareFunction } from '../http.ts';
 // No import needed from common package.
 
 /**
- * A fetch handler that attempts to handle a gRPC/Connect request.
- * Returns a {@linkcode Response} if the request was handled as RPC,
- * otherwise returns {@linkcode null} so the adapter falls through to normal
- * Hono handling.
- *
- * Retained only for the deprecated {@linkcode IHttpAdapter.setRpcHandler}
- * seam, which no adapter consults. Since M70a gRPC is dispatched from the
- * kernel's terminal handler, after the middleware pipeline has run and before
- * route matching: the kernel resolves {@linkcode IGrpcService}, asks
- * `claims()` whether the path belongs to gRPC, and calls `handleRequest`
- * directly with a `Request` rebuilt from the already-mapped body.
- *
- * Historically the adapter consulted a handler of this shape **before** mapping
- * the request, which is why the contract required one returning `null` to leave
- * the body unread. Nothing calls it on that path any more.
- *
- * @since 0.3.0
- */
-export type RpcFetchHandler = (request: Request) => Promise<Response | null>;
-
-/**
  * A gRPC service definition that satisfies the plugin's expectations.
  * This is a structural constraint satisfied by generated descriptor objects
  * from {@linkcode @bufbuild/protobuf}. It contains only the fields the plugin
@@ -434,8 +413,7 @@ export interface IGrpcService {
   /**
    * Whether gRPC dispatch is available.
    *
-   * Before M70a this reported whether the resolved HTTP adapter implemented
-   * the `setRpcHandler` seam. The kernel now dispatches gRPC itself, after the
+   * The kernel dispatches gRPC after the
    * middleware pipeline, so no adapter capability is required and the
    * framework's own service reports `true` unconditionally.
    */

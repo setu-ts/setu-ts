@@ -12,7 +12,7 @@ import {
   createPrismaDataSource,
   PrismaRepository,
 } from '../../src/adapters/prisma/prisma-repository.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { createFakePrismaClient } from '../fixtures/fake-prisma-client.ts';
 
 describe('PrismaRepository', () => {
@@ -24,7 +24,7 @@ describe('PrismaRepository', () => {
   });
 
   it('delegates findById to data source', async () => {
-    const ds: DataSource = {
+    const ds: IDataSource = {
       async findAll() {
         return [];
       },
@@ -52,7 +52,7 @@ describe('PrismaRepository', () => {
 
 describe('createPrismaDataSource — with fake client', () => {
   let fakeClient: ReturnType<typeof createFakePrismaClient>;
-  let ds: DataSource;
+  let ds: IDataSource;
 
   beforeEach(() => {
     fakeClient = createFakePrismaClient();

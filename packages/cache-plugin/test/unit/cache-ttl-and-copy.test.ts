@@ -142,7 +142,7 @@ describe('default TTL', () => {
   });
 
   it('CachePlugin refuses a non-finite default before any application exists', () => {
-    expect(() => CachePlugin({ options: { defaultTtl: Infinity } })).toThrow(RangeError);
+    expect(() => CachePlugin({ options: { defaultTtlSeconds: Infinity } })).toThrow(RangeError);
   });
 
   it('a zero default applies the expired rule to every set that omits a TTL', async () => {

@@ -53,7 +53,6 @@ import {
   selectFormatter,
 } from '../formatters/error-formatter.ts';
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
-import { rfc7807Formatter } from '../formatters/rfc7807-formatter.ts';
 import { stringifyMasked } from './mask-url-userinfo-deep.ts';
 
 const checks = optionChecks('exceptions');
@@ -70,8 +69,7 @@ const checks = optionChecks('exceptions');
  */
 export interface ErrorHandlerOptions {
   /**
-   * The error body format: `'default'`, `'rfc9457'`, the deprecated
-   * `'rfc7807'`, or a custom formatter function. Defaults to `'default'`.
+   * The error body format: `'default'`, `'rfc9457'`, or a custom formatter function. Defaults to `'default'`.
    * Custom formatter output has URL userinfo masked in string values too.
    */
   readonly format?: ErrorFormat | ErrorHandlerFormatter;
@@ -163,16 +161,13 @@ const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
  * `application/problem+json` media type (RFC 9457 §3).
  *
  * Membership is keyed on the RESOLVED formatter rather than on the format
- * string, because both formatters are exported: `format: rfc9457Formatter`
+ * string, because the formatter is exported: `format: rfc9457Formatter`
  * passes a reference and must carry the same media type as `format: 'rfc9457'`.
  * A body served as `application/json` is ignored by generic problem-details
  * clients, so a formatter missing from this set is a silent interoperability
  * defect rather than a visible failure.
  */
-const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
-  rfc9457Formatter,
-  rfc7807Formatter,
-]);
+const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([rfc9457Formatter]);
 
 /** The body a response holds now, to see whether something replaced it. */
 function bodyOf(target: object): unknown {

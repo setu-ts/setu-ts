@@ -33,7 +33,7 @@ const client = createClient({
   requestInterceptors: [createBearerAuthInterceptor('my-token')],
   retry: {
     limit: 3,
-    delay: 500,
+    delayMs: 500,
     backoff: 'exponential',
   },
 });
@@ -218,7 +218,7 @@ const client = createClient({
   baseUrl: 'https://api.example.com',
   retry: {
     limit: 3, // total attempts
-    delay: 500, // base delay in ms
+    delayMs: 500, // base delay in ms
     backoff: 'exponential' as BackoffStrategy,
   },
 });
@@ -230,7 +230,7 @@ methods (GET, HEAD, OPTIONS, PUT, DELETE). A refusal from a guarded outbound req
 retried, whatever its reason and method: the guard refuses the same request again. When a retryable
 response carries a `Retry-After` header, in seconds or as an HTTP date, that delay replaces the
 computed backoff only when it is within the policy cap. Set `maxRetryAfterMs` explicitly, or omit it
-to use the policy's largest backoff after applying `maxDelay` and before jitter. A larger hint
+to use the policy's largest backoff after applying `maxDelayMs` and before jitter. A larger hint
 surfaces the original `HttpClientError` immediately, with its headers intact.
 
 A response interceptor that throws ends the call; it is not retried on any method.
@@ -238,7 +238,7 @@ A response interceptor that throws ends the call; it is not retried on any metho
 `backoff` is `'fixed'` or `'exponential'`, and `'fixed'` when left out. An unknown value raises
 `RangeError` at construction.
 
-At construction, `limit` must be a positive safe integer, `delay` must be finite and non-negative,
+At construction, `limit` must be a positive safe integer, `delayMs` must be finite and non-negative,
 and every explicit or derived delay must be at most `2_147_483_647` ms, the portable JavaScript
 timer maximum. Runtime strings, non-finite values, and timer-overflowing delays are rejected so they
 cannot disable the cap or be clamped into an immediate retry.
@@ -287,8 +287,8 @@ const client = createClient({
   baseUrl: 'https://api.example.com',
   circuitBreaker: {
     threshold: 5,
-    timeout: 30_000,
-    resetTimeout: 10_000,
+    windowMs: 30_000,
+    resetTimeoutMs: 10_000,
   },
 });
 ```
@@ -301,8 +301,8 @@ const client = createClient({
   circuitBreaker: {
     failureRateThreshold: 50, // percent of the calls in the window
     minimumCalls: 20,
-    timeout: 30_000,
-    resetTimeout: 10_000,
+    windowMs: 30_000,
+    resetTimeoutMs: 10_000,
   },
 });
 ```
@@ -311,27 +311,29 @@ Per-origin circuit breaker, on the trip rule `createBreakerWindow` from `@setu-t
 circuit throws `ClientCircuitOpenError` before consuming a rate-limit slot. The breaker counts one
 failure per exhausted transient sequence (not one per retry attempt). A 4xx answer or a request its
 caller aborted is no failure; `isFailure: (error) => boolean` on the policy decides otherwise. A
-success never clears recorded failures: five failures within `timeout` trip the count arm above
+success never clears recorded failures: five failures within `windowMs` trip the count arm above
 however many successes fall between them. An invalid policy, or one mixing both arms, throws a
 `RangeError` naming the field when the client is built.
 
 The two windows are independent:
 
-- `timeout` is the rolling window used to decide when the circuit **trips**. On the count arm,
-  `threshold` failures less than `timeout` old open the circuit. On the rate arm, the window is ten
-  buckets of `timeout / 10` ms, so a call counts for between `0.9 · timeout` and `timeout`, and the
-  circuit opens on a failure once the window holds at least `minimumCalls` calls of which at least
-  `failureRateThreshold` percent failed.
-- `resetTimeout` is how long the circuit **stays open**, measured from the moment it tripped. It is
-  not shortened by `timeout` elapsing, so `timeout` may safely be shorter than `resetTimeout`.
+- `windowMs` is the rolling window used to decide when the circuit **trips**. On the count arm,
+  `threshold` failures less than `windowMs` old open the circuit. On the rate arm, the window is ten
+  buckets of `windowMs / 10` ms, so a call counts for between `0.9 · windowMs` and `windowMs`, and
+  the circuit opens on a failure once the window holds at least `minimumCalls` calls of which at
+  least `failureRateThreshold` percent failed.
+- `resetTimeoutMs` is how long the circuit **stays open**, measured from the moment it tripped. It
+  is not shortened by `windowMs` elapsing, so `windowMs` may safely be shorter than
+  `resetTimeoutMs`.
 
-After `resetTimeout` elapses, exactly one half-open probe is admitted; concurrent callers get
-`ClientCircuitOpenError` until that probe is older than `resetTimeout` — or, with `resetTimeout: 0`,
-older than the rolling `timeout`. The next call then becomes the new probe, and a replaced probe
-closes a circuit that is still half-open when it succeeds, and changes nothing when it fails. Only a
-successful probe closes the circuit, and it clears the window: a call admitted before the trip that
-succeeds afterwards leaves the circuit open. A **failed** probe reopens it and restarts
-`resetTimeout`, so a dead dependency is probed once per cooldown rather than on every request.
+After `resetTimeoutMs` elapses, exactly one half-open probe is admitted; concurrent callers get
+`ClientCircuitOpenError` until that probe is older than `resetTimeoutMs` — or, with
+`resetTimeoutMs: 0`, older than the rolling `windowMs`. The next call then becomes the new probe,
+and a replaced probe closes a circuit that is still half-open when it succeeds, and changes nothing
+when it fails. Only a successful probe closes the circuit, and it clears the window: a call admitted
+before the trip that succeeds afterwards leaves the circuit open. A **failed** probe reopens it and
+restarts `resetTimeoutMs`, so a dead dependency is probed once per cooldown rather than on every
+request.
 
 What counts as a failure: a 5xx response, a transport rejection, or an exhausted retry sequence. A
 4xx `HttpClientError` does **not** — a bad request means the caller was wrong, not that the origin
@@ -728,7 +730,7 @@ never replayed on reconnect. A late acknowledgement is discarded. A server push 
 listener goes to `onMessage`.
 
 Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
-`maxDelay` to cap the calculated schedule. The default `Retry-After` limit, for seconds and dates,
+`maxDelayMs` to cap the calculated schedule. The default `Retry-After` limit, for seconds and dates,
 follows the policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
 
 ## Realtime clients

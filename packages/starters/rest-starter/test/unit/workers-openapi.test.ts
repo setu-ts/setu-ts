@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { IPlugin } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { rfc9457Formatter, rfc7807Formatter, nestjsFormatter } from '@setu-ts/validation-plugin';
+import { rfc9457Formatter, nestjsFormatter } from '@setu-ts/validation-plugin';
 import {
   buildRestPlugins,
   composeRestPlugins,
@@ -95,14 +95,8 @@ describe('rest-starter / OpenAPI assets per platform', () => {
     });
   });
 
-  it('treats the starter default, both aliases and the formatter as Problem Details', () => {
-    for (const format of [
-      undefined,
-      'rfc9457',
-      'rfc7807',
-      rfc9457Formatter,
-      rfc7807Formatter,
-    ] as const) {
+  it('treats the starter default, the format name and the formatter as Problem Details', () => {
+    for (const format of [undefined, 'rfc9457', rfc9457Formatter] as const) {
       expect(validationAnswersProblemDetails(format)).toBe(true);
     }
     for (const format of ['nestjs', 'default', nestjsFormatter] as const) {

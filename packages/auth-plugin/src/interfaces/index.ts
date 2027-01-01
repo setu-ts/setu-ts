@@ -520,7 +520,7 @@ export interface SignedValuesOptions {
  */
 export interface AccountScope {
   /** The tenant to look in, or `null` when the call named none or shares accounts. */
-  readonly tenant: string | null;
+  readonly tenantId: string | null;
 }
 
 /**
@@ -549,7 +549,7 @@ export interface AccountRecord {
    *
    * @since 0.15.0
    */
-  readonly tenant?: string | null;
+  readonly tenantId?: string | null;
   /**
    * Claims handed to the session stamp beside the id, for a reader that needs
    * more than the id to find the user (a per-tenant table, for example).

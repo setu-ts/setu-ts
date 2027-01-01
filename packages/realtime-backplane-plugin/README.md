@@ -322,12 +322,10 @@ taking the replica out of rotation for a paused Redis. A transport without a pro
 
 | Export                             | Kind      |
 | ---------------------------------- | --------- |
-| `adaptRedisModule`                 | function  |
 | `createBackplane`                  | function  |
 | `decodeFrameData`                  | function  |
 | `encodeFrameData`                  | function  |
 | `isRealtimeFrame`                  | function  |
-| `loadRedisModule`                  | function  |
 | `RealtimeBackplanePlugin`          | function  |
 | `BackplaneFanOutUnsupportedError`  | class     |
 | `MemoryBackplane`                  | class     |

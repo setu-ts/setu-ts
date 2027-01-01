@@ -3,8 +3,8 @@
  * committed `CircuitState` union, driven by an injected monotonic clock.
  *
  * While a half-open trial runs, other calls are refused until that trial is
- * older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
- * `timeout`); the next call then becomes the new trial. A trial replaced this
+ * older than `resetTimeoutMs` (or, with `resetTimeoutMs: 0`, the rolling
+ * `windowMs`); the next call then becomes the new trial. A trial replaced this
  * way closes a circuit that is still half-open when it succeeds, and changes
  * nothing when it fails. Its caller receives its own result or error.
  *
@@ -43,13 +43,19 @@ export function snapshotBreakerPolicy(
   const policy = checks.required.object(name, value);
   // One read of each field: the checked copy is the one used, so a getter
   // cannot pass the check and then hand the cooldown something else.
+  if ('timeout' in Object(policy)) {
+    throw new TypeError("circuitBreaker: 'timeout' was renamed to 'windowMs'.");
+  }
+  if ('resetTimeout' in Object(policy)) {
+    throw new TypeError("circuitBreaker: 'resetTimeout' was renamed to 'resetTimeoutMs'.");
+  }
   const isFailure = checks.func(`${name}.isFailure`, policy.isFailure);
   return {
     threshold: policy.threshold,
     failureRateThreshold: policy.failureRateThreshold,
     minimumCalls: policy.minimumCalls,
-    timeout: policy.timeout,
-    resetTimeout: policy.resetTimeout,
+    windowMs: policy.windowMs,
+    resetTimeoutMs: policy.resetTimeoutMs,
     ...(isFailure === undefined ? {} : { isFailure: isFailure.bind(policy) }),
   } as CircuitBreakerPolicy;
 }
@@ -63,7 +69,7 @@ export function snapshotBreakerPolicy(
  * time (never `Date.now()`).
  */
 export class CircuitBreaker implements ICircuitBreaker {
-  readonly #resetTimeout: number;
+  readonly #resetTimeoutMs: number;
   readonly #hrtime: () => number;
 
   readonly #window: IBreakerWindow;
@@ -72,7 +78,7 @@ export class CircuitBreaker implements ICircuitBreaker {
   readonly #answers: CallbackAnswers;
   /**
    * How old a half-open trial may grow before the next call becomes the new
-   * trial: `resetTimeout`, or — when that is `0` — the rolling `timeout`,
+   * trial: `resetTimeoutMs`, or — when that is `0` — the rolling `windowMs`,
    * which the policy range keeps above 0.
    */
   readonly #trialAgeMs: number;
@@ -100,8 +106,8 @@ export class CircuitBreaker implements ICircuitBreaker {
   ) {
     const snapshot = snapshotBreakerPolicy('circuitBreaker', policy);
     this.#window = createBreakerWindow(snapshot, hrtime);
-    this.#resetTimeout = snapshot.resetTimeout;
-    this.#trialAgeMs = snapshot.resetTimeout > 0 ? snapshot.resetTimeout : snapshot.timeout;
+    this.#resetTimeoutMs = snapshot.resetTimeoutMs;
+    this.#trialAgeMs = snapshot.resetTimeoutMs > 0 ? snapshot.resetTimeoutMs : snapshot.windowMs;
     this.#hrtime = hrtime;
     this.#isFailure = snapshot.isFailure;
     this.#answers = answers;
@@ -109,7 +115,7 @@ export class CircuitBreaker implements ICircuitBreaker {
 
   /**
    * The current circuit state, recomputing open→half-open eligibility lazily
-   * so a read after `resetTimeout` reports `half-open`.
+   * so a read after `resetTimeoutMs` reports `half-open`.
    */
   get state(): CircuitState {
     if (this.#state === 'open' && this.#cooldownElapsed()) {
@@ -127,7 +133,7 @@ export class CircuitBreaker implements ICircuitBreaker {
    * @returns The call result
    * @throws {CircuitOpenError} When the breaker is open (fails fast without
    * invoking `fn`), or while a half-open trial younger than the trial age —
-   * `resetTimeout`, or with `resetTimeout: 0` the rolling `timeout` — is
+   * `resetTimeoutMs`, or with `resetTimeoutMs: 0` the rolling `windowMs` — is
    * already in flight
    */
   async execute<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
@@ -220,6 +226,6 @@ export class CircuitBreaker implements ICircuitBreaker {
 
   /** True once the open→half-open cooldown has elapsed. */
   #cooldownElapsed(): boolean {
-    return this.#hrtime() - this.#openedAt >= this.#resetTimeout;
+    return this.#hrtime() - this.#openedAt >= this.#resetTimeoutMs;
   }
 }

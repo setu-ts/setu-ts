@@ -80,7 +80,7 @@ describe('CacheService', () => {
   });
 
   describe('default TTL', () => {
-    it('uses configured defaultTtl when set omits ttl', async () => {
+    it('uses configured defaultTtlSeconds when set omits ttl', async () => {
       const { backend, calls } = createFakeBackend();
       const svc = new CacheService(backend, '', 300);
       await svc.set('k', 'v');

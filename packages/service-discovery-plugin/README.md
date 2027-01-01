@@ -141,7 +141,7 @@ const call = resilience.wrap(
     }
     return await response.json();
   },
-  { timeout: 2000, retry: { limit: 3, delay: 100, backoff: 'exponential' } },
+  { timeoutMs: 2000, retry: { limit: 3, delayMs: 100, backoff: 'exponential' } },
 );
 ```
 

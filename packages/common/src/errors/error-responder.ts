@@ -140,7 +140,7 @@ export interface ErrorResponderTarget {
  * A problem type an error response should be identified as, carried by an
  * {@linkcode ErrorResponseInit}.
  *
- * The two Problem Details formats (`rfc9457`, `rfc7807`) emit `type` and
+ * The `rfc9457` format emits `type` and
  * `title` from this value instead of deriving them from the status code, and
  * merge its `extensions` into the body. The framework-default format and the
  * no-responder fallback ignore it: they are not Problem Details.
@@ -176,7 +176,7 @@ export interface ErrorResponseInit {
   /**
    * An optional problem type to identify this response as.
    *
-   * The Problem Details formats (`rfc9457`, `rfc7807`) emit `problem.type` and
+   * The `rfc9457` format emits `problem.type` and
    * `problem.title` instead of the status-derived ones and merge
    * `problem.extensions` into the body, dropping any extension named after a
    * core member (`type`, `title`, `status`, `detail`, `instance`, `errors`,

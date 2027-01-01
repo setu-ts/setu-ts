@@ -23,7 +23,7 @@ import {
   TenantColumnUnresolvedError,
   UnsupportedQueryFeatureError,
 } from '../../src/errors.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import {
   createDrizzleDatabase,
@@ -37,7 +37,7 @@ import {
 
 describe('DatabaseService', () => {
   let adapter: IDatabaseAdapter;
-  let createDs: (entity: string) => DataSource;
+  let createDs: (entity: string) => IDataSource;
   let logs: string[];
   let service: DatabaseService;
   let nowValue = 0;
@@ -84,6 +84,13 @@ describe('DatabaseService', () => {
   });
 
   describe('getRepository', () => {
+    it('refuses transactionTimeout in its adapter options', () => {
+      const options = { transactionTimeoutMs: 100, transactionTimeout: undefined };
+      expect(() => new DatabaseService(adapter, createDs, 'memory', options)).toThrow(
+        /transactionTimeout.*transactionTimeoutMs/,
+      );
+    });
+
     it('returns a repository', () => {
       const repo = service.getRepository('User');
       expect(repo).toBeDefined();
@@ -200,7 +207,7 @@ describe('DatabaseService', () => {
       const loggingLogs: string[] = [];
       const loggingAdapter = new MemoryAdapter() as unknown as IDatabaseAdapter;
       await loggingAdapter.connect();
-      const loggingCreateDs: (entity: string) => DataSource = (entity: string) => {
+      const loggingCreateDs: (entity: string) => IDataSource = (entity: string) => {
         const ma = loggingAdapter as MemoryAdapter;
         return {
           async findAll(query) {
@@ -243,7 +250,7 @@ describe('DatabaseService', () => {
     it('is silent when no logger provided', async () => {
       const silentAdapter = new MemoryAdapter() as unknown as IDatabaseAdapter;
       await silentAdapter.connect();
-      const silentCreateDs: (entity: string) => DataSource = (entity: string) => {
+      const silentCreateDs: (entity: string) => IDataSource = (entity: string) => {
         const ma = silentAdapter as MemoryAdapter;
         return {
           async findAll(query) {
@@ -279,7 +286,7 @@ describe('DatabaseService', () => {
       const adapter2 = new MemoryAdapter() as unknown as IDatabaseAdapter;
       await adapter2.connect();
       const nowLogs: number[] = [];
-      const createDs2: (entity: string) => DataSource = (entity: string) => {
+      const createDs2: (entity: string) => IDataSource = (entity: string) => {
         const ma = adapter2 as MemoryAdapter;
         return {
           async findAll(query) {
@@ -560,7 +567,7 @@ describe('M119e refused PostgreSQL input through the service', () => {
     const { InvalidFieldValueError, InvalidCursorError } = await import('@setu-ts/common');
     const driver = Object.assign(new Error('invalid value private-canary'), { code: '22P02' });
     const fail = (): Promise<never> => Promise.reject(driver);
-    const source: DataSource = {
+    const source: IDataSource = {
       findById: fail,
       findAll: fail,
       create: fail,
@@ -648,7 +655,7 @@ describe('refused MySQL input through the service', () => {
         { query, params },
       );
       const fail = (): Promise<never> => Promise.reject(driver);
-      const source: DataSource = {
+      const source: IDataSource = {
         findById: fail,
         findAll: fail,
         create: fail,
@@ -702,7 +709,7 @@ describe('refused MySQL input through the service', () => {
       { query, params: ['private-canary'] },
     );
     const fail = (): Promise<never> => Promise.reject(driver);
-    const source: DataSource = {
+    const source: IDataSource = {
       findById: fail,
       findAll: fail,
       create: fail,
@@ -791,7 +798,7 @@ describe('refused MySQL input through the service', () => {
     };
     expect(chainText(driver)).toContain('private-canary');
     const fail = (): Promise<never> => Promise.reject(driver);
-    const source: DataSource = {
+    const source: IDataSource = {
       findById: fail,
       findAll: fail,
       create: fail,
@@ -855,7 +862,7 @@ describe('refused MySQL values through Prisma', () => {
         },
       },
     );
-  const failingSource = (error: Error): DataSource => {
+  const failingSource = (error: Error): IDataSource => {
     const fail = (): Promise<never> => Promise.reject(error);
     return {
       findById: fail,
@@ -943,7 +950,7 @@ describe('mysql2 pool refusals through the service', () => {
     it(`${code} answers 503 database-pool-saturated`, async () => {
       const driver = Object.assign(new Error(message), { code });
       const fail = (): Promise<never> => Promise.reject(driver);
-      const source: DataSource = {
+      const source: IDataSource = {
         findById: fail,
         findAll: fail,
         create: fail,

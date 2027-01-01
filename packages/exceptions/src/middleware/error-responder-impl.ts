@@ -84,7 +84,7 @@ function isFullRequestContext(target: ErrorResponderTarget): target is IRequestC
  * a thrown error branded with an `HttpStatusHint` — a type that IS an
  * `ErrorResponseInit`. Sharing it is what makes the two agree: a hinted throw
  * and a `respondWithError` call carrying the same values produce byte-identical
- * bodies under `default`, `rfc9457`, `rfc7807` and any custom formatter. A
+ * bodies under `default`, `rfc9457` and any custom formatter. A
  * second hand-rolled construction would silently diverge — the `default`
  * formatter reads `details.detail` while the Problem Details formatters read
  * the {@linkcode RESPONDER_DETAIL} symbol, so getting either half wrong loses

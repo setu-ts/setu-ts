@@ -32,7 +32,6 @@ describe('GrpcPlugin integration', () => {
       const grpc = app.services.get<IGrpcService>(CAPABILITIES.GRPC);
       expect(grpc).toBeDefined();
       expect(typeof grpc.addService).toBe('function');
-      // The real runtime adapters implement setRpcHandler.
       expect(grpc.available).toBe(true);
       return Promise.resolve();
     });

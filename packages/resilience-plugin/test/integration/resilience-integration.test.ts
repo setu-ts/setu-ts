@@ -21,7 +21,7 @@ describe('ResiliencePlugin integration', () => {
       plugins: [
         RuntimePlugin(),
         ResiliencePlugin({
-          defaultRetry: { limit: 3, delay: 5, backoff: 'exponential' },
+          defaultRetry: { limit: 3, delayMs: 5, backoff: 'exponential' },
         }),
       ],
     });
@@ -42,7 +42,7 @@ describe('ResiliencePlugin integration', () => {
             if (attempts < 3) return Promise.reject(new Error('transient'));
             return Promise.resolve('recovered');
           },
-          { retry: true, timeout: 1000 },
+          { retry: true, timeoutMs: 1000 },
         );
 
         breakerGuarded = resilience.wrap(
@@ -50,7 +50,7 @@ describe('ResiliencePlugin integration', () => {
             failCalls++;
             return Promise.reject(new Error('down'));
           },
-          { circuitBreaker: { threshold: 2, timeout: 60_000, resetTimeout: 60_000 } },
+          { circuitBreaker: { threshold: 2, windowMs: 60_000, resetTimeoutMs: 60_000 } },
         );
       },
     });
@@ -145,7 +145,7 @@ describe('ResiliencePlugin policy integration', () => {
   // §3.3: one policy holds one breaker and one bulkhead; every execute of it
   // shares them, and calls carry their own arguments in their closures.
   const BREAKER_OPTIONS = {
-    circuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 60_000 },
+    circuitBreaker: { threshold: 5, windowMs: 10_000, resetTimeoutMs: 60_000 },
   } as const;
 
   it('shares one breaker across policy calls carrying different per-request arguments', async () => {

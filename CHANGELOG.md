@@ -8,6 +8,50 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common, resilience-plugin, sdk** (#677) — Resilience and SDK policies use `windowMs`,
+  `resetTimeoutMs`, `delayMs` and `maxDelayMs`. Resilience wraps use `timeoutMs`.
+  ([upgrade step](docs/upgrading.md#use-windowms-and-timeoutms-in-policies)).
+- **BREAKING — common, scheduler-plugin, decorator-plugin, cache-plugin, database-plugin** (#677) —
+  Scheduler retries use `delayMs`, cache stores use `defaultTtlSeconds` and database adapters use
+  `transactionTimeoutMs`.
+  ([upgrade step](docs/upgrading.md#use-delayms-defaultttlseconds-and-transactiontimeoutms)).
+- **BREAKING — common** (#677) — `isRealPathContained` replaces `assertRealPathContained`.
+  ([upgrade step](docs/upgrading.md#use-isrealpathcontained)).
+- **BREAKING — queue-plugin** (#677) — No longer exported: `RabbitMqQueue`, `RabbitMqQueueOptions`,
+  `SqsQueue`, `SqsSdkModule`, `SnsSdkModule`, `adaptSqsModule`, `loadSqsModule`, `adaptSnsModule`
+  and `loadSnsModule`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — messaging-plugin, realtime-backplane-plugin** (#677) — No longer exported:
+  `loadPubSubModule`, `adaptServiceBusModule`, `loadServiceBusModule`, `ServiceBusSdkModule`,
+  `adaptRedisModule` and `loadRedisModule`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — runtime** (#677) — No longer exported: `NodeUpgradeCoordinator`, `createWsTransport`,
+  `createBunWebSocketHandlers`, `asUpgradeEmitter`, `rejectRawUpgrade`, `toWsReadyState`,
+  `normalizeFrame`, `buildNodeHost`, `buildBunHost`, `NodeModules`, `BunModules` and
+  `UpgradeEmitter`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — websocket-plugin, graphql-plugin** (#677) — No longer exported: `HeartbeatSweeper`,
+  `WsRouteTable`, `resolveOptions`, `buildContext`, `frameByteLength`, `parseRequestedProtocols`,
+  `ApqResolver`, `createDepthLimitRule` and `encodeSseEvent`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — mail-plugin, storage-plugin** (#677) — No longer exported: `toSesInput`,
+  `toSendGridBody`, `toNodemailerMessage`, `adaptSesModule`, `loadSesModule`, `validateSesClient`
+  and `canSign`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — database-plugin, di-plugin, common** (#677) — No longer exported:
+  `createLazyDynamoLoader`, `createInjectedDynamoLoader`, `CircularDetector`, `ProviderRegistry` and
+  `fullJitterDelay`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — common, grpc-plugin, runtime** (#677) — The deprecated `setRpcHandler` adapter seam
+  is removed, with `RpcFetchHandler`, `RpcInterceptorStore` and `GrpcUnavailableError`.
+  ([upgrade step](docs/upgrading.md#remove-the-setrpchandler-interceptor)).
+- **BREAKING — storage-plugin, messaging-plugin, database-plugin, common** (#677) — Deprecated
+  `IAwsS3Client`, `MessagingNotSupportedError`, `DataSource`, `createDataSourceForEntity`,
+  `TelemetryContextSource` and `TraceparentSource` are removed.
+  ([upgrade step](docs/upgrading.md#replace-datasource-and-other-deprecated-names)).
+- **BREAKING — exceptions, validation-plugin** (#677) — `rfc7807` and `rfc7807Formatter` are
+  removed. Use `rfc9457`. ([upgrade step](docs/upgrading.md#use-rfc9457-for-errors)).
+
 - **BREAKING — decorator-plugin** (#674) — A class listed in `DecoratorPlugin` uses the decorators
   of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
@@ -614,10 +658,10 @@ All notable changes to this project are documented here. The format follows
   level of the access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under
   `claims`
   ([upgrade step](docs/upgrading.md#read-custom-claims-at-the-top-level-of-refreshtokenservice-tokens)).
-- **BREAKING — common, auth-plugin** (M152a, #654) — Account flows take `{ tenant }`
+- **BREAKING — common, auth-plugin** (M152a, #654) — Account flows take `{ tenantId }`
   (`AccountFlowCallOptions`), bind it into every reset and verification token, and hand it to the
   directory and `link` as an `AccountScope`; required while multi-tenancy is registered
-  ([upgrade step](docs/upgrading.md#state-the--tenant--in-every-account-flow-call)).
+  ([upgrade step](docs/upgrading.md#state-the--tenantid--in-every-account-flow-call)).
 - **BREAKING — kernel** (#648) — The "Server listening" log line names the bind address `host`, so
   it no longer repeats the logger's own `hostname` field
   ([upgrade step](docs/upgrading.md#the-server-listening-log-line-names-the-bind-address-host)).
@@ -1466,8 +1510,8 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
   returns `null` for it.
 - **resilience-plugin, sdk** (#673) — While a half-open trial runs, other calls are refused until it
-  is older than `resetTimeout` (`timeout` when that is 0); then the next call becomes the new trial.
-  A replaced trial that succeeds closes a breaker that is still half-open.
+  is older than `resetTimeoutMs` (`windowMs` when that is 0); then the next call becomes the new
+  trial. A replaced trial that succeeds closes a breaker that is still half-open.
 - **resilience-plugin** (#673) — A queued bulkhead call that is admitted continues after its
   response, through the runtime's `waitUntil`.
 - **resilience-plugin** (#673) — Off Cloudflare Workers, a bulkhead never runs more calls than

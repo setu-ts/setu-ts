@@ -7,7 +7,7 @@ import type {
   IRepository,
   IUnitOfWork,
 } from '../../src/interfaces/index.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { DatabaseService } from '../../src/services/database-service.ts';
 import { UnitOfWork } from '../../src/unitOfWork/unit-of-work.ts';
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
@@ -29,7 +29,7 @@ import {
   createFakeDrizzleTable,
 } from '../fixtures/fake-drizzle-instance.ts';
 
-function emptySource(): DataSource {
+function emptySource(): IDataSource {
   return {
     findAll: () => Promise.resolve([]),
     findById: () => Promise.resolve(null),

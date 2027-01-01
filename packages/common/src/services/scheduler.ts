@@ -53,7 +53,7 @@ export interface RetryOptions {
   /** Maximum number of attempts before giving up (1-based minimum). */
   readonly limit: number;
   /** Base delay in milliseconds for the first retry. */
-  readonly delay: number;
+  readonly delayMs: number;
   /** Backoff strategy. Defaults to `'fixed'`. */
   readonly backoff: SchedulerBackoff;
 }

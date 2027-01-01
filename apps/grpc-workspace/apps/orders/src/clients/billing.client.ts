@@ -47,7 +47,7 @@ export function billingPolicy(services: IServiceRegistry): IResiliencePolicy {
     policy = services.get(CAPABILITIES.RESILIENCE).policy({
       retry: {
         limit: 3,
-        delay: 100,
+        delayMs: 100,
         backoff: 'exponential',
         retryOn: (error) => error instanceof ConnectError && error.code === Code.Unavailable,
       },

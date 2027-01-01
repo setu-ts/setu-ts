@@ -574,7 +574,6 @@ aggregate every tenant using the instance.
 
 | Export                        | Kind      |
 | ----------------------------- | --------- |
-| `canSign`                     | function  |
 | `createUploadMiddleware`      | function  |
 | `getUploadedFile`             | function  |
 | `getUploadedFiles`            | function  |
@@ -589,7 +588,6 @@ aggregate every tenant using the instance.
 | `AzureStorageOptions`         | interface |
 | `GcsProviderOptions`          | interface |
 | `GcsStorageOptions`           | interface |
-| `IAwsS3Client`                | interface |
 | `IAzureBlobClient`            | interface |
 | `IGcsClient`                  | interface |
 | `IS3Backend`                  | interface |

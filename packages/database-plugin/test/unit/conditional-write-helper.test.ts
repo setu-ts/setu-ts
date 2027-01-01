@@ -3,9 +3,9 @@ import { conditionalDelete, conditionalUpdate } from '../../src/repositories/con
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import { UnsupportedQueryFeatureError } from '../../src/errors.ts';
 import { BaseRepository } from '../../src/repositories/base-repository.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 class Repo extends BaseRepository<Record<string, unknown>> {
-  constructor(ds: DataSource) {
+  constructor(ds: IDataSource) {
     super(ds);
   }
 }

@@ -45,21 +45,14 @@ export {
   adaptNodemailerModule,
   loadNodemailerModule,
   SmtpProvider,
-  toNodemailerMessage,
   validateSmtpTransport,
 } from './providers/smtp-provider.ts';
 
 /** AWS SESv2 provider. */
-export {
-  adaptSesModule,
-  loadSesModule,
-  SesProvider,
-  toSesInput,
-  validateSesClient,
-} from './providers/ses-provider.ts';
+export { SesProvider } from './providers/ses-provider.ts';
 
 /** SendGrid provider over `fetch`. */
-export { SendGridProvider, toSendGridBody } from './providers/sendgrid-provider.ts';
+export { SendGridProvider } from './providers/sendgrid-provider.ts';
 
 // ── Provider option types ───────────────────────────────────────────────────
 

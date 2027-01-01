@@ -107,17 +107,17 @@ export async function editArticle(
   miss, followed for `updateWhere` by a `findUnique` read-back of the key on the same transaction
   client (`deleteWhere` decides from the count alone). Outside a unit of work the write, with its
   read-back, runs in a short `$transaction` with the unit of work's own
-  `{ maxWait: 2000, timeout: transactionTimeout }`, so it holds a pool connection while it runs and
-  a pool that cannot supply one within 2 s answers `503` (`P2028`); inside a unit of work it runs on
-  that transaction's client. A `count` above 1 means `keyColumns` do not name the table's key: it
-  throws; on the root client its short transaction rolls back, and inside a unit of work the unit of
-  work rolls back when the throw reaches it, so a caller that catches a refusal inside a unit of
-  work must rethrow it to roll the unit of work back (returning normally commits what ran). On MySQL
-  the count is matched rows only while the driver keeps `foundRows` on, which is the default in both
-  `mariadb` (Prisma's `@prisma/adapter-mariadb`) and mysql2: keep it on. With it off, an update
-  whose values equal the stored ones counts zero and reads as a miss. An entity naming
-  `compositeKeyName` without `keyColumns`, or setting an empty `keyColumns`, is refused when the
-  adapter is constructed: set `keyColumns` to the `@@id` columns (or omit it for an `id` key). A
+  `{ maxWait: 2000, timeout: transactionTimeoutMs }`, so it holds a pool connection while it runs
+  and a pool that cannot supply one within 2 s answers `503` (`P2028`); inside a unit of work it
+  runs on that transaction's client. A `count` above 1 means `keyColumns` do not name the table's
+  key: it throws; on the root client its short transaction rolls back, and inside a unit of work the
+  unit of work rolls back when the throw reaches it, so a caller that catches a refusal inside a
+  unit of work must rethrow it to roll the unit of work back (returning normally commits what ran).
+  On MySQL the count is matched rows only while the driver keeps `foundRows` on, which is the
+  default in both `mariadb` (Prisma's `@prisma/adapter-mariadb`) and mysql2: keep it on. With it
+  off, an update whose values equal the stored ones counts zero and reads as a miss. An entity
+  naming `compositeKeyName` without `keyColumns`, or setting an empty `keyColumns`, is refused when
+  the adapter is constructed: set `keyColumns` to the `@@id` columns (or omit it for an `id` key). A
   client extension (`$extends` query hook) or middleware written for `update`/`delete` does not see
   these writes on the count path; hook `updateMany` / `deleteMany` too. A client whose datasource
   block sets `relationMode = "prisma"` has every conditional write on the count path refused with

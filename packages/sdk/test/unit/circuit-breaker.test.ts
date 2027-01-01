@@ -18,7 +18,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 3, timeout: 1000, resetTimeout: 500 },
+      { threshold: 3, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -33,7 +33,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 3, timeout: 1000, resetTimeout: 500 },
+      { threshold: 3, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -45,14 +45,14 @@ describe('createCircuitBreaker', () => {
     await expect(cb.execute(() => Promise.resolve('ok'))).rejects.toThrow(ClientCircuitOpenError);
   });
 
-  it('half-open after resetTimeout allows one probe', async () => {
+  it('half-open after resetTimeoutMs allows one probe', async () => {
     let timeNow = 0;
     const timing: IClientTiming = {
       now: () => timeNow,
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 2000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 2000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -61,7 +61,7 @@ describe('createCircuitBreaker', () => {
     await expect(cb.execute(() => Promise.reject(new Error('fail')))).rejects.toThrow('fail');
     await expect(cb.execute(() => Promise.reject(new Error('fail')))).rejects.toThrow('fail');
 
-    // Advance past reset timeout but before window expiry → half-open.
+    // Advance past reset windowMs but before window expiry → half-open.
     timeNow = 600;
 
     // Probe succeeds → recovery.
@@ -80,7 +80,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 2000 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 2000 },
       timing,
       () => 'failure',
     );
@@ -95,7 +95,7 @@ describe('createCircuitBreaker', () => {
     await expect(cb.execute(failing)).rejects.toThrow('still down');
     expect(calls).toBe(2);
 
-    // Advance past resetTimeout → one probe is admitted, and it fails.
+    // Advance past resetTimeoutMs → one probe is admitted, and it fails.
     timeNow = 2001;
     await expect(cb.execute(failing)).rejects.toThrow('still down');
     expect(calls).toBe(3);
@@ -114,15 +114,15 @@ describe('createCircuitBreaker', () => {
     expect(calls).toBe(4);
   });
 
-  it('stays open for resetTimeout even when the failure window is shorter', async () => {
+  it('stays open for resetTimeoutMs even when the failure window is shorter', async () => {
     let timeNow = 0;
     const timing: IClientTiming = {
       now: () => timeNow,
       sleep: () => Promise.resolve(),
     };
-    // `timeout` (rolling window) is deliberately SHORTER than `resetTimeout`.
+    // `windowMs` (rolling window) is deliberately SHORTER than `resetTimeoutMs`.
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 1000, resetTimeout: 10_000 },
+      { threshold: 2, windowMs: 1000, resetTimeoutMs: 10_000 },
       timing,
       () => 'failure',
     );
@@ -161,7 +161,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 500 },
       timing,
       (err: unknown) =>
         err instanceof Error && err.message === 'user-error' ? 'ignore' : 'failure',
@@ -195,7 +195,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 3, timeout: 1000, resetTimeout: 5000 },
+      { threshold: 3, windowMs: 1000, resetTimeoutMs: 5000 },
       timing,
       () => 'failure',
     );
@@ -223,7 +223,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 2000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 2000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -232,7 +232,7 @@ describe('createCircuitBreaker', () => {
     await expect(cb.execute(() => Promise.reject(new Error('fail')))).rejects.toThrow('fail');
     await expect(cb.execute(() => Promise.reject(new Error('fail')))).rejects.toThrow('fail');
 
-    // Advance past reset timeout.
+    // Advance past reset windowMs.
     timeNow = 600;
 
     // Start a probe (simulated by a long-running promise).
@@ -257,7 +257,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 1000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       (err: unknown) =>
         err instanceof Error && err.message === 'not-counted' ? 'ignore' : 'failure',
@@ -282,7 +282,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 1000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -301,7 +301,7 @@ describe('createCircuitBreaker', () => {
       sleep: () => Promise.resolve(),
     };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 1000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -318,11 +318,11 @@ describe('createCircuitBreaker', () => {
     expect(result).toEqual('ok');
   });
 
-  it('a success between failures does not clear them: the count arm trips within timeout', async () => {
+  it('a success between failures does not clear them: the count arm trips within windowMs', async () => {
     let timeNow = 0;
     const timing: IClientTiming = { now: () => timeNow, sleep: () => Promise.resolve() };
     const cb = createCircuitBreaker(
-      { threshold: 3, timeout: 1000, resetTimeout: 500 },
+      { threshold: 3, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -341,7 +341,7 @@ describe('createCircuitBreaker', () => {
   it('a call admitted while closed that succeeds after the trip leaves the circuit open', async () => {
     const timing: IClientTiming = { now: () => 0, sleep: () => Promise.resolve() };
     const cb = createCircuitBreaker(
-      { threshold: 1, timeout: 1000, resetTimeout: 500 },
+      { threshold: 1, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -361,7 +361,7 @@ describe('createCircuitBreaker', () => {
   it('the rate arm trips on the failure rate and then fails fast', async () => {
     const timing: IClientTiming = { now: () => 0, sleep: () => Promise.resolve() };
     const cb = createCircuitBreaker(
-      { failureRateThreshold: 50, minimumCalls: 4, timeout: 1000, resetTimeout: 500 },
+      { failureRateThreshold: 50, minimumCalls: 4, windowMs: 1000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -389,7 +389,12 @@ describe('createCircuitBreaker', () => {
         : error instanceof Error && error.message === 'aborted'
           ? 'ignore'
           : 'failure';
-    const policy = { failureRateThreshold: 50, minimumCalls: 3, timeout: 1000, resetTimeout: 500 };
+    const policy = {
+      failureRateThreshold: 50,
+      minimumCalls: 3,
+      windowMs: 1000,
+      resetTimeoutMs: 500,
+    };
 
     const answered = createCircuitBreaker(policy, timing, outcome);
     for (const message of ['not-found', 'not-found', 'down']) {
@@ -412,7 +417,7 @@ describe('createCircuitBreaker', () => {
     let timeNow = 0;
     const timing: IClientTiming = { now: () => timeNow, sleep: () => Promise.resolve() };
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 10_000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 10_000, resetTimeoutMs: 500 },
       timing,
       () => 'failure',
     );
@@ -429,7 +434,7 @@ describe('createCircuitBreaker', () => {
     let timeNow = 0;
     const timing: IClientTiming = { now: () => timeNow, sleep: () => Promise.resolve() };
     const cb = createCircuitBreaker(
-      { threshold: 1, timeout: 10_000, resetTimeout: 500 },
+      { threshold: 1, windowMs: 10_000, resetTimeoutMs: 500 },
       timing,
       (error) => (error instanceof Error && error.message === 'not-found' ? 'success' : 'failure'),
     );
@@ -454,10 +459,10 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
     sleep: () => Promise.resolve(),
   });
 
-  it('refuses a second call while the probe is young, and admits the next one at resetTimeout', async () => {
+  it('refuses a second call while the probe is young, and admits the next one at resetTimeoutMs', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 500 },
       timing(() => timeNow),
       () => 'failure',
     );
@@ -507,7 +512,7 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
   async function replacedProbe() {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 500 },
       timing(() => timeNow),
       (error) => (error instanceof Error && error.message === 'not-found' ? 'success' : 'failure'),
     );
@@ -537,11 +542,11 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
   });
 
   it.each([1000, 0])(
-    'a probe closes the circuit after a call from before it opened failed meanwhile (resetTimeout %i)',
-    async (resetTimeout) => {
+    'a probe closes the circuit after a call from before it opened failed meanwhile (resetTimeoutMs %i)',
+    async (resetTimeoutMs) => {
       let timeNow = 0;
       const cb = createCircuitBreaker(
-        { threshold: 2, timeout: 60_000, resetTimeout },
+        { threshold: 2, windowMs: 60_000, resetTimeoutMs },
         timing(() => timeNow),
         () => 'failure',
       );
@@ -601,10 +606,10 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
     expect(await Promise.all(both)).toEqual(['a', 'b']);
   });
 
-  it('closes under steady traffic when a healthy call takes longer than resetTimeout', async () => {
+  it('closes under steady traffic when a healthy call takes longer than resetTimeoutMs', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 1, timeout: 10_000, resetTimeout: 100 },
+      { threshold: 1, windowMs: 10_000, resetTimeoutMs: 100 },
       timing(() => timeNow),
       () => 'failure',
     );
@@ -633,7 +638,7 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
   it('a replaced probe that fails later leaves the circuit closed with an empty window', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 3, timeout: 5000, resetTimeout: 500 },
+      { threshold: 3, windowMs: 5000, resetTimeoutMs: 500 },
       timing(() => timeNow),
       () => 'failure',
     );
@@ -669,7 +674,7 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
   it('a replaced probe that succeeds later leaves the circuit open for the full cooldown', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 500 },
       timing(() => timeNow),
       () => 'failure',
     );
@@ -707,10 +712,10 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
     expect(await cb.execute(() => Promise.resolve('probed'))).toBe('probed');
   });
 
-  it('with resetTimeout 0, a concurrent call is refused until the probe is timeout old', async () => {
+  it('with resetTimeoutMs 0, a concurrent call is refused until the probe is windowMs old', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 1, timeout: 700, resetTimeout: 0 },
+      { threshold: 1, windowMs: 700, resetTimeoutMs: 0 },
       timing(() => timeNow),
       () => 'failure',
     );
@@ -730,7 +735,7 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
       'Circuit breaker half-open; probe in flight',
     );
 
-    // At `timeout` the call replaces the probe.
+    // At `windowMs` the call replaces the probe.
     timeNow = 700;
     let releaseSecond: (v: string) => void = () => {};
     const second = cb.execute(
@@ -754,7 +759,7 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
   it('each caller receives its own result while probes overlap', async () => {
     let timeNow = 0;
     const cb = createCircuitBreaker(
-      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      { threshold: 2, windowMs: 5000, resetTimeoutMs: 500 },
       timing(() => timeNow),
       () => 'failure',
     );

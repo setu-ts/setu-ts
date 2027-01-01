@@ -22,15 +22,15 @@ import { CAPABILITIES, type IResilienceService } from '@setu-ts/common';
 
 app.register(
   ResiliencePlugin({
-    defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' },
-    defaultCircuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000 },
+    defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential' },
+    defaultCircuitBreaker: { threshold: 5, windowMs: 10_000, resetTimeoutMs: 30_000 },
   }),
 );
 
 const resilience = app.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
 
-// `retry: true` consumes the plugin default; `timeout` is per-wrap.
-const callApi = resilience.wrap(() => externalApi.call(), { retry: true, timeout: 2000 });
+// `retry: true` consumes the plugin default; `timeoutMs` is per-wrap.
+const callApi = resilience.wrap(() => externalApi.call(), { retry: true, timeoutMs: 2000 });
 
 await callApi();
 ```
@@ -44,7 +44,7 @@ declare const billing: {
 };
 
 // Hoist the policy once, at module or plugin scope:
-const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeoutMs: 2000 });
 
 // Per request, that request's arguments travel in the closure:
 const items = [1, 2, 3];
@@ -67,7 +67,7 @@ const quote = await billingPolicy.execute((signal) => billing.quote({ items }, {
 | `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` or `policy` sets `bulkhead: true`.                                                                                                                                                        |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a
-mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delay` must be
+mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delayMs` must be
 finite and non-negative. Invalid `defaultRetry` throws `RangeError` when the plugin is created; an
 invalid policy selected by `wrap` or `policy` throws `RangeError` when it is selected, before any
 function runs. `limit: 1` is valid and executes one attempt. Delays are milliseconds.
@@ -99,22 +99,22 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   SDK client's breaker follows the same rule.
 - An operation that ends itself with an `AbortError` looks like a caller that left. Use
   `AbortSignal.timeout()` for its time limit, or count it with `isFailure`.
-- A count policy `{ threshold, timeout, resetTimeout }` trips at `threshold` failures within
-  `timeout` ms. A rate policy `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` trips
-  on a failure when at least `minimumCalls` calls are in the window and at least
+- A count policy `{ threshold, windowMs, resetTimeoutMs }` trips at `threshold` failures within
+  `windowMs` ms. A rate policy `{ failureRateThreshold, minimumCalls, windowMs, resetTimeoutMs }`
+  trips on a failure when at least `minimumCalls` calls are in the window and at least
   `failureRateThreshold` percent failed. Both successes and failures count toward `minimumCalls`.
-  The rate window uses ten buckets of `timeout / 10` ms: expiry is bucket-granular, so a call counts
-  for between `0.9 * timeout` and `timeout`. Success never clears failures. Only a successful
-  half-open probe resets the window. Already-aborted calls are not recorded. The breaker records the
-  result of its inner layers (retry and timeout): rejection is failure, resolution is success. It
-  sees the final result after retries, not each attempt: a timed-out attempt followed by a
-  successful retry records success. With a timeout and no successful retry, the timeout counts as
+  The rate window uses ten buckets of `windowMs / 10` ms: expiry is bucket-granular, so a call
+  counts for between `0.9 * windowMs` and `windowMs`. Success never clears failures. Only a
+  successful half-open probe resets the window. Already-aborted calls are not recorded. The breaker
+  records the result of its inner layers (retry and timeout): rejection is failure, resolution is
+  success. It sees the final result after retries, not each attempt: a timed-out attempt followed by
+  a successful retry records success. With a timeout and no successful retry, the timeout counts as
   failure even if the function ignores the signal and later resolves. Without a timeout, a function
   ignoring a mid-flight abort and resolving records success.
 - While a half-open trial runs, other calls are refused until that trial is older than
-  `resetTimeout` — or, with `resetTimeout: 0`, older than the rolling `timeout`. The next call then
-  becomes the new trial. A replaced trial closes a breaker that is still half-open when it succeeds,
-  and changes nothing when it fails. A trial that nobody replaced counts whenever it ends.
+  `resetTimeoutMs` — or, with `resetTimeoutMs: 0`, older than the rolling `windowMs`. The next call
+  then becomes the new trial. A replaced trial closes a breaker that is still half-open when it
+  succeeds, and changes nothing when it fails. A trial that nobody replaced counts whenever it ends.
 - On Cloudflare Workers, pass `waitUntil` to `RuntimePlugin`, as generated projects do, so that a
   bulkhead call can finish and free its slot after its request. Cloudflare keeps work alive for up
   to 30 seconds after the response, and a call that runs longer keeps its slot. Without `waitUntil`,
@@ -124,30 +124,30 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   `maxConcurrent` more slots have been freed. Make a protected function `async`: an error it throws
   at once can otherwise let more calls wait than `maxQueue`.
 - Policies use the shared `breakerPolicyRangeError` validation: `threshold` and `minimumCalls` are
-  positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
-  greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0
-  to 2147483647. Fields of both arms, or neither arm, are refused.
-- The `timeout` of `wrap` and `policy` is finite, above 0 and at most 2147483647 ms.
+  positive safe integers, `failureRateThreshold` is finite from 1 to 100, `windowMs` is finite and
+  greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeoutMs` is finite from
+  0 to 2147483647. Fields of both arms, or neither arm, are refused.
+- The `timeoutMs` of `wrap` and `policy` is finite, above 0 and at most 2147483647 ms.
   `BulkheadPolicy.maxConcurrent` is a safe integer of at least 1 and `maxQueue`, when set, a safe
   integer of at least 0 — `Infinity` still means "no limit" for both. Every violation is a
   `RangeError`: at `wrap()` or `policy()` for the selected policies, and when the plugin is created
   for `defaultBulkhead`.
-- **`timeout` cancels the attempt.** The wrapped function receives an `AbortSignal` that the timeout
-  aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is cleared in
-  a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
-  cancelled. Work that ignores the signal keeps running in the background while the caller's `await`
-  rejects — a property of the supplied function, not of the wrapper.
-- **`timeout` limits each try, not the whole call.** Retry delays and the time spent waiting in the
-  bulkhead queue are not part of it. To limit the whole call, pass a signal:
+- **`timeoutMs` cancels the attempt.** The wrapped function receives an `AbortSignal` that the
+  timeout aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is
+  cleared in a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is
+  genuinely cancelled. Work that ignores the signal keeps running in the background while the
+  caller's `await` rejects — a property of the supplied function, not of the wrapper.
+- **`timeoutMs` limits each try, not the whole call.** Retry delays and the time spent waiting in
+  the bulkhead queue are not part of it. To limit the whole call, pass a signal:
   `policy.execute(fn, AbortSignal.timeout(5000))`, or give it to the function `wrap` returns. The
   signal ends a call that waits in the queue or between two tries. A try that is already running
-  ends only when `fn` uses the signal it receives, or at its `timeout`.
+  ends only when `fn` uses the signal it receives, or at its `timeoutMs`.
 - The bulkhead is a bounded FIFO queue; overflow rejects with `BulkheadFullError`.
 
 ## Retry defaults and partial overrides
 
 Retry policies count total attempts. Exponential backoff defaults to full jitter and fixed backoff
-uses exact delays. Set `jitter: 'none'` for deterministic waits. `maxDelay` caps the delay before
+uses exact delays. Set `jitter: 'none'` for deterministic waits. `maxDelayMs` caps the delay before
 jitter and must be within the timer limit (2,147,483,647 ms). A full-jitter wait is a whole number
 of milliseconds and never exceeds the cap.
 
@@ -160,8 +160,8 @@ failures except 408, 425 and 429, retries a 5xx, and retries anything carrying n
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
 `retryOn` may be asynchronous: `(error: unknown) => boolean | Promise<boolean>`. Invalid backoff,
 jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or `policy` merges over
-`defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means fixed. To
-repeat more codes of a gRPC call, pass `retryOn`, and wrap only calls that are safe to run twice.
+`defaultRetry`. Without a default, supply `limit` and `delayMs`; omitted backoff then means fixed.
+To repeat more codes of a gRPC call, pass `retryOn`, and wrap only calls that are safe to run twice.
 
 ## Exports
 

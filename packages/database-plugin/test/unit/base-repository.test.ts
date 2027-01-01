@@ -4,7 +4,8 @@
  * @module
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { BaseRepository, type DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
+import { BaseRepository } from '../../src/repositories/base-repository.ts';
 import {
   applyOrderBy,
   applyPagination,
@@ -25,12 +26,12 @@ interface TestEntity {
  * Create a simple in-memory data source for testing.
  *
  * `findAll` evaluates the WHOLE `NormalizedQuery` — where, orderBy, offset/limit
- * and select — because that is what a real DataSource does (all three adapters
+ * and select — because that is what a real IDataSource does (all three adapters
  * do). The previous double honored only `where`, so the `limit` / `offset` /
  * `select` tests were really exercising BaseRepository's duplicate pass, which
  * hid that applying `offset` twice emptied every page after the first.
  */
-function createTestDataSource(): DataSource & { records: Partial<TestEntity>[] } {
+function createTestDataSource(): IDataSource & { records: Partial<TestEntity>[] } {
   const records: Partial<TestEntity>[] = [];
   return {
     records,
@@ -88,7 +89,7 @@ function createTestDataSource(): DataSource & { records: Partial<TestEntity>[] }
 }
 
 class TestRepository extends BaseRepository<TestEntity, string> {
-  constructor(dataSource: DataSource & { records: Partial<TestEntity>[] }) {
+  constructor(dataSource: IDataSource & { records: Partial<TestEntity>[] }) {
     super(dataSource);
   }
 }
@@ -246,7 +247,7 @@ describe('BaseRepository', () => {
             update: async () => await Promise.resolve({}),
             delete: async () => await Promise.resolve(false),
             count: async () => await Promise.resolve(0),
-          } as unknown as DataSource);
+          } as unknown as IDataSource);
         }
       }
       const repoWithoutFindPage = new StubRepo();
@@ -271,7 +272,7 @@ describe('BaseRepository', () => {
       const dsWithFindPage = createTestDataSource();
       // Add findPage to the test data source.
       (
-        dsWithFindPage as unknown as DataSource & {
+        dsWithFindPage as unknown as IDataSource & {
           findPage?: () => Promise<{ rows: Record<string, unknown>[]; nextCursor: string | null }>;
         }
       ).findPage = () =>
@@ -294,7 +295,7 @@ describe('BaseRepository', () => {
       const dsWithFindPage = createTestDataSource();
       const seen: unknown[] = [];
       (
-        dsWithFindPage as unknown as DataSource & {
+        dsWithFindPage as unknown as IDataSource & {
           findPage?: (query: unknown) => Promise<{
             rows: Record<string, unknown>[];
             nextCursor: string | null;
@@ -316,7 +317,7 @@ describe('BaseRepository', () => {
       const dsWithFindPage = createTestDataSource();
       let reached = false;
       (
-        dsWithFindPage as unknown as DataSource & {
+        dsWithFindPage as unknown as IDataSource & {
           findPage?: () => Promise<{ rows: Record<string, unknown>[]; nextCursor: string | null }>;
         }
       ).findPage = () => {
@@ -345,12 +346,12 @@ describe('BaseRepository', () => {
       CompositeEntity,
       { tenantId: string; userId: string }
     > {
-      constructor(dataSource: DataSource) {
+      constructor(dataSource: IDataSource) {
         super(dataSource);
       }
     }
 
-    function createCompositeDataSource(): DataSource {
+    function createCompositeDataSource(): IDataSource {
       const records: Record<string, unknown>[] = [];
       return {
         async findAll(query) {
@@ -457,7 +458,7 @@ describe('BaseRepository', () => {
 // A type that is not a subtype of EntityKey (e.g. `Date`, `symbol`, `null`) would be rejected
 // by the `Id extends EntityKey` constraint on `IRepository` / `BaseRepository`.
 class _BadIdRepo extends BaseRepository<TestEntity, Date> {
-  constructor(ds: DataSource) {
+  constructor(ds: IDataSource) {
     super(ds);
   }
 }

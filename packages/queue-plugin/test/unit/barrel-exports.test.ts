@@ -22,9 +22,8 @@ describe('barrel exports', () => {
     expect(typeof exports.RedisQueue).toBe('function');
   });
 
-  it('exports RabbitMqQueue', () => {
-    expect(exports.RabbitMqQueue).toBeDefined();
-    expect(typeof exports.RabbitMqQueue).toBe('function');
+  it('keeps RabbitMqQueue internal', () => {
+    expect('RabbitMqQueue' in exports).toBe(false);
   });
 
   it('does NOT export the tracing decorator', () => {

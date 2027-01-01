@@ -44,8 +44,8 @@ class TenantDirectory implements AccountDirectory {
     this.scopes.push(scope);
     if (this.use === 'ignored') return true;
     if (this.use === 'case-insensitive')
-      return user.tenant.toLowerCase() === scope.tenant?.toLowerCase();
-    return user.tenant === scope.tenant;
+      return user.tenant.toLowerCase() === scope.tenantId?.toLowerCase();
+    return user.tenant === scope.tenantId;
   }
   #record(user: TenantUser | undefined): AccountRecord | null {
     if (user === undefined) return null;
@@ -56,7 +56,7 @@ class TenantDirectory implements AccountDirectory {
       emailVerified,
       passwordHash,
       claims: { tenant },
-      ...(this.omitTenant ? {} : { tenant }),
+      ...(this.omitTenant ? {} : { tenantId: tenant }),
     };
   }
   findByEmail(email: string, scope: AccountScope): Promise<AccountRecord | null> {
@@ -168,7 +168,7 @@ async function build(
 
 async function resetTokenFor(h: Harness, tenant: string): Promise<string> {
   const before = h.app.mailer.sent.length;
-  await h.flows.requestPasswordReset('sam@example.com', { tenant });
+  await h.flows.requestPasswordReset('sam@example.com', { tenantId: tenant });
   await vi.waitFor(() => expect(h.app.mailer.sent).toHaveLength(before + 1));
   return tokenOf(linkOf(h.app.mailer.sent[before]!));
 }
@@ -177,23 +177,23 @@ describe('account flows with accounts per tenant', () => {
   it("resets only the named tenant's account when two tenants share an id and an address", async () => {
     const h = await build();
     const token = await resetTokenFor(h, 'globex');
-    expect(await h.flows.resetPassword(token, 'n3w password', { tenant: 'globex' })).toEqual({
+    expect(await h.flows.resetPassword(token, 'n3w password', { tenantId: 'globex' })).toEqual({
       status: 'reset',
       userId: 'u1',
     });
     expect(h.directory.of('acme').passwordHash).toBe('hash-of-acme');
     expect(h.directory.of('globex').passwordHash).not.toBe('hash-of-globex');
     // Every directory call was told the tenant.
-    expect(h.directory.scopes.every((scope) => scope.tenant === 'globex')).toBe(true);
+    expect(h.directory.scopes.every((scope) => scope.tenantId === 'globex')).toBe(true);
   });
 
   it.each<[string, AccountFlowCallOptions]>([
-    ['another tenant', { tenant: 'acme' }],
-    ['no tenant', { tenant: null }],
-    ['the tenant in another case', { tenant: 'GLOBEX' }],
-    ['an empty tenant', { tenant: '' }],
-    ['a tenant that is not a string', { tenant: 7 as unknown as string }],
-    ['a tenant that is not well-formed text', { tenant: 'globex\uD800' }],
+    ['another tenant', { tenantId: 'acme' }],
+    ['no tenant', { tenantId: null }],
+    ['the tenant in another case', { tenantId: 'GLOBEX' }],
+    ['an empty tenant', { tenantId: '' }],
+    ['a tenant that is not a string', { tenantId: 7 as unknown as string }],
+    ['a tenant that is not well-formed text', { tenantId: 'globex\uD800' }],
   ])('refuses a token of one tenant for %s', async (_name, options) => {
     const h = await build();
     // Identical state in both tenants, so only the binding can tell the tokens apart.
@@ -203,7 +203,7 @@ describe('account flows with accounts per tenant', () => {
     expect(await h.flows.resetPassword(reset, 'n3w password', options)).toEqual({
       status: 'invalid',
     });
-    expect(await h.flows.sendEmailVerification('u1', { tenant: 'globex' })).toBe('sent');
+    expect(await h.flows.sendEmailVerification('u1', { tenantId: 'globex' })).toBe('sent');
     const verify = tokenOf(linkOf(h.app.mailer.sent[1]!));
     expect(await h.flows.verifyEmail(verify, options)).toEqual({ status: 'invalid' });
     expect(h.directory.users.map((u) => [u.passwordHash, u.emailVerified])).toEqual([
@@ -211,7 +211,7 @@ describe('account flows with accounts per tenant', () => {
       ['same', false],
     ]);
     // The tokens themselves were good.
-    expect(await h.flows.verifyEmail(verify, { tenant: 'globex' })).toEqual({
+    expect(await h.flows.verifyEmail(verify, { tenantId: 'globex' })).toEqual({
       status: 'verified',
       userId: 'u1',
     });
@@ -220,7 +220,7 @@ describe('account flows with accounts per tenant', () => {
   it.each<[string, AccountFlowCallOptions | undefined]>([
     ['no options', undefined],
     ['no tenant', {}],
-    ['an undefined tenant', { tenant: undefined } as unknown as AccountFlowCallOptions],
+    ['an undefined tenant', { tenantId: undefined } as unknown as AccountFlowCallOptions],
   ])('refuses %s while multi-tenancy is registered, before any lookup', async (_name, options) => {
     const h = await build();
     const calls = [
@@ -240,10 +240,12 @@ describe('account flows with accounts per tenant', () => {
   it('refuses a malformed tenant by name when issuing', async () => {
     const h = await build();
     for (const tenant of ['', 'x\uD800', 7 as unknown as string]) {
-      await expect(h.flows.requestPasswordReset('sam@example.com', { tenant })).rejects.toThrow(
+      await expect(
+        h.flows.requestPasswordReset('sam@example.com', { tenantId: tenant }),
+      ).rejects.toThrow(RangeError);
+      await expect(h.flows.sendEmailVerification('u1', { tenantId: tenant })).rejects.toThrow(
         RangeError,
       );
-      await expect(h.flows.sendEmailVerification('u1', { tenant })).rejects.toThrow(RangeError);
     }
     expect(h.directory.scopes).toEqual([]);
   });
@@ -255,10 +257,10 @@ describe('account flows with accounts per tenant', () => {
     const h = await build();
     h.directory.use = use;
     // The lookup answers acme's record; the call named another tenant.
-    expect(await h.flows.sendEmailVerification('u1', { tenant })).toBe('unknown-account');
-    await h.flows.requestPasswordReset('sam@example.com', { tenant });
+    expect(await h.flows.sendEmailVerification('u1', { tenantId: tenant })).toBe('unknown-account');
+    await h.flows.requestPasswordReset('sam@example.com', { tenantId: tenant });
     await h.app.app.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset('x@y.z', {
-      tenant,
+      tenantId: tenant,
     });
     // Stopping waits for the detached deliveries, so a mail still on its way counts.
     await h.app.app.stop();
@@ -271,14 +273,14 @@ describe('account flows with accounts per tenant', () => {
     const h = await build();
     const token = await resetTokenFor(h, 'acme');
     h.directory.omitTenant = true;
-    await expect(h.flows.sendEmailVerification('u1', { tenant: 'acme' })).rejects.toThrow(
-      /return `tenant` on every record/,
+    await expect(h.flows.sendEmailVerification('u1', { tenantId: 'acme' })).rejects.toThrow(
+      /return `tenantId` on every record/,
     );
-    expect(await h.flows.resetPassword(token, 'n3w password', { tenant: 'acme' })).toEqual({
+    expect(await h.flows.resetPassword(token, 'n3w password', { tenantId: 'acme' })).toEqual({
       status: 'invalid',
     });
-    expect(await h.flows.verifyEmail(token, { tenant: 'acme' })).toEqual({ status: 'invalid' });
-    await h.flows.requestPasswordReset('sam@example.com', { tenant: 'acme' });
+    expect(await h.flows.verifyEmail(token, { tenantId: 'acme' })).toEqual({ status: 'invalid' });
+    await h.flows.requestPasswordReset('sam@example.com', { tenantId: 'acme' });
     await vi.waitFor(() => expect(h.lines).toHaveLength(3));
     expect(new Set(h.lines).size).toBe(1);
     expect(h.lines[0]).toContain('"stage":"configuration"');
@@ -291,7 +293,7 @@ describe('account flows with accounts per tenant', () => {
     for (const tenancy of [true, false]) {
       const h = await build({ tenancy });
       h.directory.use = 'ignored';
-      await expect(h.flows.sendEmailVerification('u1', { tenant: null })).rejects.toThrow(
+      await expect(h.flows.sendEmailVerification('u1', { tenantId: null })).rejects.toThrow(
         AccountFlowConfigurationError,
       );
       await built?.app.stop();
@@ -308,16 +310,60 @@ describe('account flows with accounts per tenant', () => {
       h.directory.users.splice(0, 1);
       return written;
     };
-    expect(await h.flows.resetPassword(token, 'n3w password', { tenant: 'acme' })).toEqual({
+    expect(await h.flows.resetPassword(token, 'n3w password', { tenantId: 'acme' })).toEqual({
       status: 'invalid',
     });
   });
 
   it('hands the tenant to the link callback', async () => {
     const h = await build({
-      link: (token, scope) => `https://app.test/${scope.tenant}/reset?token=${token}`,
+      link: (token, scope) => `https://app.test/${scope.tenantId}/reset?token=${token}`,
     });
     await resetTokenFor(h, 'globex');
     expect(linkOf(h.app.mailer.sent[0]!)).toContain('https://app.test/globex/reset');
   });
+});
+
+it('refuses the obsolete call option before looking up an account', async () => {
+  const h = await build({ tenancy: false });
+  const options = { tenant: null } as unknown as AccountFlowCallOptions;
+  const inherited = Object.create({ tenant: 'acme' }) as AccountFlowCallOptions;
+  for (const call of [
+    () => h.flows.requestPasswordReset('sam@example.com', options),
+    () => h.flows.sendEmailVerification('u1', options),
+    () => h.flows.resetPassword('token', 'new password', options),
+    () => h.flows.verifyEmail('token', options),
+    () => h.flows.verifyEmail('token', inherited),
+  ]) {
+    await expect(call()).rejects.toThrow(/tenant.*tenantId/);
+  }
+  expect(h.directory.scopes).toEqual([]);
+  expect(h.app.mailer.sent).toEqual([]);
+});
+
+it('hands the directory an immutable scope with only tenantId', async () => {
+  const h = await build({ tenancy: false });
+  h.directory.use = 'ignored';
+  h.directory.omitTenant = true;
+  expect(await h.flows.sendEmailVerification('u1', { tenantId: null })).toBe('sent');
+  expect(h.directory.scopes[0]).toStrictEqual({ tenantId: null });
+  expect(Reflect.set(h.directory.scopes[0]!, 'tenant', null)).toBe(false);
+});
+
+it("leaves a `tenant` field of the application's own on a record alone", async () => {
+  const h = await build({ tenancy: false });
+  h.directory.use = 'ignored';
+  h.directory.omitTenant = true;
+  const findById = h.directory.findById.bind(h.directory);
+  h.directory.findById = async (id, scope) => {
+    const record = await findById(id, scope);
+    return record === null ? null : { ...record, tenant: { id: 'acme', name: 'Acme' } };
+  };
+
+  expect(await h.flows.sendEmailVerification('u1', { tenantId: null })).toBe('sent');
+  // It never stands in for `tenantId`: a call that names a tenant still needs that.
+  await expect(h.flows.sendEmailVerification('u1', { tenantId: 'acme' })).rejects.toThrow(
+    /return `tenantId` on every record/,
+  );
+  expect(h.app.mailer.sent).toHaveLength(1);
 });

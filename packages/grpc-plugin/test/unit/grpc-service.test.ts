@@ -194,28 +194,11 @@ describe('GrpcService — dispatch', () => {
     const service = createService({ runtime, options: { basePath: '/rpc/' } });
     service.addService(echoDefinition);
 
-    const handler = service.createFetchHandler();
-    expect(await handler(new Request('http://x/grpc/example.Echo/Echo'))).toBeNull();
-    const hit = await handler(new Request('http://x/rpc/example.Echo/Echo', { method: 'POST' }));
-    expect(hit?.status).toBe(200);
-  });
-});
-
-describe('GrpcService — fetch handler', () => {
-  it('returns null for traffic outside the base path so Hono handles it', async () => {
-    const handler = createService().createFetchHandler();
-    expect(await handler(new Request('http://x/users'))).toBeNull();
-  });
-
-  it('serves a registered procedure', async () => {
-    const runtime = runtimeWith([fakeService('example.Echo', ['Echo'], fakeFile('e.proto'))]);
-    const service = createService({ runtime });
-    service.addService(echoDefinition);
-
-    const response = await service.createFetchHandler()(
-      new Request('http://x/example.Echo/Echo', { method: 'POST' }),
+    expect(service.claims(new Request('http://x/grpc/example.Echo/Echo'))).toBe(false);
+    const hit = await service.handleRequest(
+      new Request('http://x/rpc/example.Echo/Echo', { method: 'POST' }),
     );
-    expect(response?.status).toBe(200);
+    expect(hit?.status).toBe(200);
   });
 });
 
@@ -263,9 +246,8 @@ describe('GrpcService — shutdown', () => {
   it('leaves ordinary application routes alone while draining', async () => {
     // Returning 503 for every path would take the whole app down on shutdown.
     const { service } = await closedService();
-    const handler = service.createFetchHandler();
-    expect(await handler(new Request('http://x/users'))).toBeNull();
-    expect(await handler(new Request('http://x/example.Echo/Unknown'))).toBeNull();
+    expect(service.claims(new Request('http://x/users'))).toBe(false);
+    expect(service.claims(new Request('http://x/example.Echo/Unknown'))).toBe(false);
   });
 
   it('does not rebuild the router after close()', async () => {

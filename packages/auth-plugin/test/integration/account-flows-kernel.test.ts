@@ -259,7 +259,7 @@ describe('password reset', () => {
         expectedHash: 'pbkdf2$old',
         expectedEmail: 'alice@example.com',
       },
-      { tenant: null },
+      { tenantId: null },
     );
   });
 
@@ -493,7 +493,9 @@ describe('email verification', () => {
     const token = tokenOf(linkOf(built.mailer.sent[0]!));
     const markEmailVerified = vi.spyOn(built.directory, 'markEmailVerified');
     expect(await flows.verifyEmail(token)).toEqual({ status: 'verified', userId: 'alice' });
-    expect(markEmailVerified).toHaveBeenCalledWith('alice', 'alice@example.com', { tenant: null });
+    expect(markEmailVerified).toHaveBeenCalledWith('alice', 'alice@example.com', {
+      tenantId: null,
+    });
     expect(built.directory.users[0]!.emailVerified).toBe(true);
   });
 

@@ -59,7 +59,7 @@ describe('microservice-starter / createMicroserviceApp', () => {
     const opts: MicroserviceStarterOptions = {
       messaging: { broker: 'memory' },
       queue: { adapter: 'memory' },
-      resilience: { defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' } },
+      resilience: { defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential' } },
       telemetry: { exporter: 'console' },
     };
     const app = createMicroserviceApp(opts);

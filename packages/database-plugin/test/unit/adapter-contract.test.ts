@@ -59,20 +59,3 @@ describe('the promoted IDatabaseAdapter port', () => {
     expect(await source.findById('u1')).toMatchObject({ name: 'ada' });
   });
 });
-
-describe('the deprecated createDataSourceForEntity aliases', () => {
-  it('still work, delegating to createDataSource (AI_GUIDELINES §9.2)', async () => {
-    const prisma = new PrismaAdapter({
-      prismaClient: {
-        $connect: () => Promise.resolve(),
-        $disconnect: () => Promise.resolve(),
-        $transaction: () => Promise.resolve(),
-        user: { count: () => Promise.resolve(0) },
-      },
-    });
-    await prisma.connect();
-
-    // Same underlying implementation reached through the published old name.
-    expect(await prisma.createDataSourceForEntity('User').count({})).toBe(0);
-  });
-});

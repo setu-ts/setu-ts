@@ -76,7 +76,7 @@ export function ScopedRoles(
 }
 
 /**
- * Requires the principal to hold ALL of the given catalogue permissions in the
+ * With several names, `@ScopedPermissions` requires the principal to hold all of them in the
  * request's scope — through a catalogue role, a per-scope custom role, or its
  * own permissions. May be applied at the class or method level (method
  * overrides class). Answers `501`/`401`/`403` as {@linkcode ScopedRoles} does.

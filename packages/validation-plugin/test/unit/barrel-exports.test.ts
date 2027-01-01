@@ -26,7 +26,6 @@ describe('validation-plugin barrel exports', () => {
       'defaultFormatter',
       'nestjsFormatter',
       'rfc9457Formatter',
-      'rfc7807Formatter',
       'resolveFormatter',
     ] as const;
 
@@ -47,7 +46,6 @@ describe('validation-plugin barrel exports', () => {
     // Here — unlike @setu-ts/exceptions — the two names are one implementation,
     // which is what lets validation-middleware.ts carry a single entry in its
     // media-type membership set. A consumer must see that too.
-    expect(api.rfc7807Formatter).toBe(api.rfc9457Formatter);
   });
 });
 

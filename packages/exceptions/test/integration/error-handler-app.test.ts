@@ -208,20 +208,6 @@ describe('errorHandler in a kernel application', () => {
     });
   });
 
-  describe("deprecated format: 'rfc7807'", () => {
-    it('still serves the status-derived type through the real pipeline', async () => {
-      const app = await createErroringApp('rfc7807', notFound('gone'));
-      try {
-        const { contentType, body } = await fetchProblem(app);
-
-        expect(contentType).toBe('application/problem+json');
-        expect(body.type).toBe('https://setu-ts.dev/errors/404');
-      } finally {
-        await app.stop();
-      }
-    });
-  });
-
   describe("format: 'default'", () => {
     it('serves the framework error shape as application/json', async () => {
       const app = await createErroringApp('default', notFound('gone'));

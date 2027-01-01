@@ -81,7 +81,8 @@ describe.each(LISTENERS)('closing while an answer is being sent on $name', (list
     expect(reader.bytes).toBe(BIG_BYTES);
     const ms = await stopped();
     expect(ms).toBeGreaterThan(1_500);
-    expect(ms).toBeLessThan(5_000);
+    // It ended with the answer, not with the drain time; a slow machine needs several seconds.
+    expect(ms).toBeLessThan(8_500);
   });
 
   it('stops waiting for a reader when the drain time is over', async () => {

@@ -35,7 +35,7 @@ describe('createClient', () => {
       // Jitter pinned to `'none'` so the recorded sleeps assert the seam
       // wiring exactly; the default full-jitter schedule has its own tests in
       // `retry-strategy.test.ts`.
-      retry: { limit: 3, delay: 25, backoff: 'exponential', jitter: 'none' },
+      retry: { limit: 3, delayMs: 25, backoff: 'exponential', jitter: 'none' },
       fetch: () => Promise.resolve(new Response('', { status: 503 })),
     });
 
@@ -51,7 +51,7 @@ describe('createClient', () => {
     let attempts = 0;
     const client = createClient({
       baseUrl: 'https://api.example.com',
-      retry: { limit: 2, delay: 1, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
       fetch: () => {
         attempts++;
         return Promise.resolve(new Response('', { status: 503 }));
@@ -120,20 +120,20 @@ describe('createClient', () => {
       expect(() =>
         createClient({
           baseUrl: 'https://api.example.com',
-          retry: { limit, delay: 100, backoff: 'fixed' } as unknown as ClientRetryPolicy,
+          retry: { limit, delayMs: 100, backoff: 'fixed' } as unknown as ClientRetryPolicy,
         }),
       ).toThrow('retry.limit must be a positive safe integer');
     });
   }
 
   for (const delay of [Number.NaN, Infinity, -Infinity, -1, '100']) {
-    it(`rejects invalid retry.delay ${String(delay)}`, () => {
+    it(`rejects invalid retry.delayMs ${String(delay)}`, () => {
       expect(() =>
         createClient({
           baseUrl: 'https://api.example.com',
-          retry: { limit: 2, delay, backoff: 'fixed' } as unknown as ClientRetryPolicy,
+          retry: { limit: 2, delayMs: delay, backoff: 'fixed' } as unknown as ClientRetryPolicy,
         }),
-      ).toThrow('retry.delay must be a finite non-negative number');
+      ).toThrow('retry.delayMs must be a finite non-negative number');
     });
   }
 
@@ -141,7 +141,7 @@ describe('createClient', () => {
     for (const delay of [0, 0.5]) {
       const client = createClient({
         baseUrl: 'https://api.example.com',
-        retry: { limit: 2, delay, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: delay, backoff: 'fixed' },
       });
       expect(typeof client.request).toEqual('function');
     }
@@ -150,7 +150,7 @@ describe('createClient', () => {
   it('accepts the maximum portable timer delay', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
-      retry: { limit: 2, delay: 2_147_483_647, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 2_147_483_647, backoff: 'fixed' },
     });
     expect(typeof client.request).toEqual('function');
   });
@@ -159,16 +159,16 @@ describe('createClient', () => {
     expect(() =>
       createClient({
         baseUrl: 'https://api.example.com',
-        retry: { limit: 2, delay: 2_147_483_648, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: 2_147_483_648, backoff: 'fixed' },
       }),
-    ).toThrow('retry.delay exceeds the maximum timer delay');
+    ).toThrow('retry.delayMs exceeds the maximum timer delay');
   });
 
   it('rejects an exponential policy whose derived maximum overflows', () => {
     expect(() =>
       createClient({
         baseUrl: 'https://api.example.com',
-        retry: { limit: 1024, delay: 2, backoff: 'exponential' },
+        retry: { limit: 1024, delayMs: 2, backoff: 'exponential' },
       }),
     ).toThrow('retry exponential backoff must remain finite');
   });
@@ -177,7 +177,7 @@ describe('createClient', () => {
     expect(() =>
       createClient({
         baseUrl: 'https://api.example.com',
-        retry: { limit: 3, delay: 1_000_000_000, backoff: 'exponential' },
+        retry: { limit: 3, delayMs: 1_000_000_000, backoff: 'exponential' },
       }),
     ).toThrow('retry exponential backoff exceeds the maximum timer delay');
   });
@@ -186,7 +186,7 @@ describe('createClient', () => {
     expect(() =>
       createClient({
         baseUrl: 'https://api.example.com',
-        circuitBreaker: { threshold: 0, timeout: 30_000, resetTimeout: 10_000 },
+        circuitBreaker: { threshold: 0, windowMs: 30_000, resetTimeoutMs: 10_000 },
       }),
     ).toThrow(
       new RangeError('circuitBreaker.threshold must be a positive safe integer; received 0'),
@@ -199,8 +199,8 @@ describe('createClient', () => {
       circuitBreaker: {
         failureRateThreshold: 50,
         minimumCalls: 10,
-        timeout: 30_000,
-        resetTimeout: 10_000,
+        windowMs: 30_000,
+        resetTimeoutMs: 10_000,
       },
     });
     expect(typeof client.request).toBe('function');
@@ -227,7 +227,7 @@ describe('createClient', () => {
   it('accepts valid retry policy', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
-      retry: { limit: 3, delay: 100, backoff: 'exponential' },
+      retry: { limit: 3, delayMs: 100, backoff: 'exponential' },
     });
     expect(typeof client.request).toEqual('function');
   });
@@ -235,7 +235,7 @@ describe('createClient', () => {
   it('accepts valid circuit breaker policy', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
-      circuitBreaker: { threshold: 5, timeout: 30_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 5, windowMs: 30_000, resetTimeoutMs: 10_000 },
     });
     expect(typeof client.request).toEqual('function');
   });

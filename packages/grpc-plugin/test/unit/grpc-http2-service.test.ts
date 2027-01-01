@@ -190,7 +190,7 @@ describe('GrpcService — M139b', () => {
     expect(reply.status).toBe(503);
     expect(reply.body).not.toBeInstanceOf(ReadableStream);
     expect((await grpc.handleRequest(new Request('http://x/p.S/Unary'))).status).toBe(503);
-    expect(await grpc.createFetchHandler()(new Request('http://x/elsewhere'))).toBeNull();
+    expect(grpc.claims(new Request('http://x/elsewhere'))).toBe(false);
   });
 
   it('forwards the default 4 MiB readMaxBytes, or the configured one', () => {

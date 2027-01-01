@@ -78,7 +78,7 @@ const http = {
   fetch: fn,
   timing: { skip: 'Injected clock and sleep seam.' },
   timeoutMs: { kind: 'timerMs', accept: [...optional, 'zero'], control: 0 },
-  retry: { kind: 'object', accept: optional, control: { limit: 1, delay: 0 } },
+  retry: { kind: 'object', accept: optional, control: { limit: 1, delayMs: 0 } },
   circuitBreaker: {
     skip: 'The existing shared breaker-policy check covers both policy forms and absence values.',
   },
@@ -97,10 +97,10 @@ const rate = {
 } satisfies Record<keyof Required<ClientRateLimitPolicy>, Case>;
 const retry = {
   limit: { kind: 'number', refuse: ['zero', 'negative', 'fraction'], control: 1 },
-  delay: { kind: 'number', refuse: ['negative'], control: 0 },
+  delayMs: { kind: 'number', refuse: ['negative'], control: 0 },
   backoff: { kind: 'oneOf', accept: optional, control: 'fixed' },
   jitter: { kind: 'oneOf', accept: optional, control: 'none' },
-  maxDelay: { kind: 'number', accept: optional, refuse: ['negative'], control: 0 },
+  maxDelayMs: { kind: 'number', accept: optional, refuse: ['negative'], control: 0 },
   maxRetryAfterMs: { kind: 'number', accept: optional, refuse: ['negative'], control: 0 },
 } satisfies Record<keyof Required<ClientRetryPolicy>, Case>;
 const idempotency = {
@@ -198,7 +198,7 @@ describe('SDK option values', () => {
     checkOptions(retry, (key, value) =>
       httpClient('retry', {
         limit: 1,
-        delay: 0,
+        delayMs: 0,
         [key]: value,
       }),
     ));
@@ -472,4 +472,24 @@ it('resolves a relative SSE address only where a page address exists', () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([
+  ['delay', 'delayMs'],
+  ['maxDelay', 'maxDelayMs'],
+])('refuses the old SDK retry key %s', (oldName, newName) => {
+  const retry = { limit: 2, delayMs: 10, [oldName]: undefined };
+  expect(() => createClient({ baseUrl: 'https://example.test', retry })).toThrow(
+    new RegExp(`${oldName}.*${newName}`),
+  );
+});
+
+it.each([
+  ['timeout', 'windowMs'],
+  ['resetTimeout', 'resetTimeoutMs'],
+])('refuses the old SDK breaker key %s', (oldName, newName) => {
+  const circuitBreaker = { threshold: 2, windowMs: 10, resetTimeoutMs: 100, [oldName]: undefined };
+  expect(() => createClient({ baseUrl: 'https://example.test', circuitBreaker })).toThrow(
+    new RegExp(`${oldName}.*${newName}`),
+  );
 });

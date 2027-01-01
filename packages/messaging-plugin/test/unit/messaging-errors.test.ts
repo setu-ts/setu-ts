@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   CloudBrokerUnavailableError,
   IntegrationEventRejectedError,
-  MessagingNotSupportedError,
   RemoteHandlerError,
   ReplyInboxUnavailableError,
   RequestTimeoutError,
@@ -35,12 +34,6 @@ describe('messaging errors', () => {
     expect(err.name).toBe('RemoteHandlerError');
     expect(err.remoteMessage).toBe('handler crashed');
     expect(err.message).toContain('handler crashed');
-    expect(err).toBeInstanceOf(Error);
-  });
-
-  it('MessagingNotSupportedError is deprecated but present', () => {
-    const err = new MessagingNotSupportedError();
-    expect(err.name).toBe('MessagingNotSupportedError');
     expect(err).toBeInstanceOf(Error);
   });
 

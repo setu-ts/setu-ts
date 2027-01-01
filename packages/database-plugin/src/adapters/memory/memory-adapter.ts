@@ -52,7 +52,7 @@ import {
   unknownColumnError,
 } from '../../query/query-builder.ts';
 import { resolveKeyColumns } from '../../query/key-target.ts';
-import type { DataSource } from '../../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import {
   SerializationConflictError,
   UnsupportedIsolationLevelError,
@@ -410,7 +410,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
     };
 
     return {
-      createDataSource: (entity: string): DataSource => {
+      createDataSource: (entity: string): IDataSource => {
         assertActiveGeneration();
         return this.createOverlayDataSource(entity, overlay, assertActiveGeneration);
       },
@@ -588,13 +588,13 @@ export class MemoryAdapter implements IDatabaseAdapter {
    *
    * @param entity - Entity name
    * @param overlay - The transaction overlay to buffer writes into
-   * @returns DataSource bound to the overlay
+   * @returns IDataSource bound to the overlay
    */
   private createOverlayDataSource(
     entity: string,
     overlay: TxOverlay,
     assertActiveGeneration: () => void,
-  ): DataSource {
+  ): IDataSource {
     /**
      * Resolve the effective records for a transaction read: committed rows
      * with update shadows applied, rows under a tombstoned or created key
@@ -736,7 +736,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
         }
         results = applyOrderBy(results, query.orderBy);
         results = applyPagination(results, query.offset, query.limit);
-        // `select` is applied HERE, like every other adapter: the DataSource is
+        // `select` is applied HERE, like every other adapter: the IDataSource is
         // the single place a query is evaluated, so BaseRepository does not need
         // to re-project (and must not re-paginate).
         if (query.select.length > 0) {
@@ -849,7 +849,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
    * @param entity - Entity name
    * @param primaryKey - Primary key field(s), defaults to `['id']`
    */
-  createDataSource(entity: string, primaryKey: string | readonly string[] = 'id'): DataSource {
+  createDataSource(entity: string, primaryKey: string | readonly string[] = 'id'): IDataSource {
     const store = this.getStore(entity, primaryKey); // Ensure the store (and its key) exists.
     return checkedSource({
       [KEY_COLUMNS]: store.primaryKey,
@@ -939,7 +939,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
     // Paginate.
     results = applyPagination(results, query.offset, query.limit);
 
-    // Project. The DataSource is the single place a query is evaluated, so
+    // Project. The IDataSource is the single place a query is evaluated, so
     // `select` is honored here rather than re-projected by BaseRepository
     // (which must not re-apply any of these steps — re-applying `offset` made
     // every page after the first come back empty).

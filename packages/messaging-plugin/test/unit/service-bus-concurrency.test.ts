@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { MessagingPlugin, adaptServiceBusModule } from '../../src/index.ts';
+import { MessagingPlugin } from '../../src/index.ts';
+import { adaptServiceBusModule } from '../../src/brokers/service-bus-broker.ts';
 import { serviceBusSdk } from '../fixtures/service-bus-sdk.ts';
 import { resolveServiceBusConcurrency } from '../../src/brokers/service-bus-faults.ts';
 

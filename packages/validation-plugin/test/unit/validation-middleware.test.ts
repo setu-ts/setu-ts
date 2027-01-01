@@ -11,7 +11,6 @@ import { validatedStateKey } from '@setu-ts/common';
 import { createValidationMiddleware } from '../../src/middleware/validation-middleware.ts';
 import { defaultFormatter } from '../../src/formatters/default-formatter.ts';
 import { rfc9457Formatter } from '../../src/formatters/rfc9457-formatter.ts';
-import { rfc7807Formatter } from '../../src/formatters/rfc7807-formatter.ts';
 import { resolveFormatter } from '../../src/formatters/error-formatter.ts';
 import { ValidationService } from '../../src/services/validation-service.ts';
 import { createFakeContext } from '../fixtures/fake-runtime.ts';
@@ -324,13 +323,9 @@ describe('createValidationMiddleware — Problem Details media type', () => {
     expect(await contentTypeFor(rfc9457Formatter)).toBe('application/problem+json');
   });
 
-  it('serves problem+json for the deprecated rfc7807Formatter reference', async () => {
-    expect(await contentTypeFor(rfc7807Formatter)).toBe('application/problem+json');
-  });
-
   it('serves problem+json for both resolved aliases', async () => {
     expect(await contentTypeFor(resolveFormatter('rfc9457'))).toBe('application/problem+json');
-    expect(await contentTypeFor(resolveFormatter('rfc7807'))).toBe('application/problem+json');
+    expect(await contentTypeFor(resolveFormatter('rfc9457'))).toBe('application/problem+json');
   });
 
   it('does NOT serve problem+json for the default formatter', async () => {

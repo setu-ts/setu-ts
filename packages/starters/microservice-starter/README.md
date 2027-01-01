@@ -125,8 +125,8 @@ application, or pass `openapi: { swagger: { assets: 'cdn' } }`. Without either, 
 
 `createMicroserviceApp()`'s OpenAPI document references the `ProblemDetails` schema for error
 responses, as `createRestApp()`'s does, while `validation.errorFormat` is a Problem Details format
-(`'rfc9457'`, the default, its alias `'rfc7807'`, or the `rfc9457Formatter` reference).
-`buildMicroservicePlugins()` installs no error handler and promises no body; pass
+(`'rfc9457'`, the default, or the `rfc9457Formatter` reference). `buildMicroservicePlugins()`
+installs no error handler and promises no body; pass
 `buildMicroservicePlugins(options, { errorHandlerInstalled: true })` when you install
 `errorHandler({ format: 'rfc9457' })` yourself.
 

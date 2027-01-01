@@ -1,6 +1,6 @@
 /**
  * gRPC server-streaming e2e test — serves a real server-streaming RPC through
- * the setRpcHandler? seam end-to-end using the real Connect transport and
+ * the kernel end-to-end using the real Connect transport and
  * asserts the decoded streamed messages (not just status 200).
  *
  * Exercises the full path: plugin registration → Connect loading → service

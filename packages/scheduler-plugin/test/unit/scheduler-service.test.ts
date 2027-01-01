@@ -609,7 +609,7 @@ describe('SchedulerService', () => {
     const { service } = createService();
     await service.connect();
     await service.cron('retry-job', '* * * * *', () => {}, {
-      retry: { limit: 3, delay: 100, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 100, backoff: 'fixed' },
     });
     await service.getNextRun('retry-job'); // Verify job scheduled
   });
@@ -639,7 +639,7 @@ describe('SchedulerService', () => {
     const { service } = createService();
     await service.connect();
     await service.every('every-retry-job', 1000, () => {}, {
-      retry: { limit: 2, delay: 50, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 50, backoff: 'fixed' },
     });
     await service.getNextRun('every-retry-job');
   });
@@ -648,7 +648,7 @@ describe('SchedulerService', () => {
     const { service } = createService();
     await service.connect();
     await service.delay('delay-retry-job', 50, () => {}, {
-      retry: { limit: 2, delay: 50, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 50, backoff: 'fixed' },
     });
     await service.getNextRun('delay-retry-job');
   });

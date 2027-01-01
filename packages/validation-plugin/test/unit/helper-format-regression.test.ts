@@ -1,8 +1,8 @@
 /**
  * Regression test: helper honors configured errorFormat.
  *
- * When ValidationPlugin is registered with errorFormat: 'rfc7807', the
- * validateBody helper must produce rfc7807-shaped responses (type/instance),
+ * When ValidationPlugin is registered with errorFormat: 'rfc9457', the
+ * validateBody helper must produce rfc9457-shaped responses (type/instance),
  * NOT the default shape.
  *
  * This proves the helper delegates to the service's middleware (which uses
@@ -103,9 +103,9 @@ function registerPlugin(options?: Parameters<typeof ValidationPlugin>[0]): IVali
 // ---------------------------------------------------------------------------
 
 describe('helper-format-regression — validateBody honors plugin errorFormat', () => {
-  it('validateBody produces rfc7807 response when plugin registered with rfc7807', async () => {
-    // Register plugin with rfc7807 format
-    const service = registerPlugin({ errorFormat: 'rfc7807' });
+  it('validateBody produces rfc9457 response when plugin registered with rfc9457', async () => {
+    // Register plugin with rfc9457 format
+    const service = registerPlugin({ errorFormat: 'rfc9457' });
 
     // Create context with the registered service
     const servicesMap = new Map([[CAPABILITIES.VALIDATION, service]]);

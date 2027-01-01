@@ -16,7 +16,6 @@ import type {
   IHealthService,
   ILogger,
   RpcCall,
-  RpcFetchHandler,
   RpcReply,
   RpcTransport,
 } from '@setu-ts/common';
@@ -294,21 +293,6 @@ export class GrpcService implements IGrpcService {
     return Promise.resolve(this.#dispatch(call, transport)).then(
       (reply) => reply ?? textReply(404, 'Not Found'),
     );
-  }
-
-  /**
-   * The handler that used to be installed into `IHttpAdapter.setRpcHandler`.
-   * Returns `null` for any request outside `basePath`.
-   *
-   * @deprecated Since M70a the kernel dispatches gRPC itself, after the
-   * middleware pipeline, so nothing installs this handler — the pre-pipeline
-   * interceptor was the security defect that change closed. Use
-   * {@linkcode GrpcService.claims} together with
-   * {@linkcode GrpcService.handleRequest} instead. Retained because
-   * {@linkcode GrpcService} is published surface (AI_GUIDELINES §9.2).
-   */
-  createFetchHandler(): RpcFetchHandler {
-    return (request: Request): Promise<Response | null> => this.#handleFetch(request);
   }
 
   /**

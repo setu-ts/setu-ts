@@ -17,7 +17,7 @@ import {
   VersionConflictError,
   deleteVersioned,
 } from '../../src/index.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 
 const COLUMN_STRATEGY: ITenantIsolationStrategy = {
   kind: 'column',
@@ -32,7 +32,7 @@ interface Article {
 }
 
 async function makeStore(
-  wrap: (source: DataSource) => DataSource = (source) => source,
+  wrap: (source: IDataSource) => IDataSource = (source) => source,
 ): Promise<{ store: DatabaseTenantDataStore; adapter: MemoryAdapter }> {
   const adapter = new MemoryAdapter();
   await adapter.connect();
@@ -170,10 +170,10 @@ describe('DatabaseTenantDataStore conditional writes', () => {
 
   it('answers conditional-write (501) on a source without conditional writes, writing nothing', async () => {
     const { store } = await makeStore((source) => {
-      const bare: Partial<DataSource> = { ...source };
+      const bare: Partial<IDataSource> = { ...source };
       delete bare.updateWhere;
       delete bare.deleteWhere;
-      return bare as DataSource;
+      return bare as IDataSource;
     });
     const own = await store.create<Article>('a', 'Article', { title: 'mine', version: 1 });
     await expect(

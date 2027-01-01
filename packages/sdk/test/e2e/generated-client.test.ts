@@ -30,7 +30,7 @@ describe('generated-client e2e', () => {
     const keys: (string | null)[] = [];
     const client = createClient({
       baseUrl: 'https://api.example.com',
-      retry: { limit: 2, delay: 0, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
       fetch: makeFetch(async (req) => {
         expect(req.method).toBe('POST');
         expect(await req.json()).toEqual({ item: 'book' });
@@ -142,7 +142,7 @@ describe('generated-client e2e', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       idempotency: { header: 'X-Operation-Key' },
-      retry: { limit: 2, delay: 0, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
       fetch: makeFetch((req) => {
         keys.push(req.headers.get('X-Operation-Key'));
         return keys.length === 1

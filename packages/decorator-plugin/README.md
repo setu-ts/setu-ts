@@ -992,8 +992,8 @@ service class refuse HTTP auth decorators. If the class also serves HTTP, put th
 the HTTP methods.
 
 `@Retryable()` uses the resilience provider's default retry policy. `@Retryable({ limit: 3 })`
-overrides a field of that policy. Include `limit` and `delay` when there is no default and supply a
-registered resilience provider. The decorator supplies no caller cancellation signal. A pending
+overrides a field of that policy. Include `limit` and `delayMs` when there is no default and supply
+a registered resilience provider. The decorator supplies no caller cancellation signal. A pending
 retry sleep can outlive app shutdown, up to the scheduled delay. Subsequent attempts remain bounded
 by the policy limit. For cancellable work use `IResilienceService.wrap` with an abort-aware
 operation and a caller signal.

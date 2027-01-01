@@ -337,12 +337,9 @@ The topics below each have a page of their own on the website.
 | Export                                  | Kind      |
 | --------------------------------------- | --------- |
 | `adaptPubSubModule`                     | function  |
-| `adaptServiceBusModule`                 | function  |
 | `causedBy`                              | function  |
 | `defineIntegrationEvent`                | function  |
 | `EventsMessagingBridge`                 | function  |
-| `loadPubSubModule`                      | function  |
-| `loadServiceBusModule`                  | function  |
 | `MessagingPlugin`                       | function  |
 | `onIntegrationEvent`                    | function  |
 | `publishIntegrationEvent`               | function  |
@@ -364,7 +361,6 @@ The topics below each have a page of their own on the website.
 | `JsonSerializer`                        | class     |
 | `KafkaBroker`                           | class     |
 | `KafkaTopicUnavailableError`            | class     |
-| `MessagingNotSupportedError`            | class     |
 | `NatsBroker`                            | class     |
 | `NatsConsumerNameCollisionError`        | class     |
 | `OutboxEnvelopeTooLargeError`           | class     |
@@ -435,7 +431,6 @@ The topics below each have a page of their own on the website.
 | `RequestOptions`                        | interface |
 | `ServiceBusOptions`                     | interface |
 | `ServiceBusRetryOptions`                | interface |
-| `ServiceBusSdkModule`                   | interface |
 | `SubscribeOptions`                      | interface |
 | `SubscriptionDefinition`                | interface |
 | `InboxStoreEntry`                       | type      |

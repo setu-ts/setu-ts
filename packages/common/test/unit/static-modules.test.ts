@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentTypeFor, resolveContentType } from '../../src/static/content-types.ts';
-import {
-  assertRealPathContained,
-  isLexicallyContained,
-} from '../../src/static/path-containment.ts';
+import { isRealPathContained, isLexicallyContained } from '../../src/static/path-containment.ts';
 
 describe('content-types', () => {
   it('should return correct content type for known extensions', () => {
@@ -155,18 +152,14 @@ describe('path-containment', () => {
     });
   });
 
-  describe('assertRealPathContained', () => {
+  describe('isRealPathContained', () => {
     it('should return true for paths inside root', async () => {
       const fs = {
         realPath: (path: string) => Promise.resolve(path.replace('/root', '/canonical/root')),
         stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 0 }),
       };
 
-      const result = await assertRealPathContained(
-        fs,
-        '/canonical/root',
-        '/canonical/root/test.txt',
-      );
+      const result = await isRealPathContained(fs, '/canonical/root', '/canonical/root/test.txt');
       expect(result).toBe(true);
     });
 
@@ -181,11 +174,7 @@ describe('path-containment', () => {
         stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 0 }),
       };
 
-      const result = await assertRealPathContained(
-        fs,
-        '/canonical/root',
-        '/canonical/root/escape.txt',
-      );
+      const result = await isRealPathContained(fs, '/canonical/root', '/canonical/root/escape.txt');
       expect(result).toBe(false);
     });
 
@@ -194,7 +183,7 @@ describe('path-containment', () => {
         stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 0 }),
       };
 
-      const result = await assertRealPathContained(fs, '/root', '/root/test.txt');
+      const result = await isRealPathContained(fs, '/root', '/root/test.txt');
       expect(result).toBe(true);
     });
   });

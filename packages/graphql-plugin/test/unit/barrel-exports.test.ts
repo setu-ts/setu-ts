@@ -38,9 +38,8 @@ describe('barrel exports', () => {
     expect(typeof graphqlPlugin.graphiqlHtml).toBe('function');
   });
 
-  it('exports createDepthLimitRule', () => {
-    expect(graphqlPlugin.createDepthLimitRule).toBeDefined();
-    expect(typeof graphqlPlugin.createDepthLimitRule).toBe('function');
+  it('keeps createDepthLimitRule internal', () => {
+    expect('createDepthLimitRule' in graphqlPlugin).toBe(false);
   });
 
   it('exports expected types (compile-time check)', () => {

@@ -11,7 +11,7 @@ import { createPrismaDataSource, PrismaAdapter } from '../../src/adapters/prisma
 import { createFakePrismaClient } from '../fixtures/fake-prisma-client.ts';
 import type { RecordedCall } from '../fixtures/fake-prisma-client.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { normalizeQuery } from '../../src/query/query-builder.ts';
 import type { NormalizedQuery } from '../../src/query/query-builder.ts';
 
@@ -25,7 +25,7 @@ describe('PrismaAdapter — CRUD data-source coverage', () => {
   });
 
   describe('createPrismaDataSource CRUD read-back', () => {
-    let ds: DataSource;
+    let ds: IDataSource;
 
     beforeEach(async () => {
       await adapter.connect();
@@ -145,9 +145,9 @@ describe('PrismaAdapter — CRUD data-source coverage', () => {
     });
   });
 
-  describe('createDataSourceForEntity not-connected', () => {
+  describe('createDataSource not-connected', () => {
     it('throws when adapter is not connected', () => {
-      expect(() => adapter.createDataSourceForEntity('User')).toThrow('not connected');
+      expect(() => adapter.createDataSource('User')).toThrow('not connected');
     });
   });
 
@@ -189,10 +189,10 @@ describe('PrismaAdapter — CRUD data-source coverage', () => {
     });
   });
 
-  describe('createDataSourceForEntity connected', () => {
-    it('returns a DataSource after connect', async () => {
+  describe('createDataSource connected', () => {
+    it('returns a IDataSource after connect', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       expect(ds).toBeDefined();
       expect(typeof ds.findById).toBe('function');
     });

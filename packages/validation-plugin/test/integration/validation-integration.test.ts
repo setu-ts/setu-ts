@@ -12,7 +12,7 @@ import type { HttpMethod } from '@setu-ts/common';
 import { ValidationPlugin } from '../../src/plugin/validation-plugin.ts';
 import { ValidationService } from '../../src/services/validation-service.ts';
 import { defaultFormatter, nestjsFormatter } from '../../src/formatters/default-formatter.ts';
-import { rfc7807Formatter } from '../../src/formatters/rfc7807-formatter.ts';
+import { rfc9457Formatter } from '../../src/formatters/rfc9457-formatter.ts';
 import { createFakeContext } from '../fixtures/fake-runtime.ts';
 
 // ---------------------------------------------------------------------------
@@ -155,8 +155,8 @@ describe('ValidationPlugin — error format flows through middleware', () => {
     expect(body.error).toBe('Bad Request');
   });
 
-  it('rfc7807 format produces type/instance in middleware response', async () => {
-    const plugin = ValidationPlugin({ errorFormat: 'rfc7807' });
+  it('rfc9457 format produces type/instance in middleware response', async () => {
+    const plugin = ValidationPlugin({ errorFormat: 'rfc9457' });
     const { ctx, registeredServices } = createFakePluginContext();
     plugin.register!(ctx);
 
@@ -228,9 +228,9 @@ describe('resolveFormatter — all formatters produce valid output', () => {
     expect(() => JSON.stringify(result)).not.toThrow();
   });
 
-  it('rfc7807Formatter output is valid JSON-serializable', () => {
+  it('rfc9457Formatter output is valid JSON-serializable', () => {
     const ctx2 = createFakeContext({ request: { path: '/test' } }).ctx;
-    const result = rfc7807Formatter(issues, ctx2);
+    const result = rfc9457Formatter(issues, ctx2);
     expect(() => JSON.stringify(result)).not.toThrow();
   });
 

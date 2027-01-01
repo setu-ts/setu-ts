@@ -43,7 +43,7 @@ describe('JobExecutor.run', () => {
         throw new Error('failed after cancellation');
       },
       undefined,
-      { limit: 3, delay: 1000, backoff: 'fixed' },
+      { limit: 3, delayMs: 1000, backoff: 'fixed' },
       { runtime, logger, signal: controller.signal },
     );
     expect(runtime.getPendingTimerCount()).toBe(0);
@@ -90,7 +90,7 @@ describe('JobExecutor.run', () => {
       attempts++;
       if (attempts < 2) throw Object.create(null);
     };
-    const retry: RetryOptions = { limit: 3, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 3, delayMs: 100, backoff: 'fixed' };
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime });
     runtime.advance(1000);
     await expect(promise).resolves.toBe('succeeded');
@@ -106,7 +106,7 @@ describe('JobExecutor.run', () => {
         throw new Error('fail');
       }
     };
-    const retry: RetryOptions = { limit: 3, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 3, delayMs: 100, backoff: 'fixed' };
     // Run in a promise that we await
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime });
     // Advance clock past backoff delays so pending setTimeout resolves
@@ -122,7 +122,7 @@ describe('JobExecutor.run', () => {
       attempts++;
       throw new Error('fail');
     };
-    const retry: RetryOptions = { limit: 2, delay: 10, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 2, delayMs: 10, backoff: 'fixed' };
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime });
     runtime.advance(1000);
     try {
@@ -166,7 +166,7 @@ describe('JobExecutor.run', () => {
     const handler: SchedulerJobHandler = () => {
       throw new Error('fail');
     };
-    const retry: RetryOptions = { limit: 2, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 2, delayMs: 100, backoff: 'fixed' };
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime, logger });
     runtime.advance(1000);
     try {
@@ -198,7 +198,7 @@ describe('JobExecutor.run', () => {
       attempts++;
       throw new Error('permanent failure');
     };
-    const retry: RetryOptions = { limit: 1, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 1, delayMs: 100, backoff: 'fixed' };
     try {
       await run('id1', 'job1', handler, undefined, retry, { runtime, logger });
     } catch {
@@ -218,7 +218,7 @@ describe('JobExecutor.run', () => {
         throw new Error('fail');
       }
     };
-    const retry: RetryOptions = { limit: 3, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 3, delayMs: 100, backoff: 'fixed' };
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime });
     runtime.advance(1000);
     await promise;
@@ -247,7 +247,7 @@ describe('JobExecutor.run', () => {
       attempts++;
       throw 'string error';
     };
-    const retry: RetryOptions = { limit: 1, delay: 100, backoff: 'fixed' };
+    const retry: RetryOptions = { limit: 1, delayMs: 100, backoff: 'fixed' };
     try {
       await run('id1', 'job1', handler, undefined, retry, { runtime, logger });
     } catch {
@@ -280,7 +280,7 @@ describe('JobExecutor.run', () => {
         throw new Error('fail');
       }
     };
-    const retry: RetryOptions = { limit: 3, delay: 100, backoff: 'exponential' };
+    const retry: RetryOptions = { limit: 3, delayMs: 100, backoff: 'exponential' };
     const promise = run('id1', 'job1', handler, undefined, retry, { runtime, logger });
     // First retry: 100ms (2^0 * 100)
     await runtime.advance(100);

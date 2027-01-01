@@ -41,31 +41,12 @@ export const BAGGAGE_MAX_MEMBER_BYTES = 4096;
  * {@linkcode traceHeaders}.
  *
  * Both `TelemetryContext` and `SpanContext` satisfy this structural contract.
- * `TelemetryContext` carries `_opaque`, which the source never reads — the
- * {@linkcode TelemetryContextSource} compatibility overload accepts it.
  *
  * @since 0.14.0
  */
 export interface TraceHeaderSource {
-  /** Lowercase 32-hex-digit W3C trace identifier. */
-  readonly traceId?: string;
-  /** Lowercase 16-hex-digit W3C span identifier. */
-  readonly spanId?: string;
-  /** Lowercase two-hex-digit W3C trace flags. */
-  readonly traceFlags?: string;
-  /** Raw `tracestate` header value, when the context carries one. */
-  readonly tracestate?: string;
-}
-
-/**
- * The opaque-marker shape legacy callers pass (a `TelemetryContext` literal).
- * Structural only; no field is read.
- *
- * @since 0.14.0 (exported from `@setu-ts/common` since 0.2.0)
- */
-export interface TelemetryContextSource {
-  /** The opaque `TelemetryContext` marker legacy callers pass; structural only, never read. */
-  readonly _opaque: symbol;
+  /** Opaque marker on a request telemetry context. */
+  readonly _opaque?: symbol;
   /** Lowercase 32-hex-digit W3C trace identifier. */
   readonly traceId?: string;
   /** Lowercase 16-hex-digit W3C span identifier. */
@@ -132,12 +113,7 @@ export function parseTraceparentValue(header: string | null | undefined): Parsed
  * @returns A header value, or `null` when the context has no valid identity
  * @since 0.14.0 (exported from `@setu-ts/common` since 0.2.0)
  */
-export function contextToTraceparent(context: TraceHeaderSource): string | null;
-/** @internal Compatibility overload for existing opaque-context object literals. */
-export function contextToTraceparent(context: TelemetryContextSource): string | null;
-export function contextToTraceparent(
-  context: TraceHeaderSource | TelemetryContextSource,
-): string | null {
+export function contextToTraceparent(context: TraceHeaderSource): string | null {
   const traceId = context.traceId;
   const spanId = context.spanId;
   const traceFlags = context.traceFlags ?? '01';

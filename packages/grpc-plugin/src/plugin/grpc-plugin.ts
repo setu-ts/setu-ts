@@ -1,8 +1,7 @@
 /**
  * {@linkcode GrpcPlugin} — registers an {@linkcode IGrpcService} under
  * `CAPABILITIES.GRPC`. gRPC dispatch is now handled by the kernel terminal
- * handler after the middleware pipeline runs (M70a), so this plugin no longer
- * calls `adapter.setRpcHandler`.
+ * handler after the middleware pipeline runs.
  *
  * @module
  */
@@ -35,8 +34,7 @@ const PLUGIN_NAME = 'grpc-plugin';
  *
  * `register()` is async because the Connect runtime is loaded through a real
  * lazy `import()` (AI_GUIDELINES §12.2). The kernel now resolves `IGrpcService`
- * from the service registry and dispatches gRPC after the middleware pipeline,
- * so `adapter.setRpcHandler` is no longer called.
+ * from the service registry and dispatches gRPC after the middleware pipeline.
  *
  * Each option is checked when the plugin is created, so a wrong value is
  * refused there rather than used; see {@linkcode GrpcPluginOptions} for what

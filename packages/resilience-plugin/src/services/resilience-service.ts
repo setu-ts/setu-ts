@@ -82,27 +82,33 @@ function resolveRetryPolicy(
     const field = policy[key];
     return field === undefined ? defaults?.[key] : field;
   };
+  if ('delay' in Object(policy)) {
+    throw new TypeError("resilience-plugin: 'delay' was renamed to 'delayMs'.");
+  }
+  if ('maxDelay' in Object(policy)) {
+    throw new TypeError("resilience-plugin: 'maxDelay' was renamed to 'maxDelayMs'.");
+  }
   const limit = pick('limit');
-  const delay = pick('delay');
-  if (entry !== undefined && (limit === undefined || delay === undefined)) {
+  const delayMs = pick('delayMs');
+  if (entry !== undefined && (limit === undefined || delayMs === undefined)) {
     throw new Error(
       `${entry}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
-        'options, or must carry limit and delay itself',
+        'options, or must carry limit and delayMs itself',
     );
   }
   const backoff = pick('backoff');
   const jitter = pick('jitter');
-  const maxDelay = pick('maxDelay');
+  const maxDelayMs = pick('maxDelayMs');
   const predicate = policy.retryOn;
   const retryOn = predicate === undefined ? defaults?.retryOn : predicate;
   // Without an entry point these are the plugin's defaults: the check below
   // refuses a bound that is left out there.
   const copy = {
     limit,
-    delay,
+    delayMs,
     ...(backoff === undefined ? {} : { backoff }),
     ...(jitter === undefined ? {} : { jitter }),
-    ...(maxDelay === undefined ? {} : { maxDelay }),
+    ...(maxDelayMs === undefined ? {} : { maxDelayMs }),
     ...(retryOn === undefined ? {} : { retryOn }),
   } as ResolvedRetryPolicy;
   validateRetryPolicy(
@@ -200,7 +206,7 @@ export class ResilienceService implements IResilienceService {
    * returning a state-preserving closure (§3.2/§3.7).
    *
    * Each layer receives and forwards the cancellation signal, so an outer
-   * abort reaches the innermost call and the `timeout` layer's own abort is
+   * abort reaches the innermost call and the `timeoutMs` layer's own abort is
    * scoped to a single attempt.
    *
    * @typeParam T - The protected call's result type
@@ -212,7 +218,7 @@ export class ResilienceService implements IResilienceService {
    * or bulkhead policy is invalid
    * @throws {Error} When a pattern is requested as `true` with no matching
    * `default*` policy configured on the plugin, or a retry object is given
-   * with no `defaultRetry` and without `limit` and `delay` of its own
+   * with no `defaultRetry` and without `limit` and `delayMs` of its own
    */
   wrap<T>(fn: ResilientCall<T>, options: WrapOptions = {}): HardenedCall<T> {
     const call = checks.required.func('wrap function', fn);
@@ -234,7 +240,7 @@ export class ResilienceService implements IResilienceService {
    * or bulkhead policy is invalid
    * @throws {Error} When a pattern is requested as `true` with no matching
    * `default*` policy configured on the plugin, or a retry object is given
-   * with no `defaultRetry` and without `limit` and `delay` of its own
+   * with no `defaultRetry` and without `limit` and `delayMs` of its own
    */
   policy(options: WrapOptions = {}): IResiliencePolicy {
     const execute = this.#buildChain(options, 'resilience.policy');
@@ -260,19 +266,22 @@ export class ResilienceService implements IResilienceService {
    * or bulkhead policy is invalid
    * @throws {Error} When a pattern is requested as `true` with no matching
    * `default*` policy configured on the plugin, or a retry object is given
-   * with no `defaultRetry` and without `limit` and `delay` of its own
+   * with no `defaultRetry` and without `limit` and `delayMs` of its own
    */
   #buildChain(options: WrapOptions, entry: ChainEntry): PatternChain {
     const opts = checks.required.object(`${entry} options`, options);
     const breakerPolicy = this.#resolveCircuitBreaker(opts.circuitBreaker, entry);
+    if ('timeout' in Object(opts)) {
+      throw new TypeError(`${entry}: 'timeout' was renamed to 'timeoutMs'.`);
+    }
     const retryPolicy = this.#resolveRetry(opts.retry, entry);
     const bulkheadPolicy = this.#resolveBulkhead(opts.bulkhead, entry);
     // Read once, then check that value before any chain is built: a deadline
     // a runtime timer cannot honour would fire at once, and the call must
     // never reach the chain.
-    const timeoutMs = opts.timeout;
+    const timeoutMs = opts.timeoutMs;
     if (timeoutMs !== undefined) {
-      validateTimeoutMs(timeoutMs, `${entry} timeout`);
+      validateTimeoutMs(timeoutMs, `${entry} timeoutMs`);
     }
 
     // Built once per chain, not per invocation: the stand-in handed to layers
@@ -364,7 +373,7 @@ export class ResilienceService implements IResilienceService {
    * `true` takes the plugin's `defaultRetry` unchanged. An object is a
    * PARTIAL policy merged over `defaultRetry` — the one merge seam a
    * hand-written `wrap` call, a `policy` call and `@Retryable` all pass through. With no default
-   * configured the object must carry `limit` and `delay` itself.
+   * configured the object must carry `limit` and `delayMs` itself.
    */
   #resolveRetry(value: WrapOptions['retry'], entry: ChainEntry): ResolvedRetryPolicy | undefined {
     if (value === undefined || value === false) {

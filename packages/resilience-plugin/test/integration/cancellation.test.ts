@@ -68,7 +68,7 @@ describe('ResiliencePlugin cancellation integration', () => {
       dependencies: ['resilience'],
       register(ctx) {
         const resilience = ctx.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
-        guarded = resilience.wrap(work.call, { timeout: 20 });
+        guarded = resilience.wrap(work.call, { timeoutMs: 20 });
       },
     });
 
@@ -100,7 +100,7 @@ describe('ResiliencePlugin cancellation integration', () => {
       dependencies: ['resilience'],
       register(ctx) {
         const resilience = ctx.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
-        guarded = resilience.wrap(work.call, { timeout: 10_000 });
+        guarded = resilience.wrap(work.call, { timeoutMs: 10_000 });
       },
     });
 
@@ -123,7 +123,7 @@ describe('ResiliencePlugin cancellation integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
-        ResiliencePlugin({ defaultRetry: { limit: 5, delay: 10, backoff: 'fixed' } }),
+        ResiliencePlugin({ defaultRetry: { limit: 5, delayMs: 10, backoff: 'fixed' } }),
       ],
     });
 
@@ -197,8 +197,8 @@ describe('policy().execute', () => {
   // through the policy entry point.
   it('rejects a pre-aborted signal before fn runs, as a rejected promise', async () => {
     await withPolicy(
-      { defaultRetry: { limit: 3, delay: 5, backoff: 'fixed' } },
-      { timeout: 10_000, retry: true, bulkhead: { maxConcurrent: 1, maxQueue: 1 } },
+      { defaultRetry: { limit: 3, delayMs: 5, backoff: 'fixed' } },
+      { timeoutMs: 10_000, retry: true, bulkhead: { maxConcurrent: 1, maxQueue: 1 } },
       async (policy) => {
         const controller = new AbortController();
         const reason = new Error('caller gave up');
@@ -222,7 +222,7 @@ describe('policy().execute', () => {
 
   it('aborts the protected call when the caller aborts from outside', async () => {
     const work = createAbortableWork();
-    await withPolicy({}, { timeout: 10_000 }, async (policy) => {
+    await withPolicy({}, { timeoutMs: 10_000 }, async (policy) => {
       const controller = new AbortController();
       const pending = policy.execute(work.call, controller.signal);
       controller.abort(new Error('client disconnected'));
@@ -238,7 +238,7 @@ describe('policy().execute', () => {
   it('does not retry a call the caller cancelled between attempts', async () => {
     let attempts = 0;
     await withPolicy(
-      { defaultRetry: { limit: 5, delay: 10, backoff: 'fixed' } },
+      { defaultRetry: { limit: 5, delayMs: 10, backoff: 'fixed' } },
       { retry: true },
       async (policy) => {
         const controller = new AbortController();

@@ -127,7 +127,7 @@ describe('rate-limit 429 error format (X32-2)', () => {
   // The IANA-registered type this limiter identifies its refusal as.
   const QUOTA_EXCEEDED = 'https://iana.org/assignments/http-problem-types#quota-exceeded';
 
-  for (const format of ['rfc9457', 'rfc7807'] as const) {
+  for (const format of ['rfc9457'] as const) {
     it(`under '${format}' the 429 is a quota-exceeded Problem Details body`, async () => {
       const app = await bootApp(format);
       try {

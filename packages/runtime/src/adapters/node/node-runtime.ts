@@ -32,6 +32,8 @@ import * as nodeFs from 'node:fs/promises';
 import { createReadStream as nodeCreateReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import process from 'node:process';
+// Named in the public types below, so that a build of them alone also loads Node's types.
+import type { Readable } from 'node:stream';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
 import { createAsyncContext } from '../../services/async-context.ts';
 import {
@@ -152,7 +154,7 @@ export interface NodeHost {
   createReadStream?: (
     path: string,
     options?: { start?: number; end?: number },
-  ) => NodeJS.ReadableStream | null;
+  ) => Readable | NodeJS.ReadableStream | null;
 }
 
 /** File info returned by NodeHost.stat(). */
