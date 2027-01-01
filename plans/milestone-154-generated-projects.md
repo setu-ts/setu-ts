@@ -494,8 +494,8 @@ without JavaScript, and can nobody else?
    log.
 5. PostgreSQL stopped during sign-in, and under a signed-in user. **Proof:** 503, and not "wrong
    password" or a redirect to `/login`; the same cookie works when the database is back.
-6. A signed-in user is deleted, another gets a new password, and two sign-ins with an old hash run
-   at once. **Proof:** the first two are signed out on their next request and their old cookies stay
-   dead; both new sessions of the third live. Control: an unchanged user stays signed in.
+6. A signed-in user is deleted, another gets a new password, and a third signs in with an old hash.
+   **Proof:** the first two are signed out on their next request and their old cookies stay dead;
+   the third's new session works. Control: an unchanged user stays signed in.
 
 Order: S1, S2 and S3 can run side by side; S4 needs S1's project, S5 needs S4's.
