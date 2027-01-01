@@ -66,17 +66,12 @@ export type DrizzleTables =
       readonly kind: 'schema';
     }
   | {
-      /** The configuration registers no database, so there is no table map to check against. */
-      readonly kind: 'none';
-    }
-  | {
-      /** The names cannot be told; a check that consumes them stays silent. */
+      /** No map, or one that cannot be told; a check that consumes the names stays silent. */
       readonly kind: 'unknown';
     };
 
-/** The shared answers, safe to hand out because every field is readonly. */
+/** The shared answer, safe to hand out because every field is readonly. */
 const UNKNOWN: DrizzleTables = { kind: 'unknown' };
-const NONE: DrizzleTables = { kind: 'none' };
 
 /** The option that holds the table map. */
 const TABLES_OPTION = 'drizzleTables';
@@ -156,6 +151,12 @@ interface WalkedCall {
   readonly argument: AstNode | undefined;
 }
 
+/** The argument of the one call on a line; two calls on it cannot be told apart. */
+function argumentAt(calls: readonly WalkedCall[], line: number): AstNode | undefined {
+  const onLine = calls.filter((call) => call.line === line);
+  return onLine.length === 1 ? onLine[0]!.argument : undefined;
+}
+
 /** A call whose value is thrown away registers nothing, wherever its options point. */
 const registrationNodes = (ast: ConfigAst): readonly FactoryCallFact[] =>
   ast.factoryCalls.filter(
@@ -194,6 +195,13 @@ export async function drizzleTables(
   const starterLocals = new Set<string>();
   const optionsFactories = new Set<string>();
   for (const binding of valueImports(parsed.program)) {
+    // A project file outside src/ is not read, and may register a second database; app/
+    // holds the full-stack template's pages and their context keys.
+    if (
+      binding.specifier.startsWith('.') &&
+      !resolveCandidates('', binding.specifier).some((path) => /^(?:src|app)\//.test(path))
+    )
+      return UNKNOWN;
     const pkg = packageOf(binding.specifier);
     if (binding.imported === 'DatabasePlugin' && pkg === '@setu-ts/database-plugin')
       databaseLocals.add(binding.local);
@@ -241,23 +249,22 @@ export async function drizzleTables(
       return UNKNOWN;
   const registrations: AstNode[] = [];
   for (const call of registrationNodes(ast)) {
-    const walked = databaseCalls.find((candidate) => candidate.line === call.line);
-    if (walked === undefined || walked.argument === undefined) return UNKNOWN;
-    registrations.push(walked.argument);
+    const argument = argumentAt(databaseCalls, call.line);
+    if (argument === undefined) return UNKNOWN;
+    registrations.push(argument);
   }
   for (const starter of ast.starterCalls) {
     const arm = starter.arms.get('database-plugin');
     if (arm === undefined || arm.state === 'absent' || arm.state === 'off' || arm.state === 'unset')
       continue;
-    const walked = starterCalls.find((candidate) => candidate.line === starter.line);
-    if (walked === undefined || walked.argument === undefined) return UNKNOWN;
-    const armValue = plainObjectEntries(starterOptions(walked.argument))?.get('database');
+    const argument = argumentAt(starterCalls, starter.line);
+    if (argument === undefined) return UNKNOWN;
+    const armValue = plainObjectEntries(starterOptions(argument))?.get('database');
     if (armValue === undefined) return UNKNOWN;
     registrations.push(armValue);
   }
-  if (registrations.length === 0) return NONE;
-  // Two registrations mean two maps; a call cannot be told against one of them.
-  if (registrations.length > 1) return UNKNOWN;
+  // No registration means no map, and two mean two: a call cannot be told against one of them.
+  if (registrations.length !== 1) return UNKNOWN;
   // Exactly one registration stands, so the first is the only one.
   const tables = readRegistration(registrations[0]!, optionsFactories);
   // Tables named once more belong to another database, such as a tenant's.

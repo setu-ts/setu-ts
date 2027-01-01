@@ -59,7 +59,8 @@ npx setu add database --type drizzle --dialect sqlite
 npm install
 ```
 
-The command writes two files and registers the database plugin in `setu.config.ts`:
+The command registers the database plugin in `setu.config.ts` and writes the files it needs. You
+work with two of them:
 
 - `src/database/schema.ts` holds the tables. The name you export a table under is the name the
   service asks for.

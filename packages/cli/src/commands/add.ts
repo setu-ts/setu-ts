@@ -50,6 +50,7 @@ import type { Prompter } from '../prompt.ts';
 import { planViewSetup, VIEWS_CONTROLLER } from './add-view.ts';
 import { diagnoseProject, barrelPlanInput } from '../diagnostics/diagnose.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
+import { readProjectSources, registeredInAnotherFile } from '../diagnostics/project-sources.ts';
 import { planBarrel, type BarrelHoldReason } from '../diagnostics/barrel-hold.ts';
 import {
   CONTROLLERS_SEAM,
@@ -4790,8 +4791,8 @@ function appBackendPackages(bare: string, arm: string, dialect = 'postgresql'): 
 
 /**
  * Whether `setu add database --type drizzle` can register the database itself:
- * the configuration exists, registers none yet, and the writers below can edit it,
- * and no kept `drizzle.config.ts` names another schema. The preview runs the same
+ * the configuration exists, registers none yet, as no file under `src/` does, the
+ * writers below can edit it, and no kept `drizzle.config.ts` names another schema. The preview runs the same
  * writers as the edit, so the two cannot disagree.
  *
  * @param fs - The filesystem to read through
@@ -4807,6 +4808,14 @@ async function drizzleRegistrationWritable(
   if (config === undefined || databaseRegisteredIn(config)) return false;
   if (await frameworkImportsRetargeted(fs, dir)) return false;
   if (await namesOtherDrizzleSchema(fs, dir)) return false;
+  // A second registration of the same name stops the application at startup.
+  if (
+    registeredInAnotherFile(
+      { kind: 'plugin-unregistered', pkg: 'database-plugin', symbol: 'DatabasePlugin' },
+      await readProjectSources(fs, dir),
+    )
+  )
+    return false;
   const seam: AddSeam = {
     args: DRIZZLE_DATABASE_ARGS,
     imports: DATABASE_OPTIONS_IMPORT,
@@ -5302,7 +5311,13 @@ async function addRequests(
     // A kept drizzle.config.ts decides the driver, as it does for one package.
     const keptDialect =
       runtime === 'cloudflare-workers' ? undefined : await existingDrizzleDialect(deps.fs, dir);
-    // A driver a request wrote into the manifest is not one to install by hand.
+    // A driver the manifest holds, from a request here or an earlier run, is not one to
+    // install by hand.
+    const manifest =
+      (await readExistingText(
+        deps.fs,
+        joinPath(dir, runtime === 'deno' ? 'deno.json' : 'package.json'),
+      )) ?? '';
     const appPackages = [
       ...new Set(
         requests.flatMap((request, index) => {
@@ -5320,7 +5335,7 @@ async function addRequests(
           );
         }),
       ),
-    ].filter((name) => !pinnedDrivers.has(name));
+    ].filter((name) => !pinnedDrivers.has(name) && !manifest.includes(`"${name}"`));
     const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
     deps.log(`  ${installCommand(runtime, manager, appPackages)}`);
@@ -7250,7 +7265,7 @@ async function addOne(
       // A module of the project's own at that path has no such map to name.
       const generatedClient =
         (await readExistingText(deps.fs, joinPath(dir, DATABASE_CLIENT_PATH)))?.includes(
-          'drizzleTables',
+          `function ${DATABASE_OPTIONS_FACTORY}(`,
         ) === true;
       deps.log(
         generatedClient
@@ -7590,8 +7605,11 @@ async function addOne(
         ))
       )
         return EXIT_ERROR;
+      const schemaReady =
+        drizzleFiles ||
+        (await readExistingText(deps.fs, joinPath(dir, config.schema))) !== undefined;
       deps.log(
-        `Schema migrations expect ${config.schema}; create it using ${siteUrl(`packages/database-plugin/#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'}). Data migrations use setu g migration and src/migrations/run.ts.`,
+        `Schema migrations read ${config.schema}${schemaReady ? '' : `; create it using ${siteUrl(`packages/database-plugin/#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'})`}. Data migrations use setu g migration and src/migrations/run.ts.`,
       );
       const path = joinPath(dir, config.path);
       const existingConfig = await readExistingText(deps.fs, path);

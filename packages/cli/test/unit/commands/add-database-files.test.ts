@@ -426,8 +426,7 @@ describe('setu add database --type drizzle writes the database files', () => {
     expect(second.out.text()).not.toContain('npm install');
 
     // One batch on a fresh project: the database request pins the driver, so
-    // the batch install line drops it; on a project with the files already
-    // there, nothing is pinned and the line names it again.
+    // the batch install line drops it; a later batch finds it in the manifest.
     const batch = await project('--template', 'rest');
     expect(
       await batch.run(['add', 'database', 'cache', '--type', 'drizzle']),
@@ -439,7 +438,29 @@ describe('setu add database --type drizzle writes the database files', () => {
       await second.run(['add', 'database', 'cache', '--type', 'drizzle']),
       second.err.text(),
     ).toBe(0);
-    expect(second.out.text().split('Next:\n')[1]).toContain('npm install pg');
+    expect(second.out.text().split('Next:\n')[1]).not.toContain('pg');
+  });
+
+  it('rule 4: writes none of the files when a file under src/ registers the database', async () => {
+    const h = await project('--template', 'rest');
+    await h.write(
+      'src/plugins/database.ts',
+      "import { DatabasePlugin } from '@setu-ts/database-plugin';\nexport const database = DatabasePlugin();\n",
+    );
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(h.read('setu.config.ts')).not.toContain('DatabasePlugin');
+    expect(h.out.text()).toContain('npm install pg');
+    expect(h.out.text()).toContain('create it using');
+  });
+
+  it('names the schema as read, not as a file to create, once it is written', async () => {
+    const h = await project('--template', 'rest');
+    for (let run = 0; run < 2; run += 1) {
+      (h.out.lines as string[]).length = 0;
+      expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+      expect(h.out.text()).toContain('Schema migrations read ');
+      expect(h.out.text()).not.toContain('create it using');
+    }
   });
 
   it('rule 6: renders the dialect the project runs, kept config included, and writes nothing for a kept config that names another schema (control)', async () => {

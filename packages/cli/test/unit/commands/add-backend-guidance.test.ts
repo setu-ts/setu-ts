@@ -272,9 +272,7 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).toContain(
       "The app's database tools connect to PostgreSQL at DATABASE_URL. Start it: docker compose -f docker/compose.yaml up -d postgres",
     );
-    expect(p.out.text()).toContain(
-      'https://setu-ts.dev/packages/database-plugin/#drizzle-pool-setup',
-    );
+    expect(p.out.text()).toContain('Schema migrations read src/database/schema.ts. ');
   });
 
   it('gives the prisma PostgreSQL arm the same local postgres service', async () => {
@@ -390,7 +388,7 @@ describe('setu add backend guidance', () => {
     expect(p.read('.env')).not.toContain('file:./local.db');
   });
 
-  it('names the kept driver on the batch install line too', async () => {
+  it('asks for no driver in a batch when the kept one is in the manifest', async () => {
     const p = await project();
     expect(
       await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'postgresql']),
@@ -402,7 +400,7 @@ describe('setu add backend guidance', () => {
       p.err.text(),
     ).toBe(0);
     const next = p.out.text().split('Next:\n')[1] ?? '';
-    expect(next).toContain('npm install pg');
+    expect(next).not.toContain('pg');
     expect(next).not.toContain('@libsql/client');
   });
 

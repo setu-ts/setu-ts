@@ -30,7 +30,7 @@ export const DATABASE_SCHEMA_PATH = 'src/database/schema.ts';
  */
 export const DATABASE_CLIENT_PATH = 'src/database/client.ts';
 
-/** The client module's exported factory, called once in the registration.
+/** The client module's exported factory, which the registration calls.
  *
  * @since 0.15.0
  */
@@ -141,8 +141,8 @@ import * as schema from './schema.ts';`;
     contents: `/**
  * Builds the options DatabasePlugin registers, beside the tables in schema.ts.
  *
- * The factory runs once, when setu.config.ts is loaded: it reads DATABASE_URL
- * and opens the connection pool then. Importing this module does neither.
+ * The factory runs each time createApp() is called: it reads DATABASE_URL and
+ * opens a connection pool then. Importing this module does neither.
  */
 ${imports}
 

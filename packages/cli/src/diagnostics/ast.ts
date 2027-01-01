@@ -149,11 +149,17 @@ const NON_NODE_FIELDS: ReadonlySet<string> = new Set([
  * @since 0.15.0
  */
 export function visitNodes(node: unknown, visit: (node: AstNode) => unknown): void {
-  if (!isNode(node) || visit(node) === false) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (NON_NODE_FIELDS.has(key)) continue;
-    if (Array.isArray(value)) for (const entry of value) visitNodes(entry, visit);
-    else visitNodes(value, visit);
+  // A list of its own, not recursion: a long `a + b + …` nests deeper than the call stack.
+  const pending: unknown[] = [node];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index -= 1) pending.push(current[index]);
+      continue;
+    }
+    if (!isNode(current) || visit(current) === false) continue;
+    const fields = Object.entries(current).filter(([key]) => !NON_NODE_FIELDS.has(key));
+    for (const [, value] of fields.reverse()) pending.push(value);
   }
 }
 

@@ -507,10 +507,11 @@ silence setu.W013 in `.setu-ts/check.json`.
 
 What `setu check` saw:
 `<path>:<line> asks for the repository <name>, and the Drizzle table map has no such entry.` with
-`Known names: …` under it, and `Did you mean …?` when one is near. The map is read from one
-registration of type `'drizzle'` that sets no `name` and whose tables the check can read whole: an
-object literal in `setu.config.ts`, or the generated `databaseOptions()` of
-`src/database/client.ts`. A map the check cannot read whole is never reported against.
+`Known names: …` or `src/database/schema.ts exports: …` under it, and `Did you mean …?` when one is
+near. The map is read from one registration of type `'drizzle'` that sets no `name` and whose tables
+the check can read whole: an object literal in `setu.config.ts`, or the generated
+`databaseOptions()` of `src/database/client.ts`. A map the check cannot read whole is never reported
+against.
 
 ### setu.W009
 

@@ -35,8 +35,8 @@ import { DATABASE_CLIENT_PATH } from '../templates/database-module.ts';
 /** The member a Drizzle repository is asked by. */
 const REPOSITORY_MEMBER = 'getRepository';
 
-/** Code that builds a database, comments and strings left out. */
-const SETS_UP_DATABASE = /\bDatabasePlugin\s*\(|\bdrizzleTables\b/;
+/** Code that builds a database, under an import alias too; comments and strings are left out. */
+const SETS_UP_DATABASE = /\b(?:DatabasePlugin|drizzleTables)\b/;
 
 /** The declarations whose name, written once, makes every repository call the project's own. */
 const NAMED_DECLARATIONS: ReadonlySet<string> = new Set([
@@ -163,7 +163,11 @@ export async function unknownRepositoryFindings(
   if (!sources.complete) return [];
   // A source file that sets up a database itself may have repositories of its own.
   for (const [path, source] of sources.files)
-    if (path !== DATABASE_CLIENT_PATH && SETS_UP_DATABASE.test(referenceMask(source) ?? source))
+    if (
+      // The generated client module holds the map this check reads.
+      !(tables.kind === 'schema' && path === DATABASE_CLIENT_PATH) &&
+      SETS_UP_DATABASE.test(referenceMask(source) ?? source)
+    )
       return [];
   const names: SchemaTableNames =
     tables.kind === 'map'

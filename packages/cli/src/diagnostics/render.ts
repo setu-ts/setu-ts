@@ -300,7 +300,7 @@ function lines(finding: Finding): readonly string[] {
       const nearest = suggestName(f.name, f.known, false);
       return [
         head,
-        `  Known names: ${shown.map(escapeName).join(', ')}${rest > 0 ? `, and ${rest} more` : ''}.` +
+        `  ${f.origin === 'schema' ? `${DATABASE_SCHEMA_PATH} exports` : 'Known names'}: ${shown.map(escapeName).join(', ')}${rest > 0 ? `, and ${rest} more` : ''}.` +
           (nearest === undefined ? '' : ` Did you mean ${escapeName(nearest)}?`),
       ];
     }

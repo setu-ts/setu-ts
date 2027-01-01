@@ -63,7 +63,7 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
     }
     for (const entry of [...entries].sort()) {
       const path = `${directory}/${entry}`;
-      if (entry.startsWith('.') || entry === 'node_modules') continue;
+      if (entry.startsWith('.') || entry === 'node_modules' || entry === '__tests__') continue;
       if (!/\.tsx?$/.test(entry)) {
         if (!(await isDirectory(fs, joinPath(dir, path)))) continue;
         // A folder reached through a link may lead back up, and would be read again each time.
@@ -71,7 +71,7 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
         else await walk(path, depth + 1);
         continue;
       }
-      if (/\.(?:test|d)\.tsx?$/.test(entry)) continue;
+      if (/\.(?:test|spec|d)\.tsx?$/.test(entry)) continue;
       if (files.size === MAX_FILES) {
         complete = false;
         return;

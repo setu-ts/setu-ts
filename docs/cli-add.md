@@ -170,7 +170,9 @@ They are written together or not at all. None of the three is written, and the s
 when:
 
 - one of the two files already exists
-- a database is already registered, or `setu.config.ts` cannot be edited
+- a database is already registered in `setu.config.ts` or in a file under `src/`
+- `setu.config.ts` cannot be edited, or a manifest cannot be read
+- an import map points a `@setu-ts/` package somewhere else
 - `drizzle.config.ts` names another schema file
 
 On Workers the D1 registration is printed. With Prisma you write `prisma/schema.prisma` yourself:
@@ -180,6 +182,7 @@ Some packages ask for a table by a fixed name:
 
 - **Outbox and inbox:** export the table as `Outbox` or `Inbox`, or add it under that name to
   `drizzleTables` in `src/database/client.ts`.
+- **Idempotency and notification stores:** the same, as `Idempotency` or `Notification`.
 - **Agent runs:** add `...schema.AGENT_RUN_TABLES` to `drizzleTables` in the same file.
 
 The tests get a database of their own, so they never write to the one you develop against. `add`

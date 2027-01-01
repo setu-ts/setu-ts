@@ -33,7 +33,7 @@ describe('finding pointers', () => {
   });
 
   it('gives every finding id a distinct anchor', () => {
-    expect(ALL_IDS).toHaveLength(34);
+    expect(ALL_IDS).toHaveLength(35);
     expect(new Set(ALL_IDS.map(findingAnchor)).size).toBe(ALL_IDS.length);
   });
 });

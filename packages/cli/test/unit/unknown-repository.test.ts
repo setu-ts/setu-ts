@@ -293,7 +293,7 @@ const REPORTED: readonly (readonly [string, Harness, string, string])[] = [
     'rule 1b: the generated databaseOptions() of an unedited client module',
     clientProject(),
     REPORTED_HEAD,
-    '  Known names: posts, users. Did you mean users?',
+    '  src/database/schema.ts exports: posts, users. Did you mean users?',
   ],
   [
     'rule 1b: names are followed through relative re-exports',
@@ -302,7 +302,7 @@ const REPORTED: readonly (readonly [string, Harness, string, string])[] = [
       'src/database/tables.ts': SCHEMA_WITH_TABLES,
     }),
     REPORTED_HEAD,
-    '  Known names: posts, users. Did you mean users?',
+    '  src/database/schema.ts exports: posts, users. Did you mean users?',
   ],
 ];
 
@@ -469,6 +469,28 @@ describe('the unknown-repository finding', () => {
       ),
     ],
     [
+      'rule 2: a source file that registers a database under an import alias',
+      mapProject(
+        {},
+        {
+          'src/reports.ts':
+            "import { DatabasePlugin as Db } from '@setu-ts/database-plugin';\n" +
+            "export const reports = Db({ name: 'reports', type: 'memory' });\n",
+        },
+      ),
+    ],
+    [
+      'rule 2: a config that imports a project file outside src/',
+      projectOf({
+        config: `import { reports } from './plugins/reports.ts';\n${MAP_CONFIG}`,
+        files: { 'src/orders.service.ts': CALL_FILE },
+      }),
+    ],
+    [
+      'rule 2: a map in the configuration beside a client module that sets up a database',
+      mapProject({}, { [DATABASE_CLIENT_PATH]: CLIENT_TEXT }),
+    ],
+    [
       'rule 2: a config that names tables a second time',
       projectOf({
         config: `${MAP_CONFIG}\nexport const tenant = { drizzleTables: { user } };`,
@@ -478,6 +500,14 @@ describe('the unknown-repository finding', () => {
     [
       'rule 4: a call that stands in a test file',
       projectOf({ config: MAP_CONFIG, files: { 'src/orders.service.test.ts': CALL_FILE } }),
+    ],
+    [
+      'rule 4: a call that stands in a spec file',
+      projectOf({ config: MAP_CONFIG, files: { 'src/orders.service.spec.ts': CALL_FILE } }),
+    ],
+    [
+      'rule 4: a call that stands in a __tests__ folder',
+      projectOf({ config: MAP_CONFIG, files: { 'src/__tests__/orders.ts': CALL_FILE } }),
     ],
     [
       'rule 4: a file that imports nothing from a @setu-ts package',
@@ -685,7 +715,9 @@ describe('the unknown-repository finding', () => {
       expect(check.err.text()).toContain(
         'asks for the repository userz, and the Drizzle table map has no such entry.',
       );
-      expect(check.err.text()).toContain('  Known names: users. Did you mean users?');
+      expect(check.err.text()).toContain(
+        '  src/database/schema.ts exports: users. Did you mean users?',
+      );
       expect(await check.run(['--strict'])).toBe(1);
     },
   );
@@ -714,7 +746,7 @@ describe('the table reader', () => {
     ].join('\n');
     expect(
       await drizzleTables(unset, await parseConfigAst(unset), createConfigParseBudget()),
-    ).toEqual({ kind: 'none' });
+    ).toEqual({ kind: 'unknown' });
     const twice = await parseConfigAst(TWO_CONFIG);
     expect(await drizzleTables(TWO_CONFIG, twice, createConfigParseBudget())).toEqual({
       kind: 'unknown',
@@ -737,7 +769,7 @@ describe('the table reader', () => {
     });
     const plain = await parseConfigAst(PLAIN_CONFIG);
     expect(await drizzleTables(PLAIN_CONFIG, plain, createConfigParseBudget())).toEqual({
-      kind: 'none',
+      kind: 'unknown',
     });
   });
 
@@ -785,6 +817,55 @@ describe('the table reader', () => {
       0,
     );
     await expect(attempt).rejects.toBeInstanceOf(ConfigParseTimeoutError);
+  });
+});
+
+describe('the table reader answers unknown when it cannot tell', () => {
+  const mapWith = (options: string): string => MAP_CONFIG.replace(MAP_OPTIONS, options);
+  const inFactory = (line: string): string =>
+    MAP_CONFIG.replace('  const app = createApplication();', `  ${line}\n$&`);
+  it.each([
+    ['a numeric key', mapWith('options: { drizzleTables: { 1: users } }')],
+    ['a __proto__ key', mapWith('options: { drizzleTables: { __proto__: tables } }')],
+    ['options without a map', mapWith('options: { drizzleInstance: db }')],
+    ['options held in a variable', mapWith('options: shared')],
+    ['options a member call builds', mapWith('options: database.options()')],
+    [
+      'a registration held in a variable',
+      MAP_CONFIG.replace(/DatabasePlugin\(\{[\s\S]*?\}\)\);/, 'DatabasePlugin(shared));'),
+    ],
+    [
+      'no options argument',
+      MAP_CONFIG.replace(/DatabasePlugin\(\{[\s\S]*?\}\)\);/, 'DatabasePlugin());'),
+    ],
+    ['no type', MAP_CONFIG.replace("    type: 'drizzle',\n", '')],
+    [
+      'a parameter named as the plugin',
+      inFactory('const wrap = (DatabasePlugin) => DatabasePlugin;'),
+    ],
+    ['a function named as the plugin', inFactory('function DatabasePlugin() {}')],
+    ['a class named as the plugin', inFactory('class DatabasePlugin {}')],
+    [
+      'a starter arm that is off',
+      STARTER_CONFIG.replace(/database: \{[\s\S]*?\n {4}\},/, 'database: false,'),
+    ],
+    [
+      'a starter arm held in a variable',
+      STARTER_CONFIG.replace(/database: \{[\s\S]*?\n {4}\},/, 'database: shared,'),
+    ],
+    ['a callback with a bare return', callbackConfig('{ return; }')],
+    [
+      'two calls on one line',
+      MAP_CONFIG.replace(
+        MAP_CONFIG_CALL,
+        "  DatabasePlugin({ type: 'drizzle', options: { drizzleTables: { a } } }); app.register(DatabasePlugin({ type: 'drizzle', options: { drizzleTables: { b } } }));",
+      ),
+    ],
+  ])('%s', async (_label, config) => {
+    const ast = await parseConfigAst(config);
+    expect(await drizzleTables(config, ast, createConfigParseBudget())).toEqual({
+      kind: 'unknown',
+    });
   });
 });
 
@@ -854,6 +935,32 @@ describe('the schema reader', () => {
 });
 
 describe('the call scan', () => {
+  it('reads a file whose expression nests deeper than the call stack', async () => {
+    const long = Array.from({ length: 12_000 }, () => "'a'").join(' + ');
+    const sources = await sourcesOf({
+      'src/orders.service.ts': `${CALL_FILE}\nexport const text = ${long};\n`,
+    });
+    const found = await unknownRepositoryFindings(
+      { kind: 'map', names: ['users'] },
+      sources,
+      createConfigParseBudget(),
+    );
+    expect(found).toHaveLength(1);
+  });
+
+  it('lists the calls of several files in path order', async () => {
+    const sources = await sourcesOf({ 'src/b.ts': CALL_FILE, 'src/a.ts': CALL_FILE });
+    const found = await unknownRepositoryFindings(
+      { kind: 'map', names: ['users'] },
+      sources,
+      createConfigParseBudget(),
+    );
+    expect(found.map((finding) => 'path' in finding && finding.path)).toEqual([
+      'src/a.ts',
+      'src/b.ts',
+    ]);
+  });
+
   const map = { kind: 'map' as const, names: ['line-items', 'posts', 'users'] };
 
   it('rule 5: reports the sorted known names with the file and line of every call', async () => {
@@ -896,7 +1003,7 @@ describe('the call scan', () => {
       await unknownRepositoryFindings({ kind: 'unknown' }, sources, createConfigParseBudget()),
     ).toEqual([]);
     expect(
-      await unknownRepositoryFindings({ kind: 'none' }, sources, createConfigParseBudget()),
+      await unknownRepositoryFindings({ kind: 'unknown' }, sources, createConfigParseBudget()),
     ).toEqual([]);
   });
 
