@@ -21,6 +21,11 @@ supported Zod range is therefore the shared validation contract: `>=4.6.6 <5`.
 
 ## Installation
 
+```bash
+npm install @setu-ts/decorator-plugin
+# Deno: deno add npm:@setu-ts/decorator-plugin
+```
+
 ```typescript
 import { Controller, DecoratorPlugin, Get } from '@setu-ts/decorator-plugin';
 ```

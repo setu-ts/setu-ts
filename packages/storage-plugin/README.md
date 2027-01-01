@@ -8,6 +8,11 @@ Five providers ship: `MemoryProvider` (zero-dependency default), `LocalStoragePr
 
 ## Installation
 
+```bash
+npm install @setu-ts/storage-plugin
+# Deno: deno add npm:@setu-ts/storage-plugin
+```
+
 ```typescript
 import { StoragePlugin } from '@setu-ts/storage-plugin';
 ```

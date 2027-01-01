@@ -477,6 +477,78 @@ describe('RefreshTokenService', () => {
       }
     });
 
+    it('refuses a numeric accessToken.expiresIn when the service is built', () => {
+      const runtime = createFakeRuntime();
+      const jwt = new JwtService(runtime, {
+        algorithm: 'HS256',
+        secret: 'test-secret-at-least-32-characters',
+      });
+      const build = (expiresIn: string) =>
+        new RefreshTokenService({
+          resolvePrincipal: (stored) => stored,
+          jwt,
+          store: new MemoryRefreshTokenStore(runtime),
+          runtime,
+          ...(expiresIn === '' ? {} : { accessToken: { expiresIn } }),
+        });
+      // From JavaScript or an untyped setting: a number parses as seconds, so
+      // without the refusal every later issue() throws inside jwt.sign.
+      for (const expiresIn of [900, 900_000] as unknown as string[]) {
+        expect(() => build(expiresIn)).toThrow(TypeError);
+        expect(() => build(expiresIn)).toThrow(
+          "RefreshTokenService: accessToken.expiresIn is not a duration like '15m' or '7d'",
+        );
+      }
+    });
+
+    it('issues a 900s access token from the duration text 900s', async () => {
+      const runtime = createFakeRuntime();
+      const jwt = new JwtService(runtime, {
+        algorithm: 'HS256',
+        secret: 'test-secret-at-least-32-characters',
+      });
+      const service = new RefreshTokenService({
+        resolvePrincipal: (stored) => stored,
+        jwt,
+        store: new MemoryRefreshTokenStore(runtime),
+        runtime,
+        accessToken: { expiresIn: '900s' },
+      });
+      const pair = await service.issue({ id: 'u1' });
+      const claims = await jwt.verify<{ iat: number; exp: number }>(pair.accessToken);
+      expect(claims.exp - claims.iat).toBe(900);
+    });
+
+    it('refuses an option object without the methods the service calls when it is built', () => {
+      const runtime = createFakeRuntime();
+      const jwt = new JwtService(runtime, {
+        algorithm: 'HS256',
+        secret: 'test-secret-at-least-32-characters',
+      });
+      const store = new MemoryRefreshTokenStore(runtime);
+      const build = (over: Record<string, unknown>) =>
+        new RefreshTokenService({
+          resolvePrincipal: (stored: IPrincipal) => stored,
+          runtime,
+          ...over,
+        } as never);
+      // Each would otherwise fail at its first call, deep inside a request.
+      expect(() => build({ jwt: {}, store })).toThrow(TypeError);
+      expect(() => build({ jwt: {}, store })).toThrow(
+        "RefreshTokenService: 'jwt.sign' must be a function; received undefined",
+      );
+      expect(() => build({ jwt, store: {} })).toThrow(TypeError);
+      expect(() => build({ jwt, store: {} })).toThrow(
+        "RefreshTokenService: 'store.save' must be a function; received undefined",
+      );
+      expect(() => build({ jwt, store, accessTokenRevocationStore: {} })).toThrow(TypeError);
+      expect(() => build({ jwt, store, accessTokenRevocationStore: {} })).toThrow(
+        "RefreshTokenService: 'accessTokenRevocationStore.revoke' must be a function; received undefined",
+      );
+      // The real collaborators still build.
+      expect(() => build({ jwt, store })).not.toThrow();
+    });
+
     it('returns false when the record is already revoked', async () => {
       const { service } = makeService();
       const pair = await service.issue({ id: 'user-123' });

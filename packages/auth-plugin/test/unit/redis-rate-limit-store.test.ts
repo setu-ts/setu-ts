@@ -169,14 +169,23 @@ describe('RedisRateLimitStore', () => {
       await store.disconnect(); // no throw, no client ever resolved
     });
 
-    it('an injected client missing required methods is rejected on first use', async () => {
+    it('an injected client missing required methods is refused at construction', () => {
       const runtime = createFakeRuntime();
       const badClient = { notA: 'client' } as unknown as IRateLimitRedisClient;
-      const store = new RedisRateLimitStore({ runtime, client: badClient });
-
-      await expect(store.increment('key-1', 60000)).rejects.toThrow(
-        'Injected Redis client does not match',
+      expect(() => new RedisRateLimitStore({ runtime, client: badClient })).toThrow(TypeError);
+      expect(() => new RedisRateLimitStore({ runtime, client: badClient })).toThrow(
+        "RedisRateLimitStore: 'client.incr' must be a function; received undefined",
       );
+      expect(
+        () => new RedisRateLimitStore({ runtime, client: {} as IRateLimitRedisClient }),
+      ).toThrow(TypeError);
+      expect(
+        () => new RedisRateLimitStore({ runtime, client: {} as IRateLimitRedisClient }),
+      ).toThrow("RedisRateLimitStore: 'client.incr' must be a function; received undefined");
+      // A client with the five methods still builds.
+      expect(
+        () => new RedisRateLimitStore({ runtime, client: new FakeIoredisClient() }),
+      ).not.toThrow();
     });
   });
 

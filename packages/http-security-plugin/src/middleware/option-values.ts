@@ -198,8 +198,9 @@ const SCHEME_AUTHORITY_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^\s/?#@]+$/;
 function assertBrowserOrigin(option: string, value: string): void {
   const refused = (): TypeError =>
     new TypeError(
-      `http-security-plugin: '${option}' must be an origin as a browser sends it: scheme and ` +
-        'host, lower case, without a default port, path or final slash.',
+      `http-security-plugin: '${option}' must be an origin as a browser sends it: a lower-case ` +
+        'scheme, without a default port, path or final slash; an http or https host is lower ' +
+        'case too, while another scheme keeps the letter case of its authority.',
     );
   if (/[*,]/.test(value)) throw refused();
   if (value === 'null') return;

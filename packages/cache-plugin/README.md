@@ -22,6 +22,11 @@ wraps an application-built `ICacheStore` (see
 
 ## Installation
 
+```bash
+npm install @setu-ts/cache-plugin
+# Deno: deno add npm:@setu-ts/cache-plugin
+```
+
 ```typescript
 import { CachePlugin } from '@setu-ts/cache-plugin';
 ```

@@ -69,6 +69,17 @@ const PLUGIN_NAME = 'cache-plugin';
 /** The largest delay a runtime timer accepts (2^31 - 1 ms). */
 const MAX_TIMER_MS = 2_147_483_647;
 
+/** The top-level option names CachePlugin reads; any other key is named in the warning. */
+const PLUGIN_OPTION_KEYS: ReadonlyArray<keyof CachePluginOptions> = [
+  'store',
+  'name',
+  'options',
+  'whenUnavailable',
+  'transactionScope',
+  'joinTimeoutMs',
+  'diagnostics',
+];
+
 /**
  * Creates the CachePlugin.
  *
@@ -134,6 +145,15 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   )
     .filter(([option, store]) => store !== storeType && storeOptions[option] !== undefined)
     .map(([option, store]) => `options.${option} needs store: '${store}'`);
+  // A top-level key CachePlugin does not read is named in the same
+  // warning — never refused, so applications carrying one keep starting — and
+  // a key whose value is `undefined` counts as absent.
+  const givenOptions: Readonly<Record<string, unknown>> =
+    options === undefined ? {} : (options as Readonly<Record<string, unknown>>);
+  const unknownOptions = Object.keys(givenOptions)
+    .filter((key) => !(PLUGIN_OPTION_KEYS as ReadonlyArray<string>).includes(key))
+    .filter((key) => givenOptions[key] !== undefined)
+    .map((key) => `${key} (store settings go under 'options')`);
   // The 'custom' arm wraps an application-built store — required
   // on it, refused on every other arm — checked here, before any application
   // exists, like the two checks above.
@@ -180,10 +200,11 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
-      if (ignoredOptions.length > 0) {
+      const ignored = [...ignoredOptions, ...unknownOptions];
+      if (ignored.length > 0) {
         warnSafely(
           (message, meta) => ctx.logger?.warn(message, meta),
-          `CachePlugin uses the '${storeType}' store and ignores these options: ${ignoredOptions.join(', ')}.`,
+          `CachePlugin uses the '${storeType}' store and ignores these options: ${ignored.join(', ')}.`,
           {},
         );
       }

@@ -30,6 +30,11 @@ deploys everywhere.
 
 ## Installation
 
+```bash
+npm install @setu-ts/worker-pool-plugin
+# Deno: deno add npm:@setu-ts/worker-pool-plugin
+```
+
 Import `WorkerPoolPlugin` from `@setu-ts/worker-pool-plugin`, as shown in Usage below.
 
 No third-party dependency. Threads are provided by the runtime adapter.

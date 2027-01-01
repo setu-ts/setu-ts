@@ -21,6 +21,8 @@ import type {
 } from '@setu-ts/common';
 import type { AuthPluginOptions } from '../../src/interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
+import { MemoryAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
+import type { IAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import manifest from '../../deno.json' with { type: 'json' };
 
@@ -326,6 +328,32 @@ describe('AuthPlugin', () => {
     expect(() => AuthPlugin({ jwt: {}, rbac: { roles: {} } }).register!(ctx)).toThrow(
       AuthPluginConfigurationError,
     );
+  });
+
+  it('refuses a jwt.accessTokenRevocationStore without isRevoked at registration', () => {
+    const { ctx } = createFakeContext();
+    const plugin = AuthPlugin({
+      jwt: {
+        secret: 'test-secret-at-least-32-characters',
+        accessTokenRevocationStore: {} as IAccessTokenRevocationStore,
+      },
+    });
+    expect(() => plugin.register!(ctx)).toThrow(TypeError);
+    expect(() => plugin.register!(ctx)).toThrow(
+      "auth-plugin: 'jwt.accessTokenRevocationStore.isRevoked' must be a function; received undefined",
+    );
+  });
+
+  it('registers with a jwt.accessTokenRevocationStore that carries isRevoked', async () => {
+    const { ctx, registered } = createFakeContext();
+    const plugin = AuthPlugin({
+      jwt: {
+        secret: 'test-secret-at-least-32-characters',
+        accessTokenRevocationStore: new MemoryAccessTokenRevocationStore(createFakeRuntime()),
+      },
+    });
+    await plugin.register!(ctx);
+    expect(registered.has(CAPABILITIES.JWT)).toBe(true);
   });
 
   it('registers IJwtService under jwt token', async () => {

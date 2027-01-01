@@ -18,6 +18,11 @@ commands, and authentication is independent of any devtool subscription.
 
 ## Installation
 
+```bash
+npm install @setu-ts/diagnostics-plugin
+# Deno: deno add npm:@setu-ts/diagnostics-plugin
+```
+
 ```typescript
 import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 ```

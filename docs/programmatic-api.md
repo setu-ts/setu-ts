@@ -90,17 +90,21 @@ app.router.post('/users', async (ctx) => {
 #### `middleware.add(middleware, options?)`
 
 Add global middleware to the pipeline. `start()` compiles the pipeline, so add middleware before it;
-adding one afterwards throws.
+adding one afterwards throws. Every answer already carries `x-request-id`, set by the kernel, so an
+application adds a header only when it wants one the kernel does not send:
 
 ```typescript
-import type { MiddlewareFunction } from '@setu-ts/common';
+import { CAPABILITIES, type IRuntimeServices, type MiddlewareFunction } from '@setu-ts/common';
 
-const requestId: MiddlewareFunction = async (ctx, next) => {
+const duration: MiddlewareFunction = async (ctx, next) => {
+  const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
   await next();
-  ctx.response.header('x-request-id', ctx.id);
+  // ctx.startTime is a monotonic runtime.hrtime() reading; subtract it from
+  // another monotonic reading, never from a wall-clock epoch.
+  ctx.response.header('x-duration', String(runtime.hrtime() - ctx.startTime));
 };
 
-app.middleware.add(requestId);
+app.middleware.add(duration);
 ```
 
 #### `start(options?)`

@@ -82,6 +82,22 @@ describe('toSesInput', () => {
     });
   });
 
+  it('encodes a replyTo name and domain outside ASCII like the other addresses', () => {
+    const name = 'Hélp <help@bücher.example>';
+    const ascii = '=?UTF-8?B?SMOpbHA=?= <help@xn--bcher-kva.example>';
+    const one = toSesInput({ from: 'a@x.test', to: 'b@x.test', subject: 's', replyTo: name }) as {
+      ReplyToAddresses: string[];
+    };
+    expect(one.ReplyToAddresses).toEqual([ascii]);
+    const many = toSesInput({
+      from: 'a@x.test',
+      to: 'b@x.test',
+      subject: 's',
+      replyTo: [name, 'r2@x.test'],
+    }) as { ReplyToAddresses: string[] };
+    expect(many.ReplyToAddresses).toEqual([ascii, 'r2@x.test']);
+  });
+
   it('M139c maps SES attachments field by field and omits the field when absent', () => {
     const envelope = { from: 'from@x.com', to: 'to@x.com', subject: 'file' };
     const plain = toSesInput(envelope) as { Content: { Simple: Record<string, unknown> } };

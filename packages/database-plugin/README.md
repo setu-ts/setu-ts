@@ -14,6 +14,11 @@ owns the optional ORM and driver clients and injects them into the plugin.
 
 ## Installation
 
+```bash
+npm install @setu-ts/database-plugin
+# Deno: deno add npm:@setu-ts/database-plugin
+```
+
 ```typescript
 import { DatabasePlugin } from '@setu-ts/database-plugin';
 ```

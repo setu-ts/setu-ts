@@ -29,6 +29,14 @@ const HTTP_NOT_FOUND = 404;
 /** HTTP status signalling a refused token. */
 const HTTP_FORBIDDEN = 403;
 
+/** HTTP status a store answers when one client asks faster than its quota allows. */
+const HTTP_TOO_MANY_REQUESTS = 429;
+
+/** Whether a read/write status means the store cannot serve the call now: a 5xx, or a 429. */
+function isOutageStatus(status: number): boolean {
+  return status >= 500 || status === HTTP_TOO_MANY_REQUESTS;
+}
+
 /** How long a refused fresh token blocks asking the token function again. */
 const TOKEN_RETRY_WAIT_MS = 10_000;
 
@@ -523,9 +531,9 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * @returns The value, or `null` when absent, or when a named field is
    *   absent from an existing secret
    * @throws {SecretProviderUnavailableError} When Vault cannot be reached or
-   *   answers HTTP 5xx or does not answer within `requestTimeoutMs`
-   * @throws {Error} On a non-404 4xx response, a body that is not JSON, or a
-   *   field that is not text
+   *   answers HTTP 5xx or 429 or does not answer within `requestTimeoutMs`
+   * @throws {Error} On a non-404 4xx response, a body that is not JSON, a
+   *   field that is not text, or a secret that has no `value` field
    */
   async get(name: string): Promise<string | null> {
     const parsed = parseSecretName(name);
@@ -537,7 +545,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
     if (res.status === HTTP_NOT_FOUND) {
       return null;
     }
-    if (res.status >= 500) {
+    if (isOutageStatus(res.status)) {
       throw new SecretProviderUnavailableError(
         PROVIDER_NAME,
         new Error(`Vault read failed: HTTP ${res.status}`),
@@ -565,7 +573,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
     }
     if (parsed.explicit) return null;
     throw new Error(
-      `Vault read for ${printableSecretName(name)}: field ${printableSecretName(parsed.field)} must be text`,
+      `Vault read for ${printableSecretName(name)}: item has no field ${VALUE_FIELD}; name one with '#${VALUE_FIELD}'`,
     );
   }
 
@@ -577,7 +585,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
    *   `#field` naming one field of the secret
    * @param value - The new value
    * @throws {SecretProviderUnavailableError} When Vault cannot be reached or
-   *   answers HTTP 5xx or does not answer within `requestTimeoutMs`
+   *   answers HTTP 5xx or 429 or does not answer within `requestTimeoutMs`
    * @throws {Error} On an HTTP 4xx response, or when the secret changed
    *   under the write on every attempt
    */
@@ -599,7 +607,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
         }),
         'bad-request-only',
       );
-      if (res.status >= 500) {
+      if (isOutageStatus(res.status)) {
         throw new SecretProviderUnavailableError(
           PROVIDER_NAME,
           new Error(`Vault write failed: HTTP ${res.status}`),
@@ -640,7 +648,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
       }
       return { fields: {}, cas: versionFromNotFoundBody(res.text) };
     }
-    if (res.status >= 500) {
+    if (isOutageStatus(res.status)) {
       throw new SecretProviderUnavailableError(
         PROVIDER_NAME,
         new Error(`Vault read failed: HTTP ${res.status}`),

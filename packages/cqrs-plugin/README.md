@@ -8,6 +8,11 @@ alike.
 
 ## Installation
 
+```bash
+npm install @setu-ts/cqrs-plugin
+# Deno: deno add npm:@setu-ts/cqrs-plugin
+```
+
 ```typescript
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 ```

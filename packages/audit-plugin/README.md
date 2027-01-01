@@ -24,6 +24,11 @@ token.
 `setu add audit --storage log|memory|file` installs and registers it; `log` is the default and needs
 `LoggerPlugin`. By hand:
 
+```bash
+npm install @setu-ts/audit-plugin
+# Deno: deno add npm:@setu-ts/audit-plugin
+```
+
 ```typescript
 import { AuditPlugin } from '@setu-ts/audit-plugin';
 ```

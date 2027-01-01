@@ -6,6 +6,7 @@ import type { HttpMethod } from '@setu-ts/common';
 
 import { CachePlugin } from '../../src/plugin/cache-plugin.ts';
 import { createFakeIoredis } from '../fixtures/fake-ioredis-client.ts';
+import type { CachePluginOptions } from '../../src/interfaces/index.ts';
 import manifest from '../../deno.json' with { type: 'json' };
 
 /**
@@ -211,6 +212,48 @@ describe('CachePlugin', () => {
       await plugin.register(ctx);
       expect(debugCalls.length).toBeGreaterThanOrEqual(1);
       expect(debugCalls[0][0]).toBe('CachePlugin registered');
+    });
+  });
+
+  describe('options CachePlugin does not read', () => {
+    /** Registers `plugin` with a logger that captures its warnings. */
+    async function registerCapturing(plugin: ReturnType<typeof CachePlugin>): Promise<string[]> {
+      const warnings: string[] = [];
+      const { ctx, registered } = createFakeContext();
+      registered.set('logger', {
+        debug: (): void => {},
+        warn: (message: string): void => {
+          warnings.push(message);
+        },
+      });
+      await plugin.register(ctx);
+      return warnings;
+    }
+
+    it('warns that a top-level url is not read instead of silently ignoring it', async () => {
+      const misplaced = {
+        store: 'redis',
+        url: 'redis://127.0.0.1:21430',
+        options: { client: createFakeIoredis().client },
+      } as unknown as CachePluginOptions;
+      expect(await registerCapturing(CachePlugin(misplaced))).toEqual([
+        "CachePlugin uses the 'redis' store and ignores these options: url (store settings go under 'options').",
+      ]);
+    });
+
+    it('does not warn when the url sits under options, where the redis store reads it', async () => {
+      const plugin = CachePlugin({
+        store: 'redis',
+        options: { client: createFakeIoredis().client, url: 'redis://127.0.0.1:21430' },
+      });
+      expect(await registerCapturing(plugin)).toEqual([]);
+    });
+
+    it('keeps warning that a nested url needs the redis store', async () => {
+      const plugin = CachePlugin({ store: 'memory', options: { url: 'redis://127.0.0.1:21430' } });
+      expect(await registerCapturing(plugin)).toEqual([
+        "CachePlugin uses the 'memory' store and ignores these options: options.url needs store: 'redis'.",
+      ]);
     });
   });
 

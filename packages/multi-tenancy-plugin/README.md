@@ -6,6 +6,11 @@ middleware at priority 40.
 
 ## Installation
 
+```bash
+npm install @setu-ts/multi-tenancy-plugin
+# Deno: deno add npm:@setu-ts/multi-tenancy-plugin
+```
+
 ```typescript
 import { MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
 ```
@@ -588,6 +593,9 @@ only: a listed tenant served from the cache still answers faster than an unknown
 
 An **empty resolver chain** and a **malformed injected `dataStore`** both fail at `register()`, not
 per request.
+
+A request refused here, for a missing or unknown tenant, writes no `request completed` line: with
+the default `middlewarePriority` (`40`) it is answered before request logging runs (`100`).
 
 ## Non-HTTP ingress (a tenant concern in a behaviour)
 
