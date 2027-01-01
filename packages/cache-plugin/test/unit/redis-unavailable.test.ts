@@ -391,7 +391,7 @@ describe('cache read outages', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(load).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(done.sort()).toEqual([1, 2, 3, 4]);
+      expect(done.sort()).toEqual([0, 1, 2, 3, 4]);
       expect(get).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(10_000);
       await expect(all).resolves.toEqual(Array.from({ length: 5 }, () => 'loaded'));

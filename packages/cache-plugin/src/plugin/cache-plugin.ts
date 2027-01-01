@@ -407,7 +407,7 @@ function resolveJoinTimeoutMs(value: number | undefined): number {
  *
  * @param ctx - Plugin context
  * @param transactionScope - The transaction-scope token to resolve at call time
- * @param joinTimeoutMs - The longest wait for another caller's load
+ * @param joinTimeoutMs - The delay before another load starts
  * @param middlewareName - Names the middleware that carries the request on Cloudflare Workers
  * @param whenUnavailable - The behavior when a cache read cannot reach its store
  * @returns The runtime handed to the service

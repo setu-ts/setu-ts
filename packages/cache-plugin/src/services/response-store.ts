@@ -18,7 +18,7 @@ import { readIndex, readResponse } from '../utils/cache-payload.ts';
 import type { CacheServiceInternals, FollowedTransaction } from './cache-service.ts';
 import { cacheServiceInternals, DEFAULT_JOIN_TIMEOUT_MS } from './cache-service.ts';
 import type { LoadOutcome, LoadWaiting, WriteTicket } from './load-registry.ts';
-import { releaseTicket, shareLoad, takeTicket } from './load-registry.ts';
+import { releaseTicket, shareLoad, takeTicket, writeLoadedValue } from './load-registry.ts';
 import type { Warn } from './write-attempts.ts';
 import { NOTHING_WRITTEN, UNAVAILABLE, WriteAttempts } from './write-attempts.ts';
 
@@ -61,7 +61,7 @@ export interface Placement {
   /** The request headers. */
   readonly headers: Headers;
   /** The rights to write; each must still be current. */
-  readonly tickets: readonly WriteTicket[];
+  readonly ticket: WriteTicket;
   /** The transaction the request came in; see {@linkcode followTransaction}. */
   readonly transaction: FollowedTransaction | undefined;
   /** Skip the placement read and write after a failed lookup. */
@@ -193,8 +193,21 @@ export class ResponseStore {
   }
 
   /** Shares a run of the handler between equal requests; see {@linkcode shareLoad}. */
-  share<T>(at: string, work: (ticket: WriteTicket) => Promise<T>): Promise<LoadOutcome<T>> {
-    return shareLoad(this.#identity, `${this.#prefix}${at}`, work, this.#waiting);
+  share<T>(
+    key: string,
+    at: string,
+    work: (ticket: WriteTicket) => Promise<T>,
+  ): Promise<LoadOutcome<T>> {
+    const base = key === at ? undefined : `${this.#prefix}${key}`;
+    return shareLoad(
+      this.#identity,
+      `${this.#prefix}${at}`,
+      work,
+      this.#waiting,
+      undefined,
+      false,
+      base,
+    );
   }
 
   /** Runs work with the right to write a key, which a `delete` of the key ends. */
@@ -229,18 +242,18 @@ export class ResponseStore {
         ? undefined
         : { variants: undefined, at: placement.key };
     }
-    const isCurrent = placement.tickets.every((ticket) => ticket.current);
+    const isCurrent = placement.ticket.current;
     const later = async (ticket: WriteTicket): Promise<void> => {
       const freshSeconds = (placement.payload.expiresAt - this.now()) / 1000;
       if (!isCurrent || freshSeconds <= 0 || mayBeUndone()) return;
-      await this.#placeNow({ ...placement, freshSeconds, tickets: [ticket] });
+      await this.#placeNow({ ...placement, freshSeconds, ticket });
     };
     if (this.#afterCommit?.(placement.key, later) === true || mayBeUndone()) return undefined;
     return await this.#placeNow(placement);
   }
 
   async #placeNow(placement: Placement): Promise<Placed | undefined> {
-    const { key, known, payload, freshSeconds, headers, tickets } = placement;
+    const { key, known, payload, freshSeconds, headers, ticket } = placement;
     const own = varyNames(payload.vary, placement.localeInKey);
     // What holds while the store cannot be read: nobody else can be told to match a variant.
     let placed: Placed | undefined =
@@ -256,25 +269,26 @@ export class ResponseStore {
       placed = await this.#belongs(key, names, index, headers);
       // Also when it is gone: the key was deleted, maybe by another process.
       const changed = index?.generation !== known?.generation;
-      if (placed === undefined || changed || tickets.some((ticket) => !ticket.current))
-        return NOTHING_WRITTEN;
+      if (placed === undefined || changed || !ticket.current) return NOTHING_WRITTEN;
       const { variants, at } = placed;
-      if (variants === undefined) {
-        await this.#write(at, payload, freshSeconds);
-        return undefined;
-      }
-      const now = this.now();
-      const expiresAt = Math.max(
-        now + (freshSeconds + INDEX_MARGIN_SECONDS) * 1000,
-        index?.expiresAt ?? 0,
-      );
-      const renewed: VariantIndex = { variants: 1, ...variants, expiresAt };
-      // Both at once: a later `delete` of the key then comes after the index at every store.
-      await Promise.all([
-        this.#write(key, renewed, (expiresAt - now) / 1000),
-        this.#write(at, payload, freshSeconds),
-      ]);
-      return undefined;
+      const write = async (): Promise<boolean> => {
+        if (variants === undefined) {
+          await this.#write(at, payload, freshSeconds);
+          return true;
+        }
+        const now = this.now();
+        const expiresAt = Math.max(
+          now + (freshSeconds + INDEX_MARGIN_SECONDS) * 1000,
+          index?.expiresAt ?? 0,
+        );
+        const renewed: VariantIndex = { variants: 1, ...variants, expiresAt };
+        await Promise.all([
+          this.#write(key, renewed, (expiresAt - now) / 1000),
+          this.#write(at, payload, freshSeconds),
+        ]);
+        return true;
+      };
+      return (await writeLoadedValue(this.#identity, ticket, write)) ? undefined : NOTHING_WRITTEN;
     });
     return placed;
   }

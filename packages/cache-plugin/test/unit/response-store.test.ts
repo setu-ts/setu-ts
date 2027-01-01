@@ -46,17 +46,17 @@ describe('stored responses in a store of the application', () => {
     expect(() => new ResponseStore(ctx, 'cache.gone')).toThrow('"cache.gone"');
   });
 
-  it('wait at most five seconds for an equal request, and cancel the timer', async () => {
+  it('start another handler after five seconds and share its answer', async () => {
     const { responses, timers, clearTimeout } = setUp();
     const slow = Promise.withResolvers<string>();
-    const first = responses.share('page', () => slow.promise);
-    const second = responses.share('page', () => Promise.resolve('second'));
-    await vi.waitFor(() => expect(timers.map(({ ms }) => ms)).toEqual([5000]));
+    const first = responses.share('page', 'page', () => slow.promise);
+    const second = responses.share('page', 'page', () => Promise.resolve('second'));
+    expect(timers.map(({ ms }) => ms)).toEqual([5000]);
     timers[0]!.callback();
     await expect(second).resolves.toMatchObject({ joined: false, value: 'second' });
-    expect(clearTimeout).toHaveBeenCalledExactlyOnceWith(1);
+    expect(clearTimeout).not.toHaveBeenCalled();
+    await expect(first).resolves.toMatchObject({ joined: true, value: 'second' });
     slow.resolve('first');
-    await expect(first).resolves.toMatchObject({ joined: false, value: 'first' });
   });
 
   it('are not looked for when a header they vary on is too long', async () => {
@@ -75,7 +75,7 @@ describe('stored responses in a store of the application', () => {
         localeInKey: false,
         freshSeconds: 60,
         headers,
-        tickets: [],
+        ticket: { current: true },
         transaction: undefined,
       });
     const placed = await place(new Headers({ accept: 'text/html' }));

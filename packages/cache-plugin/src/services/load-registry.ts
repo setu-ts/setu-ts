@@ -30,6 +30,8 @@ interface OpenTicket {
   current: boolean;
   /** Whether it belongs to a value the application set, not to one that was loaded. */
   readonly explicit: boolean;
+  load?: LoadWrites;
+  readonly otherKey?: string;
 }
 
 /**
@@ -48,14 +50,20 @@ export interface LoadFrame {
   readonly parent: LoadFrame | undefined;
 }
 
-/** A load other callers may wait for. */
+/** Serializes the writes of loads started for the same set of callers. */
+interface LoadWrites {
+  readonly key: string;
+  pending?: Promise<unknown> | undefined;
+}
+
+/** A set of callers waiting for the first successful load of one key. */
 interface SharedLoad {
-  readonly settled: Promise<Settled<unknown>>;
-  readonly ticket: OpenTicket;
-  /** Whether the store answered its first read. Also `true` when the work reports no read. */
-  storeAnswered: boolean;
-  /** How many callers have waited for it. */
-  waiters: number;
+  readonly answers: Set<(result: Settled<unknown>, owner: symbol, answered: boolean) => void>;
+  readonly waiting: (() => void)[];
+  readonly writes: LoadWrites;
+  running: number;
+  latest?: { answered: boolean };
+  cancelTimer?: (() => void) | undefined;
 }
 
 /** How a load ended; a failure is data, so nobody has to handle a shared rejection. */
@@ -74,7 +82,7 @@ type Settled<T> =
  * @internal
  */
 export interface FirstRead {
-  /** Whether to load without the store: the load this one replaces got no answer from it. */
+  /** Whether to load without the store because the latest load has no answer from it. */
   readonly skip: boolean;
   /** Tells that the store answered. */
   answered(): void;
@@ -92,13 +100,13 @@ export type LoadOutcome<T> =
   | { readonly ok: 'recursive' };
 
 /**
- * What waiting for a load needs from the runtime. Without timers a wait has no bound; without a
- * context a loader asking for its own key is ended by the bound.
+ * What waiting for a load needs from the runtime. Timers let another caller start a load. The
+ * async context lets a loader detect a request for its own key.
  *
  * @internal
  */
 export interface LoadWaiting {
-  /** The longest wait for another caller's load, in milliseconds. */
+  /** The delay before another load starts, in milliseconds. */
   readonly joinTimeoutMs: number;
   /** Starts a one-shot timer. */
   readonly setTimer?: ((callback: () => void, ms: number) => TimerHandle) | undefined;
@@ -140,15 +148,27 @@ function workOf(store: object): StoreWork {
  * @param store - The store object the key lives in
  * @param key - The complete key
  * @param explicit - Whether the value was given by the application rather than loaded
+ * @param otherKey - A second key whose changes also end this ticket
  * @returns The ticket
  * @internal
  */
-export function takeTicket(store: object, key: string, explicit = false): WriteTicket {
+export function takeTicket(
+  store: object,
+  key: string,
+  explicit = false,
+  otherKey?: string,
+): WriteTicket {
   const { tickets } = workOf(store);
-  const ticket: OpenTicket = { current: true, explicit };
-  const held = tickets.get(key);
-  if (held === undefined) tickets.set(key, new Set([ticket]));
-  else held.add(ticket);
+  const ticket: OpenTicket = {
+    current: true,
+    explicit,
+    ...(otherKey === undefined ? {} : { otherKey }),
+  };
+  for (const name of otherKey === undefined ? [key] : [key, otherKey]) {
+    const held = tickets.get(name);
+    if (held === undefined) tickets.set(name, new Set([ticket]));
+    else held.add(ticket);
+  }
   return ticket;
 }
 
@@ -162,8 +182,12 @@ export function takeTicket(store: object, key: string, explicit = false): WriteT
  */
 export function releaseTicket(store: object, key: string, ticket: WriteTicket): void {
   const { tickets } = workOf(store);
-  const held = tickets.get(key);
-  if (held?.delete(ticket as OpenTicket) === true && held.size === 0) tickets.delete(key);
+  const open = ticket as OpenTicket;
+  const otherKey = open.load?.key === key ? open.otherKey : open.load?.key;
+  for (const name of otherKey === undefined ? [key] : [key, otherKey]) {
+    const held = tickets.get(name);
+    if (held?.delete(open) === true && held.size === 0) tickets.delete(name);
+  }
 }
 
 /**
@@ -185,9 +209,10 @@ export function endTickets(store: object, key: string | undefined, loadedOnly = 
     for (const ticket of held) {
       if (loadedOnly && ticket.explicit) continue;
       ticket.current = false;
-      held.delete(ticket);
+      const load = ticket.load;
+      if (load !== undefined && loads.get(load.key)?.writes === load) loads.delete(load.key);
+      releaseTicket(store, name, ticket);
     }
-    if (held.size === 0) tickets.delete(name);
   }
   for (const running of [loads, refreshes]) {
     if (key === undefined) running.clear();
@@ -203,9 +228,11 @@ export function endTickets(store: object, key: string | undefined, loadedOnly = 
  * @internal
  */
 export function openTicketCount(store: object): number {
-  let count = 0;
-  for (const held of workOf(store).tickets.values()) count += held.size;
-  return count;
+  const open = new Set<OpenTicket>();
+  for (const held of workOf(store).tickets.values()) {
+    for (const ticket of held) open.add(ticket);
+  }
+  return open.size;
 }
 
 /**
@@ -254,20 +281,17 @@ export async function runInsideLoad<T>(
 }
 
 /**
- * Starts a load, or waits for the one that is running for the key.
- *
- * A caller waits at most `joinTimeoutMs`. Then the first such caller starts a load of its own, which
- * the others wait for, with a new bound; the overtaken load keeps its own caller and may no longer
- * write. When the overtaken load still had no answer from the store, the new one skips the store.
+ * Shares the first successful load of a key. After `joinTimeoutMs` one waiting caller
+ * starts another load. If the latest load has no answer from the store, the next one skips it.
  *
  * @param store - The store object
  * @param key - The complete key
- * @param work - The load; it checks its ticket right before it writes
- * @param waiting - The bound, the timers and the context
- * @param copying - Called with the value before the caller that loaded it goes on, and only when
- *   others waited; what it returns gives each of them their value. Without it they share the value.
+ * @param work - The load
+ * @param waiting - The delay, timers and context
+ * @param copying - Gives each caller that joined the winning load its own copy
  * @param reportsRead - Whether the work reports the answer to its first read
- * @returns How the load ended, and whether another caller had started it
+ * @param otherKey - A second key whose changes prevent a write
+ * @returns How the load ended, and whether another caller started the winning load
  * @internal
  */
 export async function shareLoad<T>(
@@ -277,93 +301,159 @@ export async function shareLoad<T>(
   waiting: LoadWaiting,
   copying?: (value: T) => () => T,
   reportsRead = false,
+  otherKey?: string,
 ): Promise<LoadOutcome<T>> {
   const { loads } = workOf(store);
-  let skip = false;
-  for (;;) {
-    const running = loads.get(key);
-    if (running === undefined) {
-      return {
-        joined: false,
-        ...(await startLoad(store, key, work, waiting.context, copying, reportsRead, skip)),
-      };
-    }
-    if (insideLoadOf(store, key, waiting.context)) return { ok: 'recursive' };
-    running.waiters++;
-    // One key holds one type of value, as `ICacheStore.get` assumes too.
-    const settled = (await settledWithin(running.settled, waiting)) as Settled<T> | undefined;
-    if (settled?.ok === true) {
-      const { value, forWaiter } = settled;
-      return { ok: true, joined: true, value: forWaiter === undefined ? value : forWaiter() };
-    }
-    if (settled !== undefined) {
-      return { joined: true, ...(running.storeAnswered ? {} : { unavailable: true }), ...settled };
-    }
-    skip ||= !running.storeAnswered;
-    if (loads.get(key) === running) {
-      running.ticket.current = false;
-      loads.delete(key);
-    }
-  }
-}
-
-/** Registers and runs one load. */
-function startLoad<T>(
-  store: object,
-  key: string,
-  work: (ticket: WriteTicket, read: FirstRead) => Promise<T>,
-  context: IAsyncContext<LoadFrame> | undefined,
-  copying: ((value: T) => () => T) | undefined,
-  reportsRead: boolean,
-  skip: boolean,
-): Promise<Settled<T>> {
-  const { loads } = workOf(store);
-  const ticket = takeTicket(store, key) as OpenTicket;
-  const end = (settled: Settled<T>): Settled<T> => {
-    releaseTicket(store, key, ticket);
-    // A newer load may have taken the place.
-    if (loads.get(key) === load) loads.delete(key);
-    return settled;
+  const existing = loads.get(key);
+  if (existing !== undefined && insideLoadOf(store, key, waiting.context))
+    return { ok: 'recursive' };
+  const group: SharedLoad = existing ?? {
+    answers: new Set(),
+    waiting: [],
+    running: 0,
+    writes: { key },
   };
-  const settled = Promise.resolve()
-    .then(() =>
-      runInsideLoad(store, key, context, () =>
-        work(ticket, {
-          skip,
-          answered: () => {
-            load.storeAnswered = true;
-          },
-        }),
-      ),
-    )
-    .then(
-      (value) =>
-        end({
-          ok: true,
-          value,
-          ...(copying !== undefined && load.waiters > 0 ? { forWaiter: copying(value) } : {}),
-        }),
-      (error: unknown) => end({ ok: false, error }),
-    );
-  const load: SharedLoad = { settled, ticket, waiters: 0, storeAnswered: !reportsRead };
-  loads.set(key, load);
-  return settled;
+  const owner = Symbol();
+  const start = (): void => {
+    const skip = group.latest?.answered === false;
+    const ticket = takeTicket(store, key, false, otherKey) as OpenTicket;
+    ticket.load = group.writes;
+    if (loads.get(key) !== group) {
+      ticket.current = false;
+      releaseTicket(store, key, ticket);
+    }
+    const state = { answered: !reportsRead };
+    group.latest = state;
+    group.running++;
+    const read: FirstRead = {
+      skip,
+      answered: () => {
+        state.answered = true;
+      },
+    };
+    const end = (result: Settled<T>): void => {
+      releaseTicket(store, key, ticket);
+      group.running--;
+      if (group.answers.size === 0 || (!result.ok && group.running > 0)) return;
+      if (loads.get(key) === group) loads.delete(key);
+      group.cancelTimer?.();
+      group.cancelTimer = undefined;
+      group.waiting.length = 0;
+      for (const held of workOf(store).tickets.get(key) ?? []) {
+        if (held.load !== group.writes) continue;
+        held.current = false;
+        releaseTicket(store, key, held);
+      }
+      let shared: Settled<T> = result;
+      if (result.ok && copying !== undefined && group.answers.size > 1) {
+        try {
+          shared = { ...result, forWaiter: copying(result.value) };
+        } catch (error) {
+          shared = { ok: false, error };
+        }
+      }
+      for (const answer of group.answers) answer(shared, owner, state.answered);
+      group.answers.clear();
+    };
+    void Promise.resolve()
+      .then(() => runInsideLoad(store, key, waiting.context, () => work(ticket, read)))
+      .then(
+        (value) => end({ ok: true, value }),
+        (error: unknown) => end({ ok: false, error }),
+      );
+  };
+
+  return await new Promise<LoadOutcome<T>>((resolve, reject) => {
+    group.answers.add((settled, winner, answered) => {
+      // Calls sharing one store key use the same value type.
+      const result = settled as Settled<T>;
+      const joined = winner !== owner;
+      try {
+        if (!result.ok) {
+          resolve({ ...result, joined, ...(joined && !answered ? { unavailable: true } : {}) });
+        } else {
+          resolve({
+            ok: true,
+            joined,
+            value: joined && result.forWaiter !== undefined ? result.forWaiter() : result.value,
+          });
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+    if (existing === undefined) {
+      loads.set(key, group);
+      start();
+    } else {
+      let launch!: () => void;
+      const ready = new Promise<void>((startWaiting) => {
+        launch = startWaiting;
+      });
+      group.waiting.push(launch);
+      void ready.then(() => {
+        if (group.answers.size > 0) start();
+      });
+      scheduleLoad(group, waiting);
+    }
+  });
 }
 
-/** Waits for a load, or gives `undefined` once the bound has passed. */
-async function settledWithin(
-  settled: Promise<Settled<unknown>>,
-  { joinTimeoutMs, setTimer, clearTimer }: LoadWaiting,
-): Promise<Settled<unknown> | undefined> {
-  if (setTimer === undefined || clearTimer === undefined) return await settled;
-  let timer: TimerHandle;
-  const bound = new Promise<undefined>((resolve) => {
-    timer = setTimer(() => resolve(undefined), joinTimeoutMs);
-  });
+/** Keeps at most one timer for the next caller that can start a load. */
+function scheduleLoad(
+  group: SharedLoad,
+  { setTimer, clearTimer, joinTimeoutMs }: LoadWaiting,
+): void {
+  if (
+    group.cancelTimer !== undefined ||
+    group.waiting.length === 0 ||
+    setTimer === undefined ||
+    clearTimer === undefined
+  )
+    return;
+  const timer = setTimer(() => {
+    group.cancelTimer = undefined;
+    group.waiting.shift()?.();
+    scheduleLoad(group, { setTimer, clearTimer, joinTimeoutMs });
+  }, joinTimeoutMs);
+  group.cancelTimer = () => clearTimer(timer);
+}
+
+/**
+ * Stores a loaded value in order with other writes for the same waiting callers.
+ * A successful write ends the rights of older loads that have yet to write.
+ *
+ * @param store - The store object
+ * @param ticket - The load's ticket
+ * @param write - Writes and reports whether the value was stored
+ * @internal
+ */
+export async function writeLoadedValue(
+  store: object,
+  ticket: WriteTicket,
+  write: () => Promise<boolean>,
+): Promise<boolean> {
+  const { load } = ticket as OpenTicket;
+  if (load === undefined) {
+    return ticket.current && (await write());
+  }
+  const previous = load.pending;
+  const pending = (async () => {
+    if (previous !== undefined) await previous.catch(() => {});
+    if (!ticket.current || !(await write())) return false;
+    for (const older of workOf(store).tickets.get(load.key) ?? []) {
+      if (older === ticket) break;
+      if (older.load !== load) continue;
+      older.current = false;
+      releaseTicket(store, load.key, older);
+    }
+    return true;
+  })();
+  load.pending = pending;
   try {
-    return await Promise.race([settled, bound]);
+    return await pending;
   } finally {
-    clearTimer(timer);
+    if (load.pending === pending) load.pending = undefined;
   }
 }
 
