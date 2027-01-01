@@ -136,10 +136,11 @@ can coexist in one application.
 `getOrSet(key, loader, ttl)` returns the cached value, or runs the loader and stores its result. All
 callers in one process that ask for the same key share the first successful result:
 
-- After `joinTimeoutMs` without a result, one waiting caller starts another load. The first
-  successful load answers every waiting caller. A load can store its value while callers are waiting
-  if a newer one has not already stored a value and the key has not changed.
-- If every running load fails, the last failure reaches the waiting callers. When the first caller
+- After `joinTimeoutMs` without a result, one waiting caller starts another load, and so on. The
+  first successful load answers every waiting caller. A load can store its value while callers are
+  waiting if a newer one has not already stored a value and the key has not changed.
+- A caller whose own load fails gets that error at once. When the newest load fails, its error
+  reaches every caller that only waited, also while an older load still runs. When the first caller
   was cancelled, one of the others loads for all of them; when that one was cancelled too, each of
   the rest loads for itself. The cache sees a cancellation in an `AbortError` or a text, thrown or
   as the `cause` of the error. A loader with a time limit of its own should throw another error, as

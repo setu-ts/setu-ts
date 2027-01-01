@@ -57,7 +57,7 @@ describe('messaging errors', () => {
 
   it('maps an otherwise unclassified reply inbox failure to gateway timeout', () => {
     const error = new ReplyInboxUnavailableError('messaging.replies');
-    expect(httpStatusHintOf(error)).toMatchObject({ status: 504, title: 'Gateway Timeout' });
+    expect(httpStatusHintOf(error)).toMatchObject({ status: 503, title: 'Service Unavailable' });
   });
 
   it('IntegrationEventRejectedError carries its structured fields and is an Error', () => {

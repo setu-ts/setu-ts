@@ -108,6 +108,7 @@ function recordStatus(span: ISpan, status: number): void {
  * @param baggageCopyToSpans - Whether to add accepted baggage as request-span
  *   attributes; it takes effect only when `redaction` is given, and adds
  *   nothing (with no warning) without it
+ * @param openStreams - Gets a function per streamed answer still open, which ends its span
  * @returns A middleware function
  *
  * @example
@@ -123,6 +124,7 @@ export function telemetryMiddleware(
   redaction?: IRedactionService,
   baggageAllowlist?: (key: string) => boolean,
   baggageCopyToSpans = false,
+  openStreams?: Set<() => Promise<void>>,
 ): MiddlewareFunction {
   return async (ctx: IRequestContext, next: NextFunction): Promise<void> => {
     const request = ctx.request;
@@ -255,18 +257,25 @@ export function telemetryMiddleware(
         }
 
         // The span of a streamed answer stays open until its body has ended. A
-        // body that broke marks it an error, as a 500 answer is marked above.
+        // body that broke marks it an error, as a 500 answer is marked above,
+        // unless the client caused it, such as one that reads too slowly.
         let bodyEnded: (() => void) | undefined;
         const bodyEnd = new Promise<void>((resolve) => {
           bodyEnded = resolve;
         });
-        const streamed = onResponseEnd(ctx.response, (end) => {
-          if (end === 'failed') span.setStatus('error');
+        const streamed = onResponseEnd(ctx.response, (end, error) => {
+          if (end === 'failed' && servedStatusOf(ctx, { error }) >= 500) span.setStatus('error');
           bodyEnded?.();
         });
         if (streamed) {
           resolveAnswered?.();
+          const endNow = async (): Promise<void> => {
+            bodyEnded?.();
+            await done;
+          };
+          openStreams?.add(endNow);
           await bodyEnd;
+          openStreams?.delete(endNow);
         }
         // withSpan owns span.end() exactly once — no redundant end() here.
         return context;

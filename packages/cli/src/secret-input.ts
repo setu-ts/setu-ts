@@ -20,6 +20,9 @@ export interface SecretInputOptions {
 /** How long the terminal must stay quiet after the first line before the value is taken. */
 const QUIET_MS = 200;
 
+/** The same inside a paste, for a terminal whose end marker never arrives whole. */
+const PASTE_QUIET_MS = 5_000;
+
 /** Switches the terminal's bracketed paste on and off. */
 const PASTE_ON = '\x1b[?2004h';
 const PASTE_OFF = '\x1b[?2004l';
@@ -31,8 +34,8 @@ const PASTE_END = '\x1b[201~';
 /**
  * Notices keys that arrive after the first line: the rest of a pasted text, which may
  * come in later reads and may end without a line break. A bracketed paste is held
- * until its end marker, however long it takes; without markers, the quiet wait
- * applies as before.
+ * until its end marker, or until nothing arrived for {@linkcode PASTE_QUIET_MS};
+ * without markers, the quiet wait applies as before.
  */
 function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<boolean> } {
   let previous: string | undefined;
@@ -71,21 +74,23 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
           timer = undefined;
           onPasteEnd = undefined;
           onKey = () => {};
+          input.off('end', done);
+          input.off('close', done);
           resolve();
         };
         const arm = (): void => {
-          timer = setTimeout(done, QUIET_MS);
+          timer = setTimeout(done, pasting ? PASTE_QUIET_MS : QUIET_MS);
         };
         onPasteEnd = done;
         // Every further key starts the wait again, so none of a paste reaches
-        // the shell. Inside a bracketed paste the end marker ends the wait
-        // instead of the quiet period.
+        // the shell. Inside a bracketed paste the end marker ends the wait.
         onKey = () => {
           if (timer !== undefined) clearTimeout(timer);
-          timer = undefined;
-          if (!pasting) arm();
+          arm();
         };
-        if (!pasting) arm();
+        arm();
+        input.once('end', done);
+        input.once('close', done);
         signal?.addEventListener('abort', done, { once: true });
       });
       return !more;

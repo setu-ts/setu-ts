@@ -12,7 +12,7 @@
  * @module
  */
 
-import { checkedSource } from '../../query/query-input.ts';
+import { checkedSource, isPlainObject } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
@@ -93,15 +93,22 @@ type MongoEntityMapping = import('./mongo-mapping.ts').MongoEntityMapping;
 
 /**
  * Refuses a write payload that carries an invalid `Date`, which the driver
- * would store as 1 January 1970.
+ * would store as 1 January 1970, also inside an object or an array.
  *
  * @param entity - The addressed entity, for the error's message
  * @param payload - The document or `$set` patch about to be written
  * @throws {InvalidFieldValueError} When a field value is an invalid `Date`
  */
 function refuseInvalidDateValues(entity: string, payload: Record<string, unknown>): void {
-  for (const value of Object.values(payload)) {
-    if (value instanceof Date && !Number.isFinite(value.getTime())) {
+  const open: unknown[] = Object.values(payload);
+  const seen = new Set<unknown>();
+  while (open.length > 0) {
+    const value = open.pop();
+    if (Array.isArray(value) || isPlainObject(value)) {
+      // The driver names a value that contains itself; this walk only ends on one.
+      if (!seen.has(value)) for (const nested of Object.values(value)) open.push(nested);
+      seen.add(value);
+    } else if (value instanceof Date && !Number.isFinite(value.getTime())) {
       throw new InvalidFieldValueError(entity, {
         cause: new Error(
           'MongoDB stores a Date whose time is not a finite number as 1 January 1970.',

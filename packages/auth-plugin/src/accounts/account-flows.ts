@@ -549,14 +549,26 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
   });
 }
 
-/** Replaces every occurrence of the given values in a text, whatever their letter case. */
+/**
+ * Replaces every occurrence of the given values in a text, whatever their letter case. Of an
+ * address, the form with its domain in Punycode too, which is the one a mailer sends.
+ */
 function withoutValues(text: string, values: readonly string[]): string {
   let shown = text;
-  for (const value of values) {
+  for (const value of values.flatMap((given) => [given, asciiAddress(given)])) {
+    if (value === '') continue;
     const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (literal !== '') shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');
+    shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');
   }
   return shown;
+}
+
+/** The address with its domain in Punycode; `''` for a value that is no address. */
+function asciiAddress(value: string): string {
+  const at = value.lastIndexOf('@');
+  if (at < 1) return '';
+  const url = `http://${value.slice(at + 1)}`;
+  return URL.canParse(url) ? value.slice(0, at + 1) + new URL(url).hostname : '';
 }
 
 /**

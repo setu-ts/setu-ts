@@ -192,17 +192,17 @@ successful body remains a plain error. A value outside `0`–`2147483647` is ref
 **The cloud arms are bounded too (since 0.14.0).** `aws-secrets-manager`, `gcp` and `azure` read the
 same `options.requestTimeoutMs` (default `5000`), which covers the SDK's own retries. A call that
 fails on the network, does not answer in time, gets a `5xx` or `429` — for `aws-secrets-manager`
-also an AWS `ThrottlingException` —, or (on `gcp`) a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED`
-rejects with `SecretProviderUnavailableError` (`503`); any other failure, such as a refused
-credential, rejects with an `Error` whose message starts `<ProviderClass> <get|set> failed:`, so the
-masked `500` names the backend in the log. Their lazily adapted clients report readiness with a
-listing call that reads no value — `ListSecrets` (`MaxResults: 1`), `listSecrets` (`pageSize: 1`),
-`listPropertiesOfSecrets` (one page of one) — and read **reachable** whenever the backend answers, a
-refused credential included, because a least-privilege credential may lack the list permission.
-Since 0.15.0 a stored value that is not text — AWS `SecretBinary`, GCP bytes that are not valid
-UTF-8 — is refused by name; the providers return text only. A `gcp` value whose stored bytes begin
-with a UTF-8 byte order mark comes back without the mark: store such a secret without the mark when
-its exact first bytes matter.
+also an AWS `ThrottlingException` —, or (on `gcp`) a gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED` or
+`RESOURCE_EXHAUSTED` rejects with `SecretProviderUnavailableError` (`503`); any other failure, such
+as a refused credential, rejects with an `Error` whose message starts
+`<ProviderClass> <get|set> failed:`, so the masked `500` names the backend in the log. Their lazily
+adapted clients report readiness with a listing call that reads no value — `ListSecrets`
+(`MaxResults: 1`), `listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — and
+read **reachable** whenever the backend answers, a refused credential included, because a
+least-privilege credential may lack the list permission. Since 0.15.0 a stored value that is not
+text — AWS `SecretBinary`, GCP bytes that are not valid UTF-8 — is refused by name; the providers
+return text only. A `gcp` value whose stored bytes begin with a UTF-8 byte order mark comes back
+without the mark: store such a secret without the mark when its exact first bytes matter.
 
 **Azure at `localhost`.** The Key Vault SDK refuses a vault whose authentication challenge does not
 name the vault's own domain, which an emulator at `localhost` cannot satisfy. Set

@@ -206,8 +206,8 @@ export class CloudBrokerUnavailableError extends Error {
  * when the server refuses the expiry a reply inbox needs (allow `EXPIRE` and
  * `DEL` for the broker's user), and by {@linkcode NatsBroker},
  * {@linkcode KafkaBroker} and {@linkcode GcpPubSubBroker} when a reply inbox
- * does not open in time. It answers 504 (`Gateway Timeout`), or 503
- * (`Service Unavailable`) when the inbox did not open in time.
+ * does not open in time. It answers 503 (`Service Unavailable`): the request
+ * was never sent.
  *
  * @since 0.1.0
  */
@@ -227,8 +227,8 @@ export class ReplyInboxUnavailableError extends Error {
     );
     this.name = 'ReplyInboxUnavailableError';
     withHttpStatusHint(this, {
-      status: 504,
-      title: 'Gateway Timeout',
+      status: 503,
+      title: 'Service Unavailable',
       detail: 'The reply inbox could not be opened; the request was not sent.',
     });
   }

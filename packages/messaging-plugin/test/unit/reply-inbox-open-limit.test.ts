@@ -246,7 +246,7 @@ it('reports gateway timeout when Service Bus refuses the subscription', async ()
   try {
     const error = await broker.request('price', {}).catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
-    expect(httpStatusHintOf(error)?.status).toBe(504);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
     expect(transport.send).not.toHaveBeenCalled();
   } finally {
     await clock.finish(broker.disconnect());

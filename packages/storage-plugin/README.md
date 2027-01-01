@@ -153,7 +153,8 @@ A `connectionString` is read with the SDK's `BlobServiceClient.fromConnectionStr
 portal form (`DefaultEndpointsProtocol=…;AccountName=…;AccountKey=…`) and Azurite's work. An SDK
 `BlobServiceClient` can be passed as `options.client` as it is.
 
-The `'local'` provider's `LocalStorageProviderOptions` has one optional field:
+The `'local'` provider is for file systems with `/` paths (Linux, macOS), not for Windows. Its
+`LocalStorageProviderOptions` has one optional field:
 
 | Field     | Type     | Default | Description                                                                                                                                                        |
 | --------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

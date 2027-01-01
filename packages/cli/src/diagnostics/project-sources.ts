@@ -188,15 +188,15 @@ export async function registeredInAnotherFile(
   }
   for (const [path, source] of candidates) {
     if (parser !== undefined && reserveConfigParseBytes(budget, source)) {
-      let parsed: ReturnType<typeof parseFile> | undefined;
       try {
-        parsed = parseFile(parser, source, path.endsWith('x'), path);
+        const parsed = parseFile(parser, source, path.endsWith('x'), path);
+        if (parsed !== undefined) {
+          if (parsedRegisters(parsed.program, finding.pkg, finding.symbol)) return true;
+          continue;
+        }
       } catch {
-        parsed = undefined;
+        // Not readable, or nested too deeply to walk: the text search below answers.
       }
-      if (parsed !== undefined && parsedRegisters(parsed.program, finding.pkg, finding.symbol))
-        return true;
-      if (parsed !== undefined) continue;
     }
     if (textRegisters(source, finding)) return true;
   }

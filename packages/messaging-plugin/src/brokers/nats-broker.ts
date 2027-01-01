@@ -7,7 +7,6 @@ import {
   resolveProbeTiming,
   ScheduledDeliveryUnsupportedError,
   withDeadline,
-  withHttpStatusHint,
 } from '@setu-ts/common';
 import type {
   BatchMessage,
@@ -370,17 +369,10 @@ export class NatsBroker implements MessageBrokerAdapter {
             return await this.#consumeMessages(topic, handler, options, null);
           } catch (error) {
             if (!findErrorInChain(error, (entry) => entry.name === 'TimeoutError')) throw error;
-            throw withHttpStatusHint(
-              new ReplyInboxUnavailableError(topic, {
-                reason: 'NATS did not answer in time',
-                cause: error,
-              }),
-              {
-                status: 503,
-                title: 'Service Unavailable',
-                detail: 'The reply inbox did not open in time; the request was not sent.',
-              },
-            );
+            throw new ReplyInboxUnavailableError(topic, {
+              reason: 'NATS did not answer in time',
+              cause: error,
+            });
           }
         },
         uuid: () => this.#runtime.uuid(),
@@ -1149,12 +1141,20 @@ export class NatsBroker implements MessageBrokerAdapter {
         timeoutMs: STREAM_LOOKUP_TIMEOUT_MS,
         onTimeout: () => new Error('NATS did not answer'),
         timing: resolveProbeTiming(this.#runtime),
-      })) as { config?: { subjects?: readonly string[]; mirror?: unknown; sources?: unknown[] } };
+      })) as {
+        config?: {
+          subjects?: readonly string[];
+          mirror?: unknown;
+          sources?: unknown[];
+          subject_transform?: unknown;
+        };
+      };
       const subjects = config?.subjects;
       if (
         subjects?.length &&
         !config?.mirror &&
         !config?.sources?.length &&
+        !config?.subject_transform &&
         !subjects.some((subject) => subjectsOverlap(subject, topic))
       ) {
         this.#logger?.warn(

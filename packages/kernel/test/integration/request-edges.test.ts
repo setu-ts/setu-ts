@@ -677,6 +677,34 @@ describe('a failed response stream (V13-256)', () => {
     expect(typeof lines[0]?.metadata?.['requestId']).toBe('string');
   });
 
+  it('notes a client that left at info, not as a failure', async () => {
+    const calls: LogCall[] = [];
+    const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });
+    app.router.get('/left', (ctx) =>
+      ctx.response.stream(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            ctx.request.signal!.addEventListener('abort', () =>
+              controller.error(ctx.request.signal!.reason),
+            );
+          },
+        }),
+      ),
+    );
+    await app.start();
+    const client = new AbortController();
+    const response = await app.dispatch!(
+      new Request('http://localhost/left', { signal: client.signal }),
+    );
+    const reading = response.text().catch(() => undefined);
+    client.abort();
+    await reading;
+    await flush();
+    expect(withMessage(calls, 'Response stream failed')).toEqual([]);
+    const lines = withMessage(calls, 'Response stream ended: the client left');
+    expect(lines.map((line) => line.level)).toEqual(['info']);
+  });
+
   it('warns without a stack when the error is the fault of the client', async () => {
     const calls: LogCall[] = [];
     const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });
@@ -1011,5 +1039,49 @@ describe('streamed RPC replies hold the drain (V13-23)', () => {
     await app.start();
     await app.dispatch!(new Request('http://localhost/events'));
     expect(await stopsWithin(fake, app.stop())).toBe(true);
+  });
+});
+
+describe('an error that a middleware dropped', () => {
+  const LOST = 'A middleware finished without awaiting next(), so this error reached nobody';
+
+  it.each([
+    ['answers without awaiting', 1, (next: () => Promise<void>) => void next()],
+    ['awaits next()', 0, (next: () => Promise<void>) => next()],
+    ['handles the rejection', 0, (next: () => Promise<void>) => next().catch((): void => {})],
+  ] as const satisfies readonly (readonly [
+    string,
+    number,
+    (next: () => Promise<void>) => Promise<void> | undefined,
+  ])[])('logs it only when the middleware %s (%d line)', async (_name, lines, call) => {
+    const calls: LogCall[] = [];
+    const app = createApplication({ plugins: [runtimePlugin(), recordingLogger(calls)] });
+    app.register({
+      name: 'early',
+      version: '1.0.0',
+      register(ctx: IPluginContext) {
+        ctx.middleware.add(async (c, next) => {
+          const running = call(next);
+          if (running === undefined) c.response.text('early');
+          else {
+            await running;
+            c.response.text('after');
+          }
+        });
+      },
+    });
+    app.router.get('/boom', async () => {
+      await flush();
+      throw new Error('dropped');
+    });
+    await app.start();
+    await app.dispatch!(new Request('http://localhost/boom'));
+    await flush();
+    await flush();
+    const logged = withMessage(calls, LOST);
+    expect(logged).toHaveLength(lines);
+    if (lines === 1)
+      expect(logged[0]).toMatchObject({ level: 'error', metadata: { error: 'Error: dropped' } });
+    await app.stop();
   });
 });

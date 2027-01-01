@@ -184,9 +184,15 @@ export class HttpCollector {
     }
     const code = servedStatusOf(ctx);
     // A streamed answer is finished when its body ends. One that broke half
-    // way keeps the status that was sent, and counts as an error.
-    const streamed = onResponseEnd(ctx.response, (end) =>
-      this.#finish(ctx, start, code, code >= 500 || end === 'failed'),
+    // way keeps the status that was sent, and counts as an error unless the
+    // client caused it, such as one that reads too slowly.
+    const streamed = onResponseEnd(ctx.response, (end, error) =>
+      this.#finish(
+        ctx,
+        start,
+        code,
+        code >= 500 || (end === 'failed' && servedStatusOf(ctx, { error }) >= 500),
+      ),
     );
     if (!streamed) this.#finish(ctx, start, code, code >= 500);
   }

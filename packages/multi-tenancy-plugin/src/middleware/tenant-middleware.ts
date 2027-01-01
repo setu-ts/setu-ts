@@ -147,8 +147,8 @@ function varyNamesByChainLength(
  *
  * A resolver that throws or rejects is logged with its cause once per outage,
  * at `warn` (further failures of the same outage, at `debug`), when a logger
- * is present; the rendering masks URL userinfo, so no credential reaches the
- * line. It stops the chain before any later resolver is consulted, and
+ * is present. The line has the resolver's own error text, in which only URL
+ * userinfo is masked. It stops the chain before any later resolver is consulted, and
  * answers `503` (`Tenant Resolver Unavailable`) for both `required` values.
  * The log goes through the guarded logger, so a logger fault does not
  * replace the answer, and the body never carries the thrown text.
@@ -244,8 +244,7 @@ export function tenantMiddleware({
         // A throwing resolver stops the chain: later resolvers must not turn a
         // fault into a tenant, and the middleware answers 503 instead. The
         // cause is rendered once per outage; `describeError` masks URL
-        // userinfo and never carries the request's headers, so no tenant id or
-        // credential reaches the line.
+        // userinfo, and the rest of the resolver's own text is shown.
         resolverFailed = true;
         if (logger) {
           const guarded = guardLogger(logger);

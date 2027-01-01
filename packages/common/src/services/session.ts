@@ -256,6 +256,19 @@ export interface ISessionService {
 }
 
 /**
+ * What the session plugin tells a store about a write.
+ *
+ * @since 0.15.0
+ */
+export interface SessionWriteOptions {
+  /**
+   * `true` when the request changed nothing and only extends the session's life (`rolling` or
+   * `idleTimeoutMs`), so a newer write may replace this one without losing anything.
+   */
+  readonly refreshOnly?: boolean;
+}
+
+/**
  * Server-side session storage port.
  *
  * Implemented by the plugin's `MemorySessionStore` and `CacheSessionStore`, and
@@ -280,8 +293,10 @@ export interface ISessionStore {
    * @param id - Session identifier
    * @param data - The payload to persist
    * @param ttlMs - Time-to-live in **milliseconds** from now
+   * @param options - Since 0.15.0: what the session plugin knows about the write. A store that
+   *   ignores it stays correct
    */
-  write(id: string, data: SessionData, ttlMs: number): Promise<void>;
+  write(id: string, data: SessionData, ttlMs: number, options?: SessionWriteOptions): Promise<void>;
   /**
    * Removes a stored session.
    *

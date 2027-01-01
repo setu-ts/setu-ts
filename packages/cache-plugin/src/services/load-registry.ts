@@ -56,14 +56,18 @@ interface LoadWrites {
   pending?: Promise<unknown> | undefined;
 }
 
-/** A set of callers waiting for the first successful load of one key. */
+/** The callers that share the loads of one key. */
 interface SharedLoad {
-  readonly answers: Set<(result: Settled<unknown>, owner: symbol, answered: boolean) => void>;
-  readonly waiting: (() => void)[];
+  /** The callers without an answer yet. */
+  readonly answers: Map<
+    symbol,
+    (result: Settled<unknown>, owner: symbol, answered: boolean) => void
+  >;
+  /** The callers that started a load themselves. */
+  readonly owners: Set<symbol>;
   readonly writes: LoadWrites;
-  running: number;
+  /** The load started last, and whether the store answered its first read. */
   latest?: { answered: boolean };
-  cancelTimer?: (() => void) | undefined;
 }
 
 /** How a load ended; a failure is data, so nobody has to handle a shared rejection. */
@@ -281,8 +285,14 @@ export async function runInsideLoad<T>(
 }
 
 /**
- * Shares the first successful load of a key. After `joinTimeoutMs` one waiting caller
- * starts another load. If the latest load has no answer from the store, the next one skips it.
+ * Shares the first successful load of a key. A caller that waits `joinTimeoutMs` in which no load
+ * started starts one. If the latest load has no answer from the store, the next one skips it.
+ *
+ * A failed load is its own caller's answer at once. The failure of the load started last is also
+ * the answer of every caller that started none, so a load that never ends holds back only itself.
+ *
+ * Every waiting caller has a timer of its own: Cloudflare Workers ends a request that waits only
+ * for the work of another request.
  *
  * @param store - The store object
  * @param key - The complete key
@@ -308,9 +318,8 @@ export async function shareLoad<T>(
   if (existing !== undefined && insideLoadOf(store, key, waiting.context))
     return { ok: 'recursive' };
   const group: SharedLoad = existing ?? {
-    answers: new Set(),
-    waiting: [],
-    running: 0,
+    answers: new Map(),
+    owners: new Set(),
     writes: { key },
   };
   const owner = Symbol();
@@ -324,7 +333,7 @@ export async function shareLoad<T>(
     }
     const state = { answered: !reportsRead };
     group.latest = state;
-    group.running++;
+    group.owners.add(owner);
     const read: FirstRead = {
       skip,
       answered: () => {
@@ -333,12 +342,13 @@ export async function shareLoad<T>(
     };
     const end = (result: Settled<T>): void => {
       releaseTicket(store, key, ticket);
-      group.running--;
-      if (group.answers.size === 0 || (!result.ok && group.running > 0)) return;
+      if (group.answers.size === 0) return;
+      if (!result.ok && group.latest !== state) {
+        group.answers.get(owner)?.(result, owner, state.answered);
+        group.answers.delete(owner);
+        return;
+      }
       if (loads.get(key) === group) loads.delete(key);
-      group.cancelTimer?.();
-      group.cancelTimer = undefined;
-      group.waiting.length = 0;
       for (const held of workOf(store).tickets.get(key) ?? []) {
         if (held.load !== group.writes) continue;
         held.current = false;
@@ -352,8 +362,12 @@ export async function shareLoad<T>(
           shared = { ok: false, error };
         }
       }
-      for (const answer of group.answers) answer(shared, owner, state.answered);
-      group.answers.clear();
+      for (const [caller, answer] of group.answers) {
+        // A caller whose own load still runs waits for that one.
+        if (!result.ok && caller !== owner && group.owners.has(caller)) continue;
+        group.answers.delete(caller);
+        answer(shared, owner, state.answered);
+      }
     };
     void Promise.resolve()
       .then(() => runInsideLoad(store, key, waiting.context, () => work(ticket, read)))
@@ -363,8 +377,8 @@ export async function shareLoad<T>(
       );
   };
 
-  return await new Promise<LoadOutcome<T>>((resolve, reject) => {
-    group.answers.add((settled, winner, answered) => {
+  const outcome = new Promise<LoadOutcome<T>>((resolve, reject) => {
+    group.answers.set(owner, (settled, winner, answered) => {
       // Calls sharing one store key use the same value type.
       const result = settled as Settled<T>;
       const joined = winner !== owner;
@@ -382,41 +396,47 @@ export async function shareLoad<T>(
         reject(error);
       }
     });
-    if (existing === undefined) {
-      loads.set(key, group);
-      start();
-    } else {
-      let launch!: () => void;
-      const ready = new Promise<void>((startWaiting) => {
-        launch = startWaiting;
-      });
-      group.waiting.push(launch);
-      void ready.then(() => {
-        if (group.answers.size > 0) start();
-      });
-      scheduleLoad(group, waiting);
-    }
   });
+  if (existing === undefined) {
+    loads.set(key, group);
+    start();
+    return await outcome;
+  }
+  const stop = startWhenQuiet(group, waiting, () => {
+    if (group.answers.has(owner)) start();
+  });
+  try {
+    return await outcome;
+  } finally {
+    stop();
+  }
 }
 
-/** Keeps at most one timer for the next caller that can start a load. */
-function scheduleLoad(
+/**
+ * Calls `start` once `joinTimeoutMs` have passed in which no load of the group started. Another
+ * start begins the wait again, so callers never start two loads within one wait.
+ *
+ * @returns Stops the timer
+ */
+function startWhenQuiet(
   group: SharedLoad,
   { setTimer, clearTimer, joinTimeoutMs }: LoadWaiting,
-): void {
-  if (
-    group.cancelTimer !== undefined ||
-    group.waiting.length === 0 ||
-    setTimer === undefined ||
-    clearTimer === undefined
-  )
-    return;
-  const timer = setTimer(() => {
-    group.cancelTimer = undefined;
-    group.waiting.shift()?.();
-    scheduleLoad(group, { setTimer, clearTimer, joinTimeoutMs });
-  }, joinTimeoutMs);
-  group.cancelTimer = () => clearTimer(timer);
+  start: () => void,
+): () => void {
+  if (setTimer === undefined || clearTimer === undefined) return () => {};
+  let timer: TimerHandle | undefined;
+  const wait = (): void => {
+    const seen = group.latest;
+    timer = setTimer(() => {
+      timer = undefined;
+      if (group.latest === seen) start();
+      else wait();
+    }, joinTimeoutMs);
+  };
+  wait();
+  return () => {
+    if (timer !== undefined) clearTimer(timer);
+  };
 }
 
 /**

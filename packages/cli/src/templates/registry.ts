@@ -244,8 +244,8 @@ export interface TemplateManifest {
   /**
    * Variables this template's own generated source reads.
    *
-   * Declared rather than inferred: a template that emits
-   * `config.getOrThrow('SESSION_SECRET')` and a dotenv file naming nothing
+   * Declared rather than inferred: a template whose plugins need
+   * `SESSION_SECRET` and a dotenv file naming nothing
    * produces a project that cannot start, and the emitted example is then a
    * blank file rather than an answer to where configuration goes.
    */

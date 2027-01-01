@@ -1464,11 +1464,10 @@ All notable changes to this project are documented here. The format follows
   `--broker-url`. `setu add` and `setu credentials init` print a secret instead of writing it when
   `ConfigPlugin` is given a loaded `instance`.
 - **cli** (#PENDING) — `setu credentials` refuses a symlinked member and a pasted text of several
-  lines. `setu adopt` skips a link that points to itself and writes the member's secrets file with
-  empty values.
-- **cloudflare-plugin** (#PENDING) — A KV session write cancelled during a retry answers 503, and an
-  oversized KV key or queue message answers 400. The time limit of a request over the Workers broker
-  includes opening the inbox.
+  lines. `setu adopt` skips a link that points to itself and names the member's secrets in a file
+  for the deploy.
+- **cloudflare-plugin** (#PENDING) — An oversized KV key or queue message answers 400. The time
+  limit of a request over the Workers broker includes opening the inbox.
 - **common** (#PENDING) — `ITenantRepository.create` and `update` accept a generated input
   interface.
 - **common, static-plugin, react-router-plugin** (#PENDING) — A file name with two dots in a row,
@@ -1476,9 +1475,9 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (#PENDING) — A record key that is an object, a quoted field name on Cosmos DB,
   a JSON value too deep to store, U+0000 in a `jsonb` column and an invalid `Date` on MongoDB
   answer 400. A MongoDB call ended by `maxTimeMS` answers 504.
-- **database-plugin** (#PENDING) — On Drizzle, an update with nothing to set returns the row. The
-  log says why the health check failed, once per outage, and a pool that was full is checked again
-  after it drains.
+- **database-plugin** (#PENDING) — On Drizzle, an update with nothing to set returns the row. On
+  Drizzle and Prisma, the log says why the health check failed, once per outage, and a pool that was
+  full is checked again after it drains.
 - **database-plugin** (#PENDING) — `DatabaseTenantDataStore.find` refuses a filter that is not a
   plain object. Errors for an invalid write condition or isolation level name the adapter.
 - **decorator-plugin** (#PENDING) — A method that answers through `ctx.response` without `return`
@@ -1501,7 +1500,7 @@ All notable changes to this project are documented here. The format follows
   `null`. `mcpTool()` refuses a promise or a value of the wrong type.
 - **messaging-plugin** (#PENDING) — Readiness is down while the NATS stream of `streamSubjects`
   cannot be read, and when a Redis Streams application that only publishes lost its connection. A
-  reply inbox that cannot open answers 504, or 503 when NATS did not answer.
+  reply inbox that cannot open answers 503.
 - **multi-tenancy-plugin** (#PENDING) — A failed tenant resolver logs its cause, at `warn` once per
   outage.
 - **openapi-plugin** (#PENDING) — When two route patterns share a documented path, the document
@@ -1512,14 +1511,13 @@ All notable changes to this project are documented here. The format follows
 - **resilience-plugin** (#PENDING) — On Cloudflare Workers, a call that throws at once no longer
   lets more than `maxConcurrent` calls through.
 - **runtime** (#PENDING) — On Workers, a request whose declared length is over `maxBytes`
-  answers 413. On Node, a 413 for a body that was not read closes the connection. A Deno WebSocket
-  lost without a close frame reports code 1006.
+  answers 413. On Node, a 413 for a body that was only partly read closes the connection. A Deno
+  WebSocket lost without a close frame reports code 1006.
 - **runtime, cloudflare-plugin** (#PENDING) — `env` accepts an environment typed as an `interface`.
-- **scheduler-plugin** (#PENDING) — A stop waits for running jobs once, not twice. A Redis lock
-  without `keyPrefix` is a type error that names the option.
 - **sdk** (#PENDING) — A `retry` policy made from a class keeps its inherited fields.
-- **secrets-plugin** (#PENDING) — HTTP 429 and AWS `ThrottlingException` count as an outage, so the
-  last value keeps serving. The error for a Vault item without a `value` field says so.
+- **secrets-plugin** (#PENDING) — HTTP 429, AWS `ThrottlingException` and gRPC `RESOURCE_EXHAUSTED`
+  count as an outage, so the last value keeps serving. The error for a Vault item without a `value`
+  field says so.
 - **service-discovery-plugin** (#PENDING) — Consul registration and deregistration end after 2
   seconds without an answer. A Kubernetes watch that closes at once waits 250 ms before it
   reconnects.
@@ -1537,14 +1535,16 @@ All notable changes to this project are documented here. The format follows
   percent-encoding. A failed handler is reported also without a logger.
 - **logger-plugin, metrics-plugin, telemetry-plugin** (#PENDING) — The request line, the HTTP
   metrics and the span have the status the client gets: 500 when nothing answered, 499 when the
-  client left first, 101 for an accepted WebSocket upgrade.
+  client left first and nothing else failed, 101 for an accepted WebSocket upgrade.
 - **exceptions, kernel** (#PENDING) — A handler stopped because its client left is logged at `info`
   with 499, not as an error. Any other failure is still an error.
-- **logger-plugin** (#PENDING) — A `HEAD` request on a streaming route is no longer marked
-  `aborted`.
 - **telemetry-plugin** (#PENDING) — The span of a streamed answer ends with its body and is an error
   when the body broke. An answer made from a thrown error carries `traceparent`. A recorded gRPC
   error has its name as `exception.type`, not a number.
+- **kernel** (#PENDING) — An error that a middleware dropped by not awaiting `next()` is logged.
+- **common, session-plugin, cloudflare-plugin** (#PENDING) — `ISessionStore.write` gets
+  `SessionWriteOptions`, whose `refreshOnly` says that only the lifetime changes. Parallel requests
+  that only refresh a rolling session no longer fail on Workers KV.
 - **audit-plugin** (#PENDING) — A stored record with an unknown or repeated field, or a body that is
   no JSON object, is reported as unreadable.
 - **kernel** (#PENDING) — The error of a request that ended without an answer names the request path
@@ -1571,14 +1571,11 @@ All notable changes to this project are documented here. The format follows
 - **storage-plugin docs** (#PENDING) — Document checking for files in incomplete multipart requests.
 - **websocket-plugin docs** (#PENDING) — Document how to set idle timeouts and heartbeat intervals.
 
-- **cache-plugin** (#PENDING) — The first successful shared load answers all waiting callers.
-  `joinTimeoutMs` starts one additional load at a time, and an older load cannot overwrite a newer
-  stored value.
 - **config-plugin** (#PENDING) — References such as `${DB_HOST}` in `.env` are filled in again when
   the runtime loads the file before the application, as generated Node projects do.
 - **cli** (#PENDING) — `setu add openapi` configures Swagger UI CDN assets on Workers.
-- **runtime** (#PENDING) — On Deno, a handshake that is refused or abandoned no longer counts
-  towards `maxConnections`, and a handshake must use GET.
+- **runtime** (#PENDING) — On Deno, `maxConnections` counts only accepted connections, and a
+  handshake must use GET.
 - **runtime, websocket-plugin, cli** (#674) — The optional `ws` package starts at `^8.23.4`, which
   fixes GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525. Not
   breaking: 8.23 has the same API ([upgrade step](docs/upgrading.md#upgrade-ws-to-8234-or-later)).

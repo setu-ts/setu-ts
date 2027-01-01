@@ -305,6 +305,22 @@ describe('KvSessionStore', () => {
       },
     );
 
+    it('ends a replaced or destroyed refresh quietly, because nothing is lost', async () => {
+      const { kv, clock, sessions } = rateLimitedStore(2);
+      const refresh = { refreshOnly: true };
+      const first = sessions.write('abc', { v: 1 }, 60_000, refresh);
+      await tick();
+      const second = sessions.write('abc', { v: 1 }, 60_000, refresh);
+      await tick();
+      clock.scheduled[0]?.fn();
+      await expect(first).resolves.toBeUndefined();
+      await sessions.destroy('abc');
+      const puts = kv.puts.length;
+      clock.scheduled[1]?.fn();
+      await expect(second).resolves.toBeUndefined();
+      expect(kv.puts).toHaveLength(puts);
+    });
+
     it('a destroy cancels the waiting retry, and the row stays gone', async () => {
       const { kv, clock, sessions } = rateLimitedStore(1);
 

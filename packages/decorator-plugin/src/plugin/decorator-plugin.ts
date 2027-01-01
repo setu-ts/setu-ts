@@ -413,7 +413,9 @@ function warnInheritedConstructor(ctx: IPluginContext, target: Constructor): voi
   if (ctx.logger === undefined || metadataStore.getService(target)?.inject !== undefined) return;
   const owner = constructorChain(target).find((link) => !inheritsConstructor(link));
   if (owner === undefined || owner === target || owner.length === 0) return;
-  ctx.logger.warn('Inherited constructor takes parameters that will be undefined', {
+  // A built-in base such as `Error` or `EventEmitter` works without arguments.
+  if (!Function.prototype.toString.call(owner).startsWith('class')) return;
+  ctx.logger.warn('Inherited constructor takes parameters that may be undefined', {
     class: className(target),
     constructorOf: className(owner),
     hint: 'Add @Inject(...) to the class.',

@@ -63,6 +63,15 @@ describe('readSecretValue in a terminal', () => {
     expect(s.shown()).toBe('\x1b[?2004hValue: \x1b[?2004l\n');
   });
 
+  it('ends a paste whose end marker never comes when the input closes', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('\x1b[200~hush\r');
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    s.input.end();
+    expect(await read).toBe('hush');
+  });
+
   it('takes a single-line bracketed paste', async () => {
     const s = streams();
     const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');

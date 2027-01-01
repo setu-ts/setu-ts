@@ -43,8 +43,8 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 - `get` returns `null` when absent or expired; stores keep copies.
 - Without `ttlSeconds`, `defaultTtlSeconds` applies; without both, none. 0 stores nothing.
 - In a DB transaction `set` waits for commit; `setNow` does not.
-- A failed `getOrSet` load rejects every waiter. Set `joinTimeoutMs` (5000) above your slowest
-  loader.
+- When the newest `getOrSet` load fails, its waiters fail. Another starts each `joinTimeoutMs`
+  (5000).
 - While Redis is down, `getOrSet` and `cacheMiddleware` load without storing;
   `whenUnavailable: 'refuse'` gives a 503.
 - Redis keys start with `cache:default:`; `cache.clear()` rejects with `prefix: ''`.

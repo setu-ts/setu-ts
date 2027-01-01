@@ -74,6 +74,29 @@ describe('onResponseEnd', () => {
     expect(ends).toEqual(['failed']);
   });
 
+  it('reports a failure nobody reads, also to a listener that comes later', async () => {
+    const broken = new Error('source broke');
+    let fail!: (error: unknown) => void;
+    const { response, state } = responseWith(
+      new ReadableStream({
+        start(controller) {
+          fail = (error) => controller.error(error);
+        },
+      }),
+    );
+    const ends: unknown[] = [];
+    onResponseEnd(response, (end, error) => ends.push(['first', end, error]));
+    fail(broken);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ends).toEqual([['first', 'failed', broken]]);
+    expect(onResponseEnd(response, (end, error) => ends.push(['later', end, error]))).toBe(true);
+    expect(ends).toEqual([
+      ['first', 'failed', broken],
+      ['later', 'failed', broken],
+    ]);
+    await expect(new Response(state.body).text()).rejects.toThrow('source broke');
+  });
+
   it('reports a reader that leaves, and stops the source', async () => {
     let cancelled: unknown;
     const { response, state } = responseWith(

@@ -46,6 +46,7 @@ const TABLE: readonly (readonly [string, unknown, boolean, boolean])[] = [
   ['Azure 503', shape({ statusCode: 503 }), true, false],
   ['gRPC UNAVAILABLE (14)', shape({ code: 14 }), true, false],
   ['gRPC DEADLINE_EXCEEDED (4)', shape({ code: 4 }), true, false],
+  ['gRPC RESOURCE_EXHAUSTED (8)', shape({ code: 8 }), true, false],
   ['gRPC PERMISSION_DENIED (7)', shape({ code: 7 }), false, true],
   ['gRPC NOT_FOUND (5)', shape({ code: 5 }), false, true],
   ['plain error', new Error('odd'), false, false],

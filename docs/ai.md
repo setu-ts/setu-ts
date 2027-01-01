@@ -25,14 +25,14 @@ wrapper's return type to consume that type without a separate provider dependenc
 
 This block is the example's controller, shortened: it omits the `GET /chat/model` route, the
 `history` handling and `messageMetadata: usageMetadata`. The files it imports with `./` come from
-the `ai-chat` example (`setu new my-app --example ai-chat`); change the paths to where you keep
-them. In an application it is `src/modules/chat/chat.controller.ts`, created by
-`setu generate module chat`, with `registerChatRoutes(router, services?)` kept as generated. The
-models come from the `CHAT_MODELS` capability of a plugin made with
-`setu generate plugin chat-models`, which reads the provider settings from the environment, and the
-module owns one quota per application (`chat.service.ts`). Nothing passes through the CLI-owned
-module indexes, so `setu generate` and `setu sync` can rewrite them safely. Tests replace the models
-with `overrideCapability(CHAT_MODELS, …)` from `@setu-ts/testing`.
+the `apps/ai-chat` example in the repository; change the paths to where you keep them. In an
+application it is `src/modules/chat/chat.controller.ts`, created by `setu generate module chat`,
+with `registerChatRoutes(router, services?)` kept as generated. The models come from the
+`CHAT_MODELS` capability of a plugin made with `setu generate plugin chat-models`, which reads the
+provider settings from the environment, and the module owns one quota per application
+(`chat.service.ts`). Nothing passes through the CLI-owned module indexes, so `setu generate` and
+`setu sync` can rewrite them safely. Tests replace the models with
+`overrideCapability(CHAT_MODELS, …)` from `@setu-ts/testing`.
 
 ```typescript
 import {

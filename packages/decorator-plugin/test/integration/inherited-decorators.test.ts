@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -609,6 +610,8 @@ describe('inherited decorators', () => {
     class Injected extends Base {}
     class Plain {}
     class PlainChild extends Plain {}
+    class Emitter extends EventEmitter {}
+    class Failure extends Error {}
     @Injectable({ token: 'dep' })
     class Dep {}
     const warns: [string, unknown][] = [];
@@ -624,10 +627,10 @@ describe('inherited decorators', () => {
     };
     const { ctx } = createFakeContext({ logger });
     await DecoratorPlugin({
-      services: [Dep, Child, GrandChild, Own, Injected, PlainChild],
+      services: [Dep, Child, GrandChild, Own, Injected, PlainChild, Emitter, Failure],
     }).register(ctx);
     const warning = (name: string): [string, unknown] => [
-      'Inherited constructor takes parameters that will be undefined',
+      'Inherited constructor takes parameters that may be undefined',
       { class: name, constructorOf: 'Base', hint: 'Add @Inject(...) to the class.' },
     ];
     expect(warns).toEqual([warning('Child'), warning('GrandChild')]);

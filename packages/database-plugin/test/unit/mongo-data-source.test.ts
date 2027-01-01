@@ -464,6 +464,18 @@ describe('a write carrying an invalid Date is refused', () => {
     expect(calls.some((c) => c.method === 'insertOne')).toBe(false);
   });
 
+  it.each([
+    ['an object', { bornAt: invalid }],
+    ['an array', [{ on: [invalid] }]],
+  ])('create refuses the value inside %s', async (_where, nested) => {
+    const client = makeClient();
+    await expect(makeDataSource(client).create({ name: 'Bolt', nested })).rejects.toBeInstanceOf(
+      InvalidFieldValueError,
+    );
+    const calls = client.db('testdb').collection('Widget').calls;
+    expect(calls.some((c) => c.method === 'insertOne')).toBe(false);
+  });
+
   it('update refuses the value, issues no driver write and leaves the row unchanged', async () => {
     const client = makeClient();
     const ds = makeDataSource(client);

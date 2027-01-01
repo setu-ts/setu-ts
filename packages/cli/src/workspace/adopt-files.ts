@@ -35,8 +35,9 @@ export interface ConversionInput {
 }
 
 /**
- * The member's secrets file for `workspace deploy`: one empty entry per variable that the
- * project's `.env.example` leaves empty. It never holds a value.
+ * The member's secrets file for `workspace deploy`: one commented entry per variable that the
+ * project's `.env.example` leaves empty, so a deploy still refuses until each is given. It never
+ * holds a value.
  *
  * @param input - What the files depend on
  * @returns The file, or none when the example is absent, unreadable or leaves nothing empty
@@ -55,7 +56,10 @@ async function operatorSecretsFile(input: ConversionInput): Promise<readonly Gen
   return [
     {
       path: secretValuesPath(input.manifest.members[0]!.name),
-      contents: names.map((name) => `${name}=\n`).join(''),
+      contents: [
+        '# Remove the `#` of each line and give its value. Leave it empty only when empty is meant.\n',
+        ...names.map((name) => `# ${name}=\n`),
+      ].join(''),
       managed: true,
       secret: true,
     },

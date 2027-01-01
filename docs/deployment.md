@@ -625,8 +625,9 @@ its deadline. An ordinary application 503 has no such guarantee.
 ### How the pieces line up
 
 1. The pod is removed from the Service's endpoints, and `preStop` starts.
-2. `preStopSleepSeconds` (default 5) elapses. This covers the delay before every node's kube-proxy
-   notices — without it, traffic still arrives at a pod that is shutting down.
+2. `preStopSleepSeconds` (default 5, and 45 in a workspace with two or more members, whose callers
+   cache DNS answers) elapses. This covers the delay before every node's kube-proxy notices —
+   without it, traffic still arrives at a pod that is shutting down.
 3. `SIGTERM` is delivered; your handler calls `app.stop()`.
 4. `stop()` runs `onStopping` hooks **before** closing the socket, so a service deregisters while it
    can still be reached, then drains, then runs `onShutdown` and `onClose`. The queue, messaging and
@@ -641,13 +642,14 @@ its deadline. An ordinary application 503 has no such guarantee.
    | open HTTP requests                    | `app.start({ drainTimeoutMs })`       | 10,000 ms |
    | each stopping, shutdown or close hook | `app.start({ hookTimeoutMs })`        | 30,000 ms |
 
-   The waits run one after another, and every named instance has its own. The generated manifests
-   give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the shutdown and close hooks.
-   Several hooks reaching their 30 s limits in a row exceed the 40 s after pre-stop. If a plugin's
-   drain or `selfRegistration.drainDelayMs` is above 30 s, set `hookTimeoutMs` higher than it and
-   raise the platform grace period to fit. On Node, up to 2 s of the 10 s budget go to a slow log
-   reader, which the generated entry waits for last. With more instances or longer waits, raise
-   `terminationGracePeriodSeconds` or `stop_grace_period`. When RabbitMQ does not answer, the
+   The waits run one after another, and every named instance has its own. The manifests of a
+   one-member workspace give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the
+   shutdown and close hooks. With two or more members they give 80 s: 45 s before the signal, and 35
+   s after it. Several hooks reaching their 30 s limits in a row exceed the time after pre-stop. If
+   a plugin's drain or `selfRegistration.drainDelayMs` is above 30 s, set `hookTimeoutMs` higher
+   than it and raise the platform grace period to fit. On Node, up to 2 s of the hook time go to a
+   slow log reader, which the generated entry waits for last. With more instances or longer waits,
+   raise `terminationGracePeriodSeconds` or `stop_grace_period`. When RabbitMQ does not answer, the
    RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it opened; count it
    under hooks. Other plugins can wait in their hooks too, and those waits add up. For example: a
    Kafka server that stops answering (cut at the 30 s hook limit), an OTLP collector that does not
@@ -656,8 +658,8 @@ its deadline. An ordinary application 503 has no such guarantee.
    `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by default), and a password
    reset whose account lookup or mail hangs (10 s).
 
-5. If the process has not exited after `terminationGracePeriodSeconds` (45 in the generated
-   manifests; Kubernetes' own default is 30), it is killed.
+5. If the process has not exited after `terminationGracePeriodSeconds` (45 or 80 in the generated
+   manifests, as above; Kubernetes' own default is 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.
 

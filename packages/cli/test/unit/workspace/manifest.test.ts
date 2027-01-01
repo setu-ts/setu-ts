@@ -276,8 +276,9 @@ describe('readWorkspaceManifest', () => {
       expect(result.problem.kind).toBe('malformed');
       if (result.problem.kind !== 'malformed') return;
       expect(result.problem.detail).toContain(
-        '--broker-url takes only a scheme, host, port and path',
+        '`brokerUrl` may hold only a scheme, host, port and path',
       );
+      expect(result.problem.detail).toContain('Remove it from setu.workspace.json');
       expect(result.problem.detail).toContain('REDIS_URL');
       expect(result.problem.detail).not.toContain(address);
       expect(result.problem.detail).not.toContain('pw-value-9');

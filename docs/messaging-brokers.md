@@ -1139,8 +1139,7 @@ before, and the next request opens a new inbox. When the stop reaches its limit,
 one line and continues. An inbox that opens later is closed; on Pub/Sub its subscription can stay on
 the service, which removes it after a day.
 
-Other `ReplyInboxUnavailableError` failures carry a `504` hint; a NATS client timeout while opening
-the inbox uses the same `503` as the opening limit.
+Every other `ReplyInboxUnavailableError` also answers `503`.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

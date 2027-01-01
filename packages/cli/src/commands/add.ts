@@ -1699,11 +1699,13 @@ function printWiringNote(
         return (
           swagger === 'false' ||
           (swagger !== undefined &&
-            starterLiteralEntries(swagger)?.some(([key]) => key === 'assets') === true)
+            starterLiteralEntries(swagger)?.some(
+              ([key, value]) => key === 'assets' && !/^['"`]self['"`]$/.test(value),
+            ) === true)
         );
       });
       if (!configured)
-        log(`  In the existing ${factory} call, set swagger.assets to 'cdn' for Workers.`);
+        log(`  On Workers, the existing ${factory} call needs swagger.assets set to 'cdn'.`);
       return;
     }
     // The options this command would give the call. Beside agent-runs the run

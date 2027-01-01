@@ -1216,15 +1216,14 @@ function createDrizzleDataSourceInner(
         operators.eq(columnFor(drizzleTable, entity, col), values[i]),
       );
       const predicate = predicates.length === 1 ? predicates[0] : operators.and(...predicates);
-      // Drizzle refuses `.set({})` ("No values to set"). Nothing to set changes
-      // nothing, so the row is read, with the lock the write would take.
+      // Drizzle refuses `.set({})`. Nothing to set changes nothing, so the row is read, without a
+      // transaction of its own: some drivers, such as neon-http, have none.
       const settable = Object.values(data).some((value) => value !== undefined);
       const rows = settable
         ? await write('update', (db) => db.update(drizzleTable).set(data).where!(predicate), id)
-        : await pair(async (db) => {
-            const row = await readBack(db, id, true);
-            return row === null ? [] : [row];
-          });
+        : await readBack(instance, id, scope === 'transaction').then((row) =>
+            row === null ? [] : [row],
+          );
       return oneReturnedRow(entity, 'update', rows);
     },
 
@@ -1269,7 +1268,7 @@ function createDrizzleDataSourceInner(
             id,
             true,
           )
-        : await pair(async (db) => await db.select().from(drizzleTable).where(predicate));
+        : await instance.select().from(drizzleTable).where(predicate);
       return rows[0] ?? null;
     },
     async deleteWhere(id, where) {

@@ -1042,8 +1042,8 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 **Who:** applications that use the cache in their own code.
 
 - With `getOrSet` and `cacheMiddleware`, `joinTimeoutMs` (default 5000) is the delay before one
-  waiting caller starts another load. The first successful load answers every eligible caller. If
-  every running load fails, `getOrSet` passes on the last failure and can retry a cancelled load.
+  waiting caller starts another load. The first successful load answers every eligible caller. When
+  the newest load fails, `getOrSet` passes its error on and can retry a cancelled load.
 - A value kept by `staleSeconds` is returned past its TTL only to `getOrSet` calls that pass
   `staleSeconds`.
 - With `CachePlugin`, inside `db.transaction()`, other requests see a value from `cache.set()`, and

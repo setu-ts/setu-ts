@@ -208,10 +208,15 @@ function statementUnits(
   statement: AstNode,
   scope: string,
 ): StatementUnit[] {
+  const named = new Map<string, number>();
   return [
     unit(lines, statement, scope, withoutBodies(statement)),
     ...outermostFunctions(statement).flatMap((fn, index) => {
-      const name = identifierName(fn.id) ?? identifierName(fn.key) ?? String(index);
+      const given = identifierName(fn.id) ?? identifierName(fn.key) ?? String(index);
+      // A getter and its setter share a name: the second gets a scope of its own.
+      const earlier = named.get(given) ?? 0;
+      named.set(given, earlier + 1);
+      const name = earlier === 0 ? given : `${given}#${earlier}`;
       return [...nodeList(fn.body.directives), ...nodeList(fn.body.body)].flatMap((inner) =>
         statementUnits(lines, inner, `${scope}/${name}`),
       );

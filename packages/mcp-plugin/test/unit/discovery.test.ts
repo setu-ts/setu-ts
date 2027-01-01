@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest';
-import { withSecurityMetadata } from '@setu-ts/common';
+import { withMcpToolMetadata, withSecurityMetadata } from '@setu-ts/common';
 import type { RouteInfo, RouteSchema, RouteMcpToolMetadata } from '@setu-ts/common';
 import { publicRoute, requireAuth, requireScopes } from '@setu-ts/auth-plugin';
 import { validateBody } from '@setu-ts/validation-plugin';
@@ -48,6 +48,18 @@ it.each([
   expect(discoverTools([marked(meta, schema)], options)).toEqual([
     { ...resolved, route: { method: 'GET', path: '/marked' } },
   ]);
+});
+
+it('refuses a marker with a member of the wrong type, as a decorator can carry', () => {
+  const wrong = withMcpToolMetadata((_ctx, next) => next(), {
+    ...identity,
+    readOnly: 'yes',
+  } as unknown as RouteMcpToolMetadata);
+  const route = marked(identity);
+  const routes = [
+    { ...route, definition: { ...route.definition, middleware: [publicRoute(), wrong] } },
+  ];
+  expect(() => discoverTools(routes, options)).toThrow('wrong type');
 });
 
 const refusalRows: readonly [string, () => readonly RouteInfo[], typeof options][] = [

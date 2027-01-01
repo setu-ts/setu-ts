@@ -1969,6 +1969,7 @@ class Application implements IKernelApplication {
       },
       this.#chainObserver('global', parentOperationId, undefined),
       this.#hasResponseShapers,
+      this.#reportLostError,
     );
 
     for (const hook of responseHooks) {
@@ -2347,6 +2348,7 @@ class Application implements IKernelApplication {
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     }
 
@@ -2409,6 +2411,7 @@ class Application implements IKernelApplication {
           staticMiddleware.length,
         ),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     };
     const runSelected = (): Promise<void> => {
@@ -2426,6 +2429,7 @@ class Application implements IKernelApplication {
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     }
   }
@@ -2869,14 +2873,28 @@ class Application implements IKernelApplication {
       (error) => {
         // The client has the status already, so the error's own status only says
         // whose fault it is: a client's is a warning, a server's keeps its stack.
-        const fault = fallbackErrorStatus(error);
-        this.#logSafely(fault < 500 ? 'warn' : 'error', 'Response stream failed', {
+        // A stream that ended because its client left is no failure.
+        const left = isClientAbort(ctx, error);
+        const fault = left ? 499 : fallbackErrorStatus(error);
+        const level = left ? 'info' : fault < 500 ? 'warn' : 'error';
+        const message = left ? 'Response stream ended: the client left' : 'Response stream failed';
+        this.#logSafely(level, message, {
           ...requestErrorFields(ctx, error, fault),
           status,
         });
       },
     );
   }
+
+  /** Logs an error that a middleware dropped by not awaiting `next()`. */
+  #reportLostError = (ctx: IRequestContext, error: unknown): void => {
+    if (isClientAbort(ctx, error)) return;
+    this.#logSafely(
+      'error',
+      'A middleware finished without awaiting next(), so this error reached nobody',
+      { ...requestErrorFields(ctx, error, fallbackErrorStatus(error)) },
+    );
+  };
 
   /**
    * The stall watch for a streamed body's abort, or none without a logger

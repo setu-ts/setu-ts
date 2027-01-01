@@ -426,7 +426,7 @@ describe('a reply inbox whose expiry the server refuses', () => {
       );
     const error = await broker.request('price', {}).catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
-    expect(httpStatusHintOf(error)?.status).toBe(504);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
     const inbox = refusedCall.mock.calls.find(([command]) => command === 'EXPIRE')![1] as string;
     expect((error as Error).message).toBe(
       `Cannot open the reply inbox "${inbox}": Redis refused EXPIRE, and an inbox without an expiry would stay for ever; allow EXPIRE and DEL for this user`,

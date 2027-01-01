@@ -573,7 +573,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
     }
     if (parsed.explicit) return null;
     throw new Error(
-      `Vault read for ${printableSecretName(name)}: item has no field ${VALUE_FIELD}; name one with '#${VALUE_FIELD}'`,
+      `Vault read for ${printableSecretName(name)}: item has no field ${VALUE_FIELD}; name the one to read with '#<field>'`,
     );
   }
 

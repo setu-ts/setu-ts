@@ -1,3 +1,4 @@
+import { parseEnv } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/cli.ts';
@@ -269,7 +270,7 @@ describe('setu adopt after a run that was killed', () => {
     expect((await run(loop, ['adopt'])).code).toBe(0);
   });
 
-  it('writes an operator secrets file with empty values for the adopted member', async () => {
+  it('names the secrets of the adopted member without giving them a value', async () => {
     const seed = await project();
     delete seed[`${ROOT}/.env.example`];
     const fs = createFakeFs({
@@ -277,7 +278,10 @@ describe('setu adopt after a run that was killed', () => {
       [`${ROOT}/.env.example`]: 'SESSION_SECRET=\nTRUSTED_PROXIES=\nPORT=3000\n',
     });
     expect((await run(fs, ['adopt'])).code).toBe(0);
-    expect(fs.read(`${ROOT}/k8s/secrets/shop/.env`)).toBe('SESSION_SECRET=\nTRUSTED_PROXIES=\n');
+    const secrets = fs.read(`${ROOT}/k8s/secrets/shop/.env`)!;
+    expect(secrets).toContain('\n# SESSION_SECRET=\n# TRUSTED_PROXIES=\n');
+    // A deploy counts an entry without a value as given, so there must be none.
+    expect(parseEnv(secrets)).toEqual({});
   });
 
   it('writes no operator secrets file when the example declares no empty names', async () => {

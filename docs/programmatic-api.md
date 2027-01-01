@@ -90,8 +90,9 @@ app.router.post('/users', async (ctx) => {
 #### `middleware.add(middleware, options?)`
 
 Add global middleware to the pipeline. `start()` compiles the pipeline, so add middleware before it;
-adding one afterwards throws. Every answer already carries `x-request-id`, set by the kernel, so an
-application adds a header only when it wants one the kernel does not send:
+adding one afterwards throws. By default every answer carries `x-request-id`
+(`requestIdHeader: false` turns it off), so an application adds a header only when it wants one the
+kernel does not send:
 
 ```typescript
 import { CAPABILITIES, type IRuntimeServices, type MiddlewareFunction } from '@setu-ts/common';

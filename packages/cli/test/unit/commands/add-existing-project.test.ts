@@ -99,7 +99,7 @@ describe('setu add on a project that already has the files', () => {
     const writes = project.fs.projectWrites.length;
     expect(await project.run('add', 'openapi'), project.output()).toBe(0);
     expect(project.read(path)).toBe(source);
-    expect(project.output()).toContain("set swagger.assets to 'cdn' for Workers");
+    expect(project.output()).toContain("needs swagger.assets set to 'cdn'");
     expect(project.fs.projectWrites).toHaveLength(writes);
   });
 

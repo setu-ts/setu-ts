@@ -599,11 +599,12 @@ jobs:
 
       # The suites that read the bare `POSTGRES_URL` and need no Prisma client.
       # Set for this step only: the Prisma suites guard on the same variable.
+      # `outage-real` is not here: it needs a server of its own to pause.
       - name: PostgreSQL suites of database-plugin and audit-plugin
         if: matrix.shard == 'packages'
         env:
           POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres
-        run: SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run data-change-hooks-postgres nested-transaction-postgres real-paging tenant-database-postgres tenant-precondition-postgres tenant-schema-postgres tenant-store-race-real && SETU_TEST_MEMBER=packages/audit-plugin pnpm exec vitest run audit-in-transaction auto-record-postgres
+        run: SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run data-change-hooks-postgres nested-transaction-postgres real-drizzle-adapter real-paging tenant-database-postgres tenant-precondition-postgres tenant-schema-postgres tenant-store-race-real && SETU_TEST_MEMBER=packages/audit-plugin pnpm exec vitest run audit-in-transaction auto-record-postgres
 
       # script-entrypoints runs `check-deploy.ts --render`, which compares the
       # committed manifests with `helm template`. Pinned to the deploy job's

@@ -208,6 +208,8 @@ function asRouterPath(path: string): string {
  */
 export class WsRouteTable {
   readonly #routes = new Map<string, WsRoute>();
+  /** The same routes under the escaped spelling the HTTP router uses; the first one keeps it. */
+  readonly #encoded = new Map<string, WsRoute>();
 
   /** Number of registered routes. */
   get size(): number {
@@ -231,7 +233,7 @@ export class WsRouteTable {
       throw new Error(`A WebSocket route is already registered for path "${route.path}"`);
     }
     const events = handlers.events ?? {};
-    this.#routes.set(key, {
+    const added: WsRoute = {
       path: route.path,
       handlers,
       protocols: route.protocols,
@@ -247,7 +249,10 @@ export class WsRouteTable {
           handler.bind(events),
         ]),
       ),
-    });
+    };
+    this.#routes.set(key, added);
+    const encoded = asRouterPath(key);
+    if (!this.#encoded.has(encoded)) this.#encoded.set(encoded, added);
   }
 
   /**
@@ -276,11 +281,6 @@ export class WsRouteTable {
   #matchEncodedPath(pathname: string): WsRoute | undefined {
     if (!pathname.includes('%') && !pathname.includes('^')) return undefined;
     const encoded = asRouterPath(pathname);
-    const canonical = this.#routes.get(encoded);
-    if (canonical !== undefined) return canonical;
-    for (const [path, route] of this.#routes) {
-      if (asRouterPath(path) === encoded) return route;
-    }
-    return undefined;
+    return this.#routes.get(encoded) ?? this.#encoded.get(encoded);
   }
 }

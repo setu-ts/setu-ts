@@ -145,9 +145,9 @@ class FrameworkRequest implements IRequest {
    * On Node, `@hono/node-server`'s lightweight Request creates its
    * `AbortController` on first `signal` access, so reading it eagerly cost one
    * controller per request even for the majority of handlers that never abort.
-   * Request logging reads it once per logged request (the 499 rule), so an
-   * application that logs requests pays that controller; one that does not,
-   * does not.
+   * Request logging, HTTP metrics and telemetry read it once per request (the
+   * 499 rule), so an application with one of them pays that controller; one
+   * without does not.
    *
    * On a host that asks for it ({@linkcode ListenerTransport.rebindAbortReason}),
    * the first read bridges the signal: the host aborts with plain text, so the

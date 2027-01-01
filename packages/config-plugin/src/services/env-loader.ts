@@ -76,7 +76,7 @@ export async function loadEnv(
 
 /**
  * Merges files and the environment, with optional provenance. An environment value
- * that matches the runtime's reading of the winning file keeps that file's origin.
+ * that matches Node's `--env-file` reading of the winning file keeps that file's origin.
  *
  * @param runtime - Runtime services providing environment and optional files
  * @param options - Source-loading options
@@ -196,9 +196,10 @@ async function loadFiles(
       });
     }
     const keys = Object.keys(parsed);
-    const native = keys.some((key) => Object.hasOwn(env, key))
-      ? runtimeFileValues(content, parsed, platform, env)
-      : undefined;
+    const native =
+      platform === 'node' && keys.some((key) => Object.hasOwn(env, key))
+        ? nodeFileValues(content)
+        : undefined;
     for (const key of keys) {
       const inherited = Object.hasOwn(env, key) ? env[key] : undefined;
       if (inherited === undefined || native?.get(key) === inherited) fileKeys.add(key);
@@ -221,54 +222,21 @@ async function loadFiles(
   return merged;
 }
 
-/** Reads the validated file's entries as the runtime's dotenv loader reads them. */
-function runtimeFileValues(
-  content: string,
-  parsed: Readonly<Record<string, string>>,
-  platform: RuntimePlatform,
-  env: IRuntimeServices['env'],
-): Map<string, string> {
-  if (platform === 'cloudflare-workers') return new Map(Object.entries(parsed));
-
-  const entries = new Map<string, { value: string; quoted: string | undefined }>();
+/**
+ * Reads the validated file's entries as Node's `--env-file` does: without filling in references.
+ * Deno and Bun fill them in themselves, so their environment values need nothing more.
+ */
+function nodeFileValues(content: string): Map<string, string> {
+  const values = new Map<string, string>();
   for (const line of content.split(/\r?\n/)) {
     const entry = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
     if (entry === null) continue;
-    const key = entry[1]!;
-    if (platform === 'deno' && entries.has(key)) continue;
     const raw = entry[2]!;
     const quoted = /^(['"`])/.exec(raw)?.[1];
-    const close =
-      quoted === '"' && platform !== 'node'
-        ? /^"(?:[^"\\]|\\.)*"/.exec(raw)?.[0].length
-        : undefined;
     const value =
-      quoted === undefined
-        ? raw.split('#', 1)[0]!.trim()
-        : raw.slice(1, close === undefined ? raw.indexOf(quoted, 1) : close - 1);
-    entries.set(key, { value: quoted === '"' ? value.replaceAll('\\n', '\n') : value, quoted });
+      quoted === undefined ? raw.split('#', 1)[0]!.trim() : raw.slice(1, raw.indexOf(quoted, 1));
+    values.set(entry[1]!, quoted === '"' ? value.replaceAll('\\n', '\n') : value);
   }
-
-  const values = new Map<string, string>();
-  const resolve = (key: string, visiting: Set<string>): string => {
-    const entry = entries.get(key);
-    if (entry === undefined || visiting.has(key)) return '';
-    if (platform === 'node' || (platform === 'deno' && entry.quoted === "'")) return entry.value;
-    visiting.add(key);
-    const value = entry.value.replace(
-      /\\\$|\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g,
-      (match: string, braced?: string, bare?: string) => {
-        if (match === '\\$') return '$';
-        const name = (braced ?? bare)!;
-        if (platform === 'deno' && !values.has(name) && entries.has(name)) return '';
-        const inherited = Object.hasOwn(env, name) ? env[name] : undefined;
-        return inherited ?? values.get(name) ?? (platform === 'bun' ? resolve(name, visiting) : '');
-      },
-    );
-    visiting.delete(key);
-    return value;
-  };
-  for (const key of entries.keys()) values.set(key, resolve(key, new Set()));
   return values;
 }
 

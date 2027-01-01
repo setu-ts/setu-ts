@@ -187,39 +187,66 @@ describe('shareLoad', () => {
     ).resolves.toEqual({ ok: true, value: 'fresh', joined: false });
   });
 
-  it.each([true, false])(
-    'waits for the last running load after a failure (success: %s)',
-    async (success) => {
-      const store = {};
-      const timers = manualTimers();
-      const first = deferred<string>();
-      const second = deferred<string>();
-      const lastError = new Error('last failure');
-      const answers: unknown[] = [];
-      const callers = [first, second].map((gate) =>
-        shareLoad(store, 'key', () => gate.promise, timers.waiting).then((result) =>
-          answers.push(result),
-        ),
-      );
-      timers.fire();
-      await settle();
-      first.reject(new Error('earlier failure'));
-      await settle();
-      expect(answers).toEqual([]);
-      if (success) second.resolve('second');
-      else second.reject(lastError);
-      await Promise.all(callers);
-      expect(answers).toEqual(
-        [true, false].map((joined) =>
-          success ? { ok: true, value: 'second', joined } : { ok: false, error: lastError, joined },
-        ),
-      );
-      expect(timers.open()).toBe(0);
-      expect(openTicketCount(store)).toBe(0);
-    },
-  );
+  it('answers a caller at once when its own load fails, and the others with the newer one', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const [first, second] = [deferred<string>(), deferred<string>()];
+    const error = new Error('first failure');
+    const owner = shareLoad(store, 'key', () => first.promise, timers.waiting);
+    const others = [1, 2].map(() => shareLoad(store, 'key', () => second.promise, timers.waiting));
+    timers.fire();
+    await settle();
+    first.reject(error);
+    await expect(owner).resolves.toEqual({ ok: false, error, joined: false });
+    second.resolve('second');
+    await expect(Promise.all(others)).resolves.toEqual([
+      { ok: true, value: 'second', joined: false },
+      { ok: true, value: 'second', joined: true },
+    ]);
+    expect(timers.open()).toBe(0);
+    expect(openTicketCount(store)).toBe(0);
+  });
 
-  it('starts only one extra load per elapsed wait', async () => {
+  it('answers the waiting callers with a newer failure while an older load hangs', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const hanging = deferred<string>();
+    const error = new Error('second failure');
+    let hangingAnswered = false;
+    let ticket: WriteTicket | undefined;
+    const first = shareLoad(
+      store,
+      'key',
+      (held) => {
+        ticket = held;
+        return hanging.promise;
+      },
+      timers.waiting,
+    ).then((outcome) => {
+      hangingAnswered = true;
+      return outcome;
+    });
+    const others = [1, 2].map(() =>
+      shareLoad(store, 'key', () => Promise.reject(error), timers.waiting),
+    );
+    await settle();
+    timers.fire();
+    await expect(Promise.all(others)).resolves.toEqual([
+      { ok: false, error, joined: false },
+      { ok: false, error, joined: true },
+    ]);
+    expect(hangingAnswered).toBe(false);
+    expect(ticket?.current).toBe(false);
+    await expect(
+      shareLoad(store, 'key', () => Promise.resolve('next'), timers.waiting),
+    ).resolves.toEqual({ ok: true, value: 'next', joined: false });
+    hanging.resolve('late');
+    await expect(first).resolves.toEqual({ ok: true, value: 'late', joined: false });
+    expect(timers.open()).toBe(0);
+    expect(openTicketCount(store)).toBe(0);
+  });
+
+  it('gives every waiting caller a timer, and starts one extra load per elapsed wait', async () => {
     const store = {};
     const timers = manualTimers();
     const gates = Array.from({ length: 5 }, () => deferred<string>());
@@ -237,7 +264,8 @@ describe('shareLoad', () => {
     );
     await settle();
     for (const expected of [2, 3, 4]) {
-      expect(timers.open()).toBe(1);
+      // Everyone without a load waits on its own timer: Workers needs that.
+      expect(timers.open()).toBe(6 - expected);
       timers.fire();
       await settle();
       expect(count).toBe(expected);

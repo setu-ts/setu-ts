@@ -73,10 +73,10 @@ HTTP series have the labels `method`, `status` and `route`. `route` is the patte
 address, so ids do not make new series. A gRPC call has the path of its procedure. A request that
 reached no route, or that a global middleware answered, has `unmatched`. A streamed answer is
 measured when its body ends. `status` is the status the client gets: `499` when it left before the
-answer, `101` for an accepted WebSocket upgrade and `500` when nothing answered. The case-sensitive
-known methods are `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and
-`PATCH`; every other method uses `_OTHER`, including on thrown-error paths. This bounds method-label
-cardinality.
+answer (a handler that failed with another 5xx keeps that), `101` for an accepted WebSocket upgrade
+and `500` when nothing answered. The case-sensitive known methods are `GET`, `HEAD`, `POST`, `PUT`,
+`DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`; every other method uses `_OTHER`, including on
+thrown-error paths. This bounds method-label cardinality.
 
 ## OTLP export and OpenMetrics scrapes
 

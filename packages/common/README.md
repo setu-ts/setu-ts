@@ -450,7 +450,6 @@ allowlist for baggage before forwarding it.
 | `assertCursorKinds`                   | function  |
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
-| `isRealPathContained`                 | function  |
 | `assertStorageKey`                    | function  |
 | `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
@@ -530,6 +529,7 @@ allowlist for baggage before forwarding it.
 | `isOk`                                | function  |
 | `isPageNavigation`                    | function  |
 | `isPromiseLike`                       | function  |
+| `isRealPathContained`                 | function  |
 | `isScopeType`                         | function  |
 | `isSecretNotFound`                    | function  |
 | `isSome`                              | function  |
@@ -1116,6 +1116,7 @@ allowlist for baggage before forwarding it.
 | `SendStaticFileOptions`               | interface |
 | `SerializedError`                     | interface |
 | `ServiceInstance`                     | interface |
+| `SessionWriteOptions`                 | interface |
 | `SignedUpload`                        | interface |
 | `SignedUploadUrlOptions`              | interface |
 | `SignedUrlOptions`                    | interface |

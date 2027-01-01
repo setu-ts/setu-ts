@@ -24,6 +24,7 @@ export const DEFAULT_SECRETS_REQUEST_TIMEOUT_MS = 5000;
 /** gRPC status codes that mean the backend did not answer. */
 const GRPC_UNAVAILABLE = 14;
 const GRPC_DEADLINE_EXCEEDED = 4;
+const GRPC_RESOURCE_EXHAUSTED = 8;
 
 /** HTTP status a store answers when one client asks faster than its quota allows. */
 const HTTP_TOO_MANY_REQUESTS = 429;
@@ -116,7 +117,7 @@ export function answerOf(
 /**
  * Reports whether a rejection means the backend cannot serve the call now:
  * it did not answer, or it put the call off (`5xx`, `429`, AWS
- * `ThrottlingException`).
+ * `ThrottlingException`, gRPC `RESOURCE_EXHAUSTED`).
  *
  * @param error - The rejection
  * @returns `true` for an outage
@@ -127,7 +128,11 @@ export function isSecretsOutage(error: unknown): boolean {
   const answer = answerOf(error);
   if (answer === undefined) return false;
   if (answer.kind === 'http') return answer.code >= 500 || answer.code === HTTP_TOO_MANY_REQUESTS;
-  return answer.code === GRPC_UNAVAILABLE || answer.code === GRPC_DEADLINE_EXCEEDED;
+  return (
+    answer.code === GRPC_UNAVAILABLE ||
+    answer.code === GRPC_DEADLINE_EXCEEDED ||
+    answer.code === GRPC_RESOURCE_EXHAUSTED
+  );
 }
 
 /**

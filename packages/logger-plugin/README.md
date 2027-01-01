@@ -142,11 +142,11 @@ request whose client left before the response (its signal aborted) as `status: 4
 is logged `500`, as the client gets it. The line of an answer that is no stream is written before
 the adapter sends anything, so a client that leaves later is logged with the real status. On Deno
 the first read of `request.signal` prints Deno's own notice once per process ("Deno.serve:
-request.signal aborts on successful responses (legacy behavior)…"); request logging reads it, so the
-notice now appears in any Deno application that logs requests. Run Deno with
-`--unstable-no-legacy-abort` to remove it: Deno still aborts the signal when a client disconnects
-before the response (measured on Deno 2.9.6), which is all the logger and the kernel rely on.
-Durations use the monotonic clock (`runtime.hrtime()`), never a wall-clock epoch.
+request.signal aborts on successful responses (legacy behavior)…"); request logging, metrics and
+telemetry read it, so the notice appears in any Deno application that uses one of them. Run Deno
+with `--unstable-no-legacy-abort` to remove it: Deno still aborts the signal when a client
+disconnects before the response (measured on Deno 2.9.6), which is all the logger and the kernel
+rely on. Durations use the monotonic clock (`runtime.hrtime()`), never a wall-clock epoch.
 
 An answer that is a stream gets its `request completed` line when the body ends, with
 `aborted: true` when the client left and `failed: true` when the body broke. A `HEAD` request on

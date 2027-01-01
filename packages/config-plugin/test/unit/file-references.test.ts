@@ -110,22 +110,27 @@ const preloadFile = ['SETU_HOST=local', ...PRELOAD_CASES.map(({ line }) => line)
 const preloadPlatforms = ['node', 'deno', 'bun'] as const satisfies readonly RuntimePlatform[];
 
 describe('runtime dotenv preloading', () => {
-  it.each(preloadPlatforms)('expands the file text recognised by %s', async (platform) => {
-    const observed = Object.fromEntries(
-      PRELOAD_CASES.map((entry) => [preloadKey(entry.line), entry[platform]]),
-    );
-    const config = await loadConfig(
-      createRuntime({
-        platform,
-        env: { SETU_HOST: 'local', ...observed },
-        fs: createFakeFileSystem({ '.env': preloadFile }),
-      }),
-      { envFilePath: '.env' },
-    );
-    for (const entry of PRELOAD_CASES) {
-      expect(config.get(preloadKey(entry.line)), entry.line).toBe(entry.value);
-    }
-  });
+  it.each(preloadPlatforms)(
+    'gives whole values for what %s read from the file',
+    async (platform) => {
+      const observed = Object.fromEntries(
+        PRELOAD_CASES.map((entry) => [preloadKey(entry.line), entry[platform]]),
+      );
+      const config = await loadConfig(
+        createRuntime({
+          platform,
+          env: { SETU_HOST: 'local', ...observed },
+          fs: createFakeFileSystem({ '.env': preloadFile }),
+        }),
+        { envFilePath: '.env' },
+      );
+      for (const entry of PRELOAD_CASES) {
+        // Deno and Bun fill the references in themselves, so their value stands.
+        const expected = platform === 'node' ? entry.value : entry[platform];
+        expect(config.get(preloadKey(entry.line)), entry.line).toBe(expected);
+      }
+    },
+  );
 
   it('matches the values read by Node with --env-file', async () => {
     await mkdir('.tmp', { recursive: true });

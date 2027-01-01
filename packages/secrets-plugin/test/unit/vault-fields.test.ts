@@ -330,7 +330,7 @@ describe('Vault set keeps the other fields', () => {
     await provider.connect();
     const error = await provider.get('db/main').catch((error: unknown) => error);
     expect((error as Error).message).toBe(
-      "Vault read for db/main: item has no field value; name one with '#value'",
+      "Vault read for db/main: item has no field value; name the one to read with '#<field>'",
     );
     expect((error as Error).message).not.toContain('other');
     expect((error as Error).message).not.toContain('hidden-value');
@@ -519,7 +519,7 @@ describe('Vault one field of a secret', () => {
     );
     await provider.connect();
     await expect(provider.get('db/main')).rejects.toThrow(
-      "Vault read for db/main: item has no field value; name one with '#value'",
+      "Vault read for db/main: item has no field value; name the one to read with '#<field>'",
     );
   });
 

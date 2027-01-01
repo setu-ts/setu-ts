@@ -1344,7 +1344,6 @@ export class OpenApiGenerator {
               );
             }
           }
-          const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
           const shown = answering.get(`${route.method} ${openApiPath}`);
           if (shown !== undefined && namedParts(shown) > namedParts(route.path)) {
             this.#warn(
@@ -1354,6 +1353,7 @@ export class OpenApiGenerator {
             );
             continue;
           }
+          const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
           // Another pattern can already be documented here: one that joined this
           // path, or `/files/:wildcard` beside `/files/*`. The first one stays.
           if (item[method] !== undefined) {

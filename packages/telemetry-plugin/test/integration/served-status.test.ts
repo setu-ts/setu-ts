@@ -94,7 +94,11 @@ function createRecordingHost(): { host: TracerHost; recorded: RecordedSpan[] } {
 }
 
 /** An app with the telemetry middleware on a recording host. */
-async function start(host: TracerHost, beforeStart?: (app: IKernelApplication) => void) {
+async function start(
+  host: TracerHost,
+  beforeStart?: (app: IKernelApplication) => void,
+  options?: Parameters<IKernelApplication['start']>[0],
+) {
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
@@ -130,7 +134,7 @@ async function start(host: TracerHost, beforeStart?: (app: IKernelApplication) =
       ctx.services.register(CAPABILITIES.WEBSOCKET, service);
     },
   });
-  await app.start();
+  await app.start(options);
   return app;
 }
 
@@ -239,6 +243,23 @@ describe('the request span of the served status (real kernel app)', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('ends the span of a stream that is still open before the exporter shuts down', async () => {
+    const { host, recorded } = createRecordingHost();
+    let endedAtShutdown: number | undefined;
+    host.shutdown = () => {
+      endedAtShutdown = recorded[0]?.endedAt;
+      return Promise.resolve();
+    };
+    const app = await start(host, undefined, { drainTimeoutMs: 50 });
+    app.router.get('/events', (ctx) => ctx.response.stream(new ReadableStream<Uint8Array>({})));
+    const answer = await app.fetch(new Request('http://localhost/events'));
+    expect(recorded[0]!.endedAt).toBeUndefined();
+    await app.stop();
+    expect(endedAtShutdown).toBeDefined();
+    expect(recorded[0]!.statusCode).not.toBe(STATUS.error);
+    await answer.body?.cancel().catch(() => undefined);
   });
 
   it('marks a streamed body that broke an error, and ends its span once it failed', async () => {

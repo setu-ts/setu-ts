@@ -433,6 +433,27 @@ it('exposes a named Zod root while retaining the definitions its fields use', ()
   });
 });
 
+it('accepts a named query and a named body on one route, and keeps a root that names itself', () => {
+  const query = z.object({ page: z.string() }).meta({ id: 'ToolQuery' });
+  const body = z.object({ name: z.string() }).meta({ id: 'ToolBody' });
+  const input = mergeInput(
+    '/',
+    new Map<string, unknown>([
+      ['query', query],
+      ['body', body],
+    ]),
+  );
+  expect(JSON.stringify(input)).toContain('"page"');
+  expect(JSON.stringify(input)).toContain('"name"');
+  const itself = {
+    toJSONSchema: () => ({
+      $ref: '#/$defs/Node',
+      $defs: { Node: { type: 'object', properties: { next: { $ref: '#/$defs/Node' } } } },
+    }),
+  };
+  expect(toJsonSchema(itself, 'input')).toMatchObject({ $defs: { Node: { type: 'object' } } });
+});
+
 it('leaves a schema with an external reference for the object check to refuse', () => {
   const remote = { toJSONSchema: () => ({ $ref: 'https://example.test/schema' }) };
   expect(toJsonSchema(remote, 'input')).toEqual({ $ref: 'https://example.test/schema' });

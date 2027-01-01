@@ -378,7 +378,8 @@ export class CacheService implements ICacheService {
    * - After `joinTimeoutMs` without a result, one waiting caller starts another load. The first
    *   successful load answers every caller. When the latest load still has no answer from the
    *   store, the next load runs without the store.
-   * - If every running load fails, the last failure reaches the waiting callers. When that
+   * - A caller whose own load fails gets that error at once. When the newest load fails, its error
+   *   reaches every caller that only waited. When that
    *   caller was cancelled, one of the others loads for all; when that
    *   one was cancelled too, each of the rest loads for itself. A loader tells of it with an
    *   `AbortError` or a text, thrown or as a `cause`. For its own time limit it should therefore

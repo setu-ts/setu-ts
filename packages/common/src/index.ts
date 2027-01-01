@@ -1009,6 +1009,7 @@ export type {
   ISession,
   ISessionService,
   ISessionStore,
+  SessionWriteOptions,
   SessionData,
   SessionPersistence,
   SessionView,

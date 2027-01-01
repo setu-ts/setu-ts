@@ -369,9 +369,10 @@ request served elsewhere, and a revoked session can be used there for that long.
 under `cacheMiddleware` has the same delay for replayed entries.
 
 KV also refuses a second write to one key within a second. `KvSessionStore` then waits 1.1 seconds
-and tries once more. The write answers `503` if another write or a delete cancels the retry, or if
-KV refuses the retry. Pass runtime services as the clock to enable retries. KV has no conditional
-write, so concurrent session updates can still overwrite one another.
+and tries once more. The write answers `503` if KV refuses the retry, or if another write or a
+delete cancels the retry of a changed session; one that only extends the lifetime ends quietly. Pass
+runtime services as the clock to enable retries. KV has no conditional write, so concurrent session
+updates can still overwrite one another.
 
 **Use `DurableObjectSessionStore` where a logout must hold everywhere at once**, or where one
 session is written often. It keeps one Durable Object per session:

@@ -97,4 +97,29 @@ describe('the HTTP series', () => {
       await app.stop();
     }
   });
+
+  it('count a body that breaks while the client is slow to read', async () => {
+    const { app, get, labels, active, errors } = await start();
+    try {
+      app.router.get('/stalled', (ctx) =>
+        ctx.response.stream(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([97]));
+              setTimeout(() => controller.error(new Error('source broke')), 20);
+            },
+          }),
+        ),
+      );
+      const answer = await get('/stalled');
+      expect(active.getValue()).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Nobody has read the body yet.
+      expect(active.getValue()).toBe(0);
+      expect(errors.getValue(labels('200', '/stalled'))).toBe(1);
+      await expect(answer.text()).rejects.toThrow('source broke');
+    } finally {
+      await app.stop();
+    }
+  });
 });

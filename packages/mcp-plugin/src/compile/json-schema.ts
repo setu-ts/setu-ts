@@ -33,6 +33,13 @@ export function toJsonSchema(schema: unknown, io: 'input' | 'output'): JsonSchem
       if (isRecord(root)) {
         const document = { ...result };
         delete document.$ref;
+        // A root nothing else points to would only clash with another source's definitions.
+        const others = { ...result.$defs };
+        delete others[key];
+        if (!JSON.stringify([root, others]).includes(JSON.stringify(result.$ref))) {
+          if (Object.keys(others).length === 0) delete document.$defs;
+          else document.$defs = others;
+        }
         return { ...root, ...document };
       }
     }

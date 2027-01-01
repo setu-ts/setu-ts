@@ -133,6 +133,22 @@ describe('the detached reset delivery log', () => {
     });
   });
 
+  it('hides an address whose domain the mail service writes in Punycode', async () => {
+    const logger = recordingLogger();
+    const email = 'anna@b\u00fccher.example';
+    const flows = build(
+      failingMailer(() => new Error(`refused anna@xn--bcher-kva.example and ${email}`)),
+      directory({ ...ALICE, email }),
+      logger,
+    );
+    await flows.requestPasswordReset(email);
+    await flows.drain();
+    expect(logger.lines[0]!.metadata).toEqual({
+      stage: 'send',
+      error: 'Error: refused <hidden> and <hidden>',
+    });
+  });
+
   it('a directory outage during the lookup keeps the cause-free line', async () => {
     const logger = recordingLogger();
     const flows = build(

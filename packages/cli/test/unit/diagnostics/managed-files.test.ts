@@ -277,3 +277,17 @@ it('charges the budget for both inputs together or not at all', async () => {
   });
   expect(small.usedBytes).toBe(0);
 });
+
+it('sees lines swapped between a getter and its setter', async () => {
+  const expected = `export const box = {
+  get value() {
+    one();
+  },
+  set value(next) {
+    two();
+  },
+};
+`;
+  const actual = expected.replace('one()', 'x()').replace('two()', 'one()').replace('x()', 'two()');
+  expect((await compareManagedFiles(actual, expected, budget())).kind).not.toBe('same');
+});
