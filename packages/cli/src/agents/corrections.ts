@@ -37,9 +37,9 @@ export const CORRECTIONS: readonly ICorrection[] = [
     packages: ['auth-plugin', 'react-router-plugin'],
     importsFrom: 'auth-plugin',
     applies: (f) => hasPackage(f, 'auth-plugin') && hasPackage(f, 'react-router-plugin'),
-    wrong: 'a `Map` of attempt times kept in a service or page action',
+    wrong: 'a `Map` of attempt times in a service or action',
     right:
-      "const pagePolicies: Record<string, PagePolicy> = { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })] } };",
+      "reactRouter: { pagePolicies: { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => getSession(ctx).get<string>('userEmail') ?? defaultRateLimitKey(ctx) })] } } }",
   },
   {
     id: 'rate-limit',
@@ -49,9 +49,9 @@ export const CORRECTIONS: readonly ICorrection[] = [
       hasPackage(f, 'auth-plugin') &&
       !hasPackage(f, 'react-router-plugin') &&
       f.runtime !== 'cloudflare-workers',
-    wrong: 'a `Map` of attempt times kept in a service or page action',
+    wrong: 'a `Map` of attempt times in a service or action',
     right:
-      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })], handler };",
+      'const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };',
   },
   {
     // Each isolate counts in its own memory; a Durable Object counts for all of them.
@@ -62,25 +62,25 @@ export const CORRECTIONS: readonly ICorrection[] = [
       hasPackage(f, 'auth-plugin') &&
       !hasPackage(f, 'react-router-plugin') &&
       f.runtime === 'cloudflare-workers',
-    wrong: 'a `Map` of attempt times kept in a service or page action',
+    wrong: 'a `Map` of attempt times in a service or action',
     right:
-      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store: new DurableObjectRateLimitStore(env.RATE_LIMITS, runtime, { namespace: '<project>' }), keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })], handler };",
+      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store: new DurableObjectRateLimitStore(env.RATE_LIMITS, runtime, { namespace: '<project>' }) })], handler };",
   },
   {
     id: 'upload',
     packages: ['storage-plugin', 'react-router-plugin'],
     importsFrom: 'storage-plugin',
     applies: (f) => hasPackage(f, 'storage-plugin') && hasPackage(f, 'react-router-plugin'),
-    wrong: 'hand-written size and type checks on a form file',
+    wrong: 'hand-written size and type checks',
     right:
-      "const pagePolicies: Record<string, PagePolicy> = { 'routes/_app/upload._index': { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
+      "reactRouter: { pagePolicies: { 'routes/_app/upload._index': { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png'] })] } } }",
   },
   {
     id: 'upload',
     packages: ['storage-plugin'],
     importsFrom: 'storage-plugin',
     applies: (f) => hasPackage(f, 'storage-plugin') && !hasPackage(f, 'react-router-plugin'),
-    wrong: 'hand-written size and type checks on a form file',
+    wrong: 'hand-written size and type checks',
     right:
       "const upload: RouteDefinition = { maxBodyBytes: 6 * 1024 * 1024, middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };",
   },
@@ -88,14 +88,14 @@ export const CORRECTIONS: readonly ICorrection[] = [
     id: 'module-cache',
     packages: ['cache-plugin'],
     applies: (f) => hasPackage(f, 'cache-plugin'),
-    wrong: 'a module-level `Map` used as a cache',
+    wrong: 'a module-level `Map` as a cache',
     right: 'const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);',
   },
   {
     id: 'module-cache',
     packages: ['cache-plugin'],
     applies: (f) => !hasPackage(f, 'cache-plugin') && f.runtime !== 'cloudflare-workers',
-    wrong: 'a module-level `Map` used as a cache',
+    wrong: 'a module-level `Map` as a cache',
     right: 'setu add cache',
   },
   {
@@ -105,7 +105,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
     packages: ['cloudflare-plugin'],
     importsFrom: 'cloudflare-plugin',
     applies: (f) => !hasPackage(f, 'cache-plugin') && f.runtime === 'cloudflare-workers',
-    wrong: 'a module-level `Map` used as a cache',
+    wrong: 'a module-level `Map` as a cache',
     right: "CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })",
   },
   {

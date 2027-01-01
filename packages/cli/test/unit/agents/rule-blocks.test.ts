@@ -12,10 +12,6 @@ import {
 } from '../../../../../test/fixtures/snippets/agent-card-checks.ts';
 
 describe('composition-specific rule blocks', () => {
-  it('tells agents to run setu sync after renaming or removing an export', () => {
-    const rule = RULE_BLOCKS.find((entry) => entry.id === 'generate')!;
-    expect(rule.text).toContain('Renamed or removed an export? setu sync.');
-  });
   it('V12-30 gives error-factory advice only with a direct exceptions dependency', () => {
     const rule = RULE_BLOCKS.find((entry) => entry.id === 'errors')!;
     expect(rule.applies(agentFacts())).toBe(false);
@@ -215,20 +211,14 @@ describe('composition-specific rule blocks', () => {
       ).toEqual([]);
     }
   });
-  it('keys the rate-limit recipe by a route id and a session keyGenerator', () => {
-    // A pagePolicies key must be a route id, and the template's sign-in sets
-    // no principal, so the limiter needs a keyGenerator that reads the
-    // session's userEmail instead of sharing one limit by client address.
-    const rateLimits = CORRECTIONS.filter((entry) => entry.id === 'rate-limit');
-    expect(rateLimits).toHaveLength(3);
-    for (const entry of rateLimits) {
-      expect(entry.right).toContain('keyGenerator');
-      expect(entry.right).toContain("get<string>('userEmail')");
-      expect(entry.right).toContain('defaultRateLimitKey(ctx)');
-    }
-    expect(rateLimits.find((entry) => entry.right.includes('pagePolicies'))!.right).toContain(
-      "'routes/_app/invite._index'",
-    );
+  it('keys the page rate limit by a route id and the signed-in email', () => {
+    // The template's sign-in sets no user, so the default key is the client address.
+    const page = CORRECTIONS.find(
+      (entry) => entry.id === 'rate-limit' && entry.right.includes('pagePolicies'),
+    )!;
+    expect(page.right).toContain("'routes/_app/invite._index'");
+    expect(page.right).toContain("get<string>('userEmail')");
+    expect(page.right).toContain('defaultRateLimitKey(ctx)');
     const upload = CORRECTIONS.find(
       (entry) => entry.id === 'upload' && entry.right.includes('pagePolicies'),
     )!;

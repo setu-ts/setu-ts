@@ -309,13 +309,8 @@ export async function startTestServer(): Promise<
   try {
     ({ url } = await harness.listen());
   } catch (error) {
-    // The Worker failed to start: show its log before the failure propagates,
-    // so a test says why rather than only that the server never answered.
-    try {
-      await harness.debug();
-    } catch {
-      // The log is a diagnostic only; the start failure is the error to report.
-    }
+    // Show the Worker's log, so the test says why it did not start.
+    harness.debug();
     throw error;
   }${
     secrets

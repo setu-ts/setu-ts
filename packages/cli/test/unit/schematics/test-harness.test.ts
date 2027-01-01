@@ -192,7 +192,7 @@ describe('generated Workers test server', () => {
     expect(server).toContain('({ url } = await harness.listen());');
     // A Worker that fails to start shows its log before the failure propagates;
     // a started Worker never prints it.
-    expect(server).toContain('await harness.debug();');
+    expect(server).toContain('harness.debug();');
     expect(server).toContain('baseUrl: url.origin');
     expect(server).toContain('await harness.close();');
     expect(server).not.toContain("from 'node:net'");

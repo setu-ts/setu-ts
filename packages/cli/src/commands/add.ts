@@ -3864,15 +3864,10 @@ const WEBSOCKET_CONNECTION_CALL =
 const TRANSACTIONAL_STORE_OPTION =
   'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }';
 
-/**
- * The note every transactional-store output carries: the store reads the
- * default `Idempotency` entity, so the application does not start until its
- * table exists. Printed, never written: the table belongs to the project.
- */
+/** Printed with the transactional store: the application starts only once its table exists. */
 const TRANSACTIONAL_STORE_ENTITY_NOTE =
-  '  The transactional store uses the default `Idempotency` entity: create its table before starting, per the Tier-C idempotency store schema: ' +
-  siteUrl('docs/database-stores/#tier-c-idempotency-store') +
-  '.';
+  '  Before you start, create the table of its `Idempotency` entity: ' +
+  siteUrl('docs/database-stores/#tier-c-idempotency-store');
 
 /** The transactional idempotency registration, as one whole call. */
 const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
@@ -4599,11 +4594,7 @@ async function askOpenChoices(
     packages.includes('session-plugin') && flags.remember === undefined && !workers
       ? await rememberOfferings(deps, dir)
       : [];
-  // The memory vector store's length is a number rather than a value from
-  // the table, so it is asked beside the table's own questions, like the
-  // remember lifetime. Only the memory adapter takes it: whether an
-  // `--adapter` answer names qdrant or pgvector is judged after the
-  // questions below, and Workers takes no dimensions at all.
+  // Only the memory adapter takes a length; the adapter is known after the questions below.
   const askDimensions =
     packages.includes('vector-store-plugin') && flags.dimensions === undefined && !workers;
   // Nothing to ask: skip the dry run, which would plan every package twice.
@@ -7206,9 +7197,9 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
-    // Tests read only `.env.test`: without a test address they fall back to
-    // the local default and write into the development database.
+    // Without an address in `.env.test`, tests write to the development database.
     if (
+      testDefault !== undefined &&
       runtime !== 'cloudflare-workers' &&
       (await planTestSecrets(deps, {
         dir,
@@ -8259,7 +8250,7 @@ async function addOne(
     }
     if (bare === 'telemetry-plugin')
       deps.log(
-        "  As written it has no exporter, so it records nothing (noop mode): pass exporter: 'otlp' with the OpenTelemetry SDK peers to send spans.",
+        "  It records nothing until you pass an exporter, for example exporter: 'otlp' with the OpenTelemetry SDK packages.",
       );
     if (bare === 'cloudflare-plugin') {
       if (configWired) {

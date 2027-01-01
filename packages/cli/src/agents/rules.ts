@@ -44,7 +44,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'generate',
     packages: [],
     applies: () => true,
-    text: 'Use setu generate, then edit; follow its guidance. Route or page middleware: `setu generate policy <name>`. Named route changed: setu types. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync. Renamed or removed an export? setu sync.',
+    text: 'Use setu generate, then edit; follow its guidance. Route or page middleware: `setu generate policy <name>`. Named route changed: setu types. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
   },
   {
     id: 'services',
