@@ -18,7 +18,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { serializeError, upgradeIntentOf } from '@setu-ts/common';
+import { isWebSocketUpgradeRequest, serializeError, upgradeIntentOf } from '@setu-ts/common';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
@@ -29,7 +29,11 @@ import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { finishUpgradeRequest, refuseWebSocket } from '../shared/websocket-upgrade.ts';
-import { refuseHandshakeHeaders, WS_VERSION_RULE } from '../shared/handshake-headers.ts';
+import {
+  isWebSocketHandshakeMethod,
+  refuseHandshakeHeaders,
+  WS_VERSION_RULE,
+} from '../shared/handshake-headers.ts';
 
 import type { DenoWebSocketUpgrade } from './deno-ws-upgrader.ts';
 import { bindDenoSocketToSink } from './deno-ws-upgrader.ts';
@@ -316,6 +320,11 @@ export class DenoHttpServerHandle {
         const response = refuseRequest(this.#reportError, refused);
         if (this.#draining) response.headers.set('connection', 'close');
         return response;
+      }
+      if (this.#upgrades.hasRouter && isWebSocketUpgradeRequest(request.headers)) {
+        if (!isWebSocketHandshakeMethod(request.method)) return new Response(null, { status: 400 });
+        // Deno starts tracking disconnection when the signal is first read.
+        void request.signal;
       }
       const frameworkRequest =
         info === undefined

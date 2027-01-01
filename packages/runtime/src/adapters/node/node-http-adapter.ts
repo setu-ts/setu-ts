@@ -25,6 +25,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
+import { isWebSocketHandshakeMethod } from '../shared/handshake-headers.ts';
 import {
   isWebSocketUpgradeRequest,
   OptionalDependencyUnavailableError,
@@ -744,7 +745,7 @@ export class NodeHttpServerHandle {
     // A WebSocket handshake is a GET (RFC 6455 §4.1). Another protocol's
     // upgrade (h2c, say) also arrives here once a router is installed, and
     // keeps its method.
-    if (request.method !== 'GET' && isWebSocketUpgradeRequest(request.headers)) {
+    if (!isWebSocketHandshakeMethod(request.method) && isWebSocketUpgradeRequest(request.headers)) {
       rejectRawUpgrade(socket, 400);
       return;
     }
