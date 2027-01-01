@@ -1,6 +1,7 @@
 # Milestone 154 — Generated projects and project pages (`@setu-ts/cli`)
 
-> **Status:** Planning; decisions D1–D6 wait for the maintainer. Branch:
+> **Status:** Approved; D1–D6 decided as recommended by the maintainer on 2027-01-01. 154a and 154b
+> ship in `0.15.0`; the benchmark (154c) follows that release. Branch:
 > `feat/m154-generated-projects`. `main` is protected. Base: `b0642e6b2`. Building starts after
 > `fix/public-names-and-exports` has merged, and after the maintainer names who implements each
 > piece.
@@ -75,6 +76,21 @@ the full CI matrix. Sign-in is separate because it alone crosses a trust boundar
 | Drizzle itself (0.45, probed 2027-01-01)  | `drizzle-orm`, `drizzle-kit` 0.31.11                                                   | `is(value, Table)` is true for tables only, not enums, relations or views; `generate` on an empty schema exits 0 and writes no SQL |
 | Prisma itself (7.10.1, probed 2027-01-01) | `prisma`                                                                               | `generate` on a schema without models exits 0, but the client is generated code a fresh clone lacks until `db:generate` has run    |
 
+### 1.1 Compared with `fix/public-names-and-exports`
+
+Read at `921ba0543` with `git show`, not merged. Nothing this plan uses is renamed or removed there,
+and the branch does not touch `packages/cli`, the password hasher or the close order.
+
+- `transactionTimeout` is now `transactionTimeoutMs`, and the old name throws a `TypeError`. The
+  generated `databaseOptions()` sets neither.
+- `DataSource` and `createDataSourceForEntity` are gone. New code uses `IDataSource` from
+  `@setu-ts/common` and `createDataSource`.
+- Account flows take `tenantId` in place of `tenant`. The generated sign-in does not use them.
+- `rateLimitMiddleware` keeps `windowMs` and `max`. `DatabasePlugin` still drops an option that is
+  not named in `carry(…)`, so `onClose` needs its line there.
+- Lines that move: `drizzle-adapter.ts` `:521` → `:526`, `:1048` → `:1041`, `:612` → `:617`;
+  `database-plugin.ts` `:596` → `:597`, `:690` → `:701`; the upgrade guide's `W009`–`W012` steps.
+
 ## 2. Committed-doc conflicts — resolved here, shipped as named doc deliverables
 
 | #   | Conflict                                                                                               | Resolution (picked side)                                          | Doc deliverable (same PR)                        |
@@ -86,8 +102,8 @@ the full CI matrix. Sign-in is separate because it alone crosses a trust boundar
 
 ## 3. Design decisions
 
-Each decision states the recommended choice. The ones marked **(D1)** to **(D6)** are with the
-maintainer; a different answer changes the section before building starts.
+Each decision states the chosen design. The maintainer decided **(D1)** to **(D6)** on 2027-01-01,
+each as recommended.
 
 ### 3.1 Database files from `setu add database --type drizzle` (D3)
 
@@ -195,6 +211,11 @@ maintainer; a different answer changes the section before building starts.
 - **Under `--strict`** it fails, like every other warning. Such a call always throws on Drizzle, so
   the finding is a real fault and not a matter of taste. The generated `check` script does not use
   `--strict`. An upgrade step says what to do, and `.setu-ts/check.json` can silence it.
+- **Precedent:** Django's checks separate the two levels in the same way. A message below `ERROR` is
+  reported and can be silenced, and only `ERROR` stops a command
+  ([system check framework](https://docs.djangoproject.com/en/5.2/ref/checks/));
+  `check --fail-level` defaults to `ERROR` and can be set to `WARNING`
+  ([django-admin](https://docs.djangoproject.com/en/5.2/ref/django-admin/)).
 - **The second finding is left out:** generated projects cannot miss a table (§3.2), and in a
   hand-written map a missing table can be deliberate, for example when it is read only through
   Drizzle itself. A wrong name is reported from the side that fails.
@@ -209,7 +230,7 @@ maintainer; a different answer changes the section before building starts.
   Missing functions stay in the roadmap. Security problems are never listed before their fix is
   released; the page links `SECURITY.md`.
 - The release session updates it: a step in `docs/releasing.md`, and a check in `release:verify`
-  that the page names the version being released.
+  that the page names the version being released. Its first version is written for `0.15.0`.
 - **Test home:** `test/unit/verify-release.test.ts`.
 
 ### 3.8 Coding-agent benchmark (D6, part 154c)
@@ -220,8 +241,13 @@ maintainer; a different answer changes the section before building starts.
   repository, with a fixed task text and no access to the tests. Before counting a result, the tests
   must fail on the untouched project and pass on a known solution.
 - **Comparison:** the same project with and without its `AGENTS.md`. No other framework is measured.
+  Next.js published the same comparison in its
+  [earlier public suite](https://nextjs.org/evals/agents-md), whose
+  [repository](https://github.com/vercel/next-evals-oss) says that the strongest models reached 100%
+  on those small tasks and that a harder suite replaced it.
 - **First set:** the five X112 features as one task, two models, both conditions, five runs each: 20
-  runs.
+  runs. All X112 runs already passed every test, so the tasks are made harder first, until a trial
+  run without `AGENTS.md` fails some of them.
 - **Cost, from X112's recorded runs:** $0.24 to $0.32 for a Haiku 5.5 run and $0.66 for a Sonnet 5.5
   run, in about 3 to 6 minutes. Twenty runs come to about $10 and one to two hours one after
   another. Newer models or larger tasks change that, so each set gets a spending limit first.
@@ -322,8 +348,9 @@ through `user:add`, and the refusal to replace an edited file.
 
 ## 8. Risks & mitigations
 
-- `fix/public-names-and-exports` renames options and edits CLI templates → build after it merges,
-  and re-check §1 against the merged tree.
+- `fix/public-names-and-exports` changes the same database files → build after it merges. §1.1 has
+  the comparison; repeat it if the branch changes again.
+- `0.15.0` waits for both parts → 154a does not wait for 154b, and each has its own exercises (§10).
 - A registered database makes `/ready` report unavailable until PostgreSQL runs → the command
   already prints how to start it; the boot gate checks that the application itself starts without
   it.
@@ -343,3 +370,118 @@ through `user:add`, and the refusal to replace an edited file.
   comment.
 - Emptying tables or a transaction per test for an application's own tests.
 - Shared stores for auth, and everything on queues, scheduler, cache and messaging: M153.
+
+## 10. Smoke exercises
+
+These run in the second complete run before `0.15.0`, on a local build of `develop` that holds 154a
+and 154b. The register numbers them. All run under the register's own rules: scaffold with the CLI
+first, real backends, answers read from a socket, and a control that gives the other result for
+every green.
+
+**Backends:** throwaway containers from the `postgres:16-alpine` image, SQLite files, and a Chromium
+build; the image and the browser are already on the machine. **Downloads:** close to none for
+packages while the run's package cache is warm; a package version released since then is fetched
+once. No image and no browser is pulled.
+
+| Exercise | Part | Runtimes                                          | Databases                                     |
+| -------- | ---- | ------------------------------------------------- | --------------------------------------------- |
+| S1       | 154a | Node, Bun, Deno; Workers for the unchanged output | PostgreSQL and SQLite                         |
+| S2       | 154a | Node; the pages once more on Bun and Deno         | The module's own store; PostgreSQL for counts |
+| S3       | 154a | Node (the check reads files and starts nothing)   | PostgreSQL, for the calls that must fail      |
+| S4       | 154b | Node; steps 1 and 2 once more on Bun and Deno     | PostgreSQL; SQLite for steps 1 and 2          |
+| S5       | 154b | Node, two processes behind a proxy for one step   | PostgreSQL                                    |
+
+### S1 — from an empty folder to a stored row · `cli` × `database`
+
+**Question.** Does `setu add database --type drizzle` leave a project that starts, migrates, stores
+and stops cleanly, with no wiring by hand?
+
+1. For a full-stack and a REST project on each runtime: scaffold, add the database, install, format,
+   lint, type-check, `setu check --strict`, build, start. **Proof:** all exit 0 with an empty
+   schema. Control: remove the registration, and `setu check` names `setu.W006`.
+2. Export one table and one enum from `schema.ts`, and edit no other file. Generate and run the
+   migration, write a row through `getRepository`, restart, read it back with `psql`. **Proof:** the
+   row is there. Control: a name that is not exported fails and is named.
+3. Stop the application while a query runs, and again when idle. **Proof:** the process ends by
+   itself, `pg_stat_activity` shows no connection of it, and the query's request was answered.
+   Control: the same project without `onClose`.
+4. Start with PostgreSQL down, then start PostgreSQL; then stop it for a minute while the
+   application runs. **Proof:** `/ready` follows both ways and the process does not crash.
+5. Run the command in a project that already has a registration, one that has its own `schema.ts`,
+   one whose config it cannot edit, and a Workers project; then twice in a fresh one. **Proof:** no
+   existing file changes (compare hashes), and the printed steps lead to a working database when
+   they are followed. `--dry-run` lists exactly what the real run writes.
+
+### S2 — a module a visitor can use completely · `cli` × `react-router` × `session`
+
+**Question.** Can a signed-in visitor create, read, change and delete a record, in a browser and
+without JavaScript, and can nobody else?
+
+1. `setu g module` with a string, a number, a boolean and one optional field of each, `--page` and
+   `--page --api`. In Chromium, once with JavaScript off: create, list, open, edit, clear the
+   optional fields, untick the boolean, delete. **Proof:** each value is read back from a new page
+   load.
+2. Signed out, with a session but no CSRF token, with an unknown id, and with a record deleted in
+   another tab. **Proof:** redirect to `/login`, 403, 404 and 404; the record count is unchanged.
+3. Restrict the delete page and then the edit page with one `pagePolicies` entry each, using the
+   route id from the generated comment. **Proof:** a second user gets 403 on that page alone.
+   Control: without the entry the same request succeeds.
+4. Delete the edit route file. **Proof:** the project type-checks and builds, and the address
+   answers 404. Any link that still points there is a finding.
+5. Put the module on PostgreSQL as the guide says, then run the generated tests of a full-stack and
+   a REST project twice, and once with a failing assertion added. **Proof:** the row count is the
+   same before and after all three runs. Control: a module generated by `0.14.1` leaves rows.
+6. Axe on the three pages, in light and dark. **Proof:** no serious finding.
+
+### S3 — an old project meets the new CLI · `cli` × `setu check`
+
+**Question.** Does upgrading change nothing by itself, and is the new warning always right?
+
+1. Scaffold full-stack, REST and workspace projects with `0.14.1` from npm, each with a database,
+   auth and a module with a page. Move them to the new build by the upgrade guide. **Proof:** no
+   file changes except those a named upgrade step changes, and their own tests pass.
+2. Write one table of `getRepository` calls: a wrong name, a wrong letter case, a correct name, a
+   name in a variable, one in a test file, two databases, a spread in the table map, a schema split
+   over files, and a file over the reader's limit. Run each call too. **Proof:** `setu.W013` appears
+   only for calls that fail when run, with the right file and line.
+3. `setu check`, `--strict`, `--json` and a silence entry for one finding. **Proof:** exit codes 0,
+   1, 0 and 0, and the repair text leads to a clean check.
+4. Read the known-issues page as a user of `0.14.1`. **Proof:** it names the right release, every
+   way out in it works when followed, and the README and the website link to it.
+
+### S4 — real sign-in with one command · `cli` × `auth` × `database`
+
+**Question.** Does `setu add auth --sign-in` give working sign-in that the application can extend?
+
+1. In the project of S1: run the command, migrate, `user:add`, start, sign in, use a module page and
+   an `/api` route, sign out. **Proof:** both are refused before and after, and allowed in between;
+   the generated tests pass. Control: a wrong password signs nobody in.
+2. `user:add` with the password from the prompt and from standard input, for an existing email, in
+   other letter case, and with the database down. **Proof:** one user per address, clear errors with
+   a non-zero exit, and no password in the process list, the shell history or the output.
+3. Edit each of the seven files in turn, then run the command. **Proof:** nothing is written, the
+   file is named, and following the guide by hand works. Without the database files the missing
+   command is named. A second run changes nothing. `--dry-run` matches the run.
+4. Add a `name` column and a role to the user table, a registration page and a password rule, as an
+   application would. **Proof:** no generated framework call has to change; each one that must is a
+   finding.
+
+### S5 — somebody attacks the generated sign-in · `auth` × `session` × `http-security`
+
+**Question.** Is the generated code safe as it comes, before its developer changes anything?
+
+1. An unknown email and a wrong password, 200 of each in mixed order. **Proof:** same status, body
+   and headers, and no usable difference in the median time. Control: a variant that skips the hash
+   for an unknown email shows the difference.
+2. A session id set before sign-in, sign-in and sign-out without a CSRF token and from another site,
+   `returnTo` with a foreign address, and an old cookie after sign-out. **Proof:** the id changes,
+   the requests are refused, the redirect stays on the site, and the old cookie is dead.
+3. Attempts past the limit: direct, through a proxy with `TRUSTED_PROXIES` set, with a forged
+   `X-Forwarded-For`, and across two processes. **Proof:** 429 with a retry time, per client and not
+   per proxy. The limit counting per process is expected, and the guide must say so.
+4. Emails with spaces, capitals, non-ASCII letters, 10,000 characters and a zero character; an empty
+   and a 1 MB password. **Proof:** a 4xx or a refused sign-in, never a 500, and no password in a
+   log.
+5. PostgreSQL stopped during sign-in. **Proof:** 503, and not "wrong password".
+
+Order: S1, S2 and S3 can run side by side; S4 needs S1's project, S5 needs S4's.
