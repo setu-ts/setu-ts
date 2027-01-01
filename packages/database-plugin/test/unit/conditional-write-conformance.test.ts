@@ -82,6 +82,32 @@ describe('conditional adapter native error paths', () => {
 });
 describe('conditional writes conjoin key and predicate at every public data source', () => {
   for (const { name, make, unknown } of sources) {
+    if (
+      ['memory', 'mongodb', 'drizzle', 'prisma', 'drizzle-mysql', 'prisma-mysql'].includes(name)
+    ) {
+      it(`${name}: leaves undefined fields alone and clears fields with null`, async () => {
+        const source = make();
+        await source.create({ id: 'a', role: 'owner', name: 'kept', version: 1 });
+        expect(await source.update('a', { name: undefined, role: 'owner' })).toMatchObject({
+          name: 'kept',
+        });
+        if (name === 'memory' || name === 'mongodb') {
+          expect(await source.update('a', { name: undefined })).toMatchObject({ name: 'kept' });
+          expect(
+            await source.updateWhere!('a', { role: 'owner' }, { name: undefined }),
+          ).toMatchObject({ name: 'kept' });
+        }
+        expect(
+          await source.updateWhere!('a', { role: 'owner' }, { name: undefined, role: 'member' }),
+        ).toMatchObject({ name: 'kept' });
+        expect(await source.updateWhere!('a', { role: 'other' }, { name: undefined })).toBeNull();
+        const repo = new Repo(source);
+        await updateVersioned(repo, 'a', 1, { name: undefined });
+        expect(await source.findById('a')).toMatchObject({ name: 'kept', version: 2 });
+        await source.update('a', { name: null });
+        expect(await source.findById('a')).toMatchObject({ name: null });
+      });
+    }
     it(`${name}: matched, mismatched, missing and key-override rows`, async () => {
       const ds = make();
       await ds.create({ id: 'a', role: 'owner', name: 'old' });

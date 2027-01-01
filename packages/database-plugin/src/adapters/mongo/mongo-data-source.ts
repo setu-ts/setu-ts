@@ -271,7 +271,9 @@ export function createMongoDataSource(
       // may have carried over from a raw document. `toDriverDocument` used to
       // collapse the two by renaming, so dropping only the mapped name would
       // let a stray `_id` reach `$set` and be refused by the server.
-      const patch = { ...data };
+      const patch = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      );
       for (const col of target.primaryKey) {
         delete patch[col];
       }
@@ -328,7 +330,9 @@ export function createMongoDataSource(
       );
       const idFilter = await buildIdFilter(id, 'update');
       const filter = { $and: [idFilter, whereFilter] };
-      const patch = { ...data };
+      const patch = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      );
       for (const column of target.primaryKey) delete patch[column];
       delete patch._id;
       const result =

@@ -181,13 +181,16 @@ function makePrismaSource(
       }
     }
   };
+  // Prisma omits undefined values when building the driver request.
+  const defined = (data: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
   const update = client.user.update.bind(client.user);
   const remove = client.user.delete.bind(client.user);
   const updateMany = client.user.updateMany.bind(client.user);
   const deleteMany = client.user.deleteMany.bind(client.user);
   client.user.updateMany = async (args) => {
     validate(args.where);
-    return await updateMany(args);
+    return await updateMany({ ...args, data: defined(args.data) });
   };
   client.user.deleteMany = async (args) => {
     validate(args.where);
@@ -195,7 +198,7 @@ function makePrismaSource(
   };
   client.user.update = async (args) => {
     validate(args.where);
-    return await update(args);
+    return await update({ ...args, data: defined(args.data) });
   };
   client.user.delete = async (args) => {
     validate(args.where);

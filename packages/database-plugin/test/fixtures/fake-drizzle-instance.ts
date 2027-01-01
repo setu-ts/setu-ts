@@ -390,7 +390,10 @@ export function createFakeDrizzleInstance(): {
                   );
                   if (found !== undefined) {
                     const [key, existing] = found;
-                    const updated = { ...existing, ...data };
+                    const defined = Object.fromEntries(
+                      Object.entries(data).filter(([, value]) => value !== undefined),
+                    );
+                    const updated = { ...existing, ...defined };
                     store.records.set(key, updated);
                     return [{ ...updated }];
                   }

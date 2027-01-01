@@ -278,13 +278,15 @@ function duplicatesKey(
   return findRecordIndexForRecords(records, store, recordKey(store, record)) !== -1;
 }
 
-/** Preserve stored key types even when a route string and body number compare equal. */
+/** Keeps only defined updates to non-key columns. */
 function withoutKey(
   store: EntityStore,
   data: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
   return Object.fromEntries(
-    Object.entries(data).filter(([column]) => !store.primaryKey.includes(column)),
+    Object.entries(data).filter(
+      ([column, value]) => value !== undefined && !store.primaryKey.includes(column),
+    ),
   );
 }
 

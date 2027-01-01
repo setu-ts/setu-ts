@@ -194,6 +194,9 @@ Precondition field names must be non-empty and may not start with `$`, contain a
 | `select`  | `readonly FieldOf<Entity>[]`                           | Projected fields                                                                                                                                                              |
 | `cursor`  | `string`                                               | Continuation position for `findPage`                                                                                                                                          |
 
+Pass a whole number of 0 or more as `offset`. The repository does not validate it. Validate offsets
+from the request at the route.
+
 `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances such
 as `Date`. On D1, which has no date type, pass a time as the text or number it is stored as, unless
 the table's `types` declares the column `'date'`. Write a comparison as a `filter`. `undefined`, an
