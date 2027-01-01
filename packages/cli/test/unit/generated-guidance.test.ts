@@ -17,6 +17,8 @@ import { MINIMAL_HOST } from '../../src/templates/minimal.ts';
 import { projectFiles, resolveHost } from '../../src/templates/project-files.ts';
 import { withBrokerArgs, withQueueArgs, brokerEnvVariables } from '../../src/templates/broker.ts';
 import { BROKERS, brokerSpec } from '../../src/workspace/transport.ts';
+import { rpcSpec } from '../../src/workspace/rpc.ts';
+import { withWorkspaceMember } from '../../src/workspace/member-host.ts';
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import { PRETTIER_OPTIONS } from '../../src/templates/npm-tooling.ts';
 import { ZERO_CONFIG_WIRINGS } from '../../src/utils/plugin-wirings.ts';
@@ -353,6 +355,35 @@ describe('generated code and guidance', () => {
       expect(member).not.toContain('Discovery is static and empty');
       expect(await format(member, { ...PRETTIER_OPTIONS, parser: 'markdown' })).toBe(member);
     }
+  });
+
+  it('tells a gRPC member how a proto reaches a caller, and an HTTP member nothing', async () => {
+    const member = (rpc: 'http' | 'grpc', name: string): string => {
+      const host = withWorkspaceMember(
+        resolveHost(MINIMAL_HOST, 'node'),
+        brokerSpec('memory')!,
+        rpcSpec(rpc),
+        name,
+        workspaceProfile('node'),
+      );
+      return text(projectFiles(name, 'node', host), 'README.md');
+    };
+    const readme = member('grpc', 'billing');
+    expect(readme).toContain('## gRPC');
+    expect(readme).toContain('This member also serves Connect/gRPC beside its HTTP routes');
+    expect(readme).toContain('`npm run proto:gen`');
+    expect(readme).toContain('`proto/README.md` shows the call');
+    expect(readme).toContain("grpcClient(services, YourService, 'billing')");
+    expect(await format(readme, { ...PRETTIER_OPTIONS, parser: 'markdown' })).toBe(readme);
+    expect(member('http', 'orders')).not.toContain('## gRPC');
+  });
+
+  it('names the devtool launcher and the devtool client in the generated README', () => {
+    const host = { ...resolveHost(MINIMAL_HOST, 'node'), devtoolPort: 4919 };
+    const readme = text(projectFiles('api', 'node', host), 'README.md');
+    expect(readme).toContain('with session credentials from the devtool launcher');
+    expect(readme).toContain('enter this port in the devtool client');
+    expect(readme).not.toContain('the extension');
   });
 
   it('renders truthful README guidance and a shutdown fallback', () => {

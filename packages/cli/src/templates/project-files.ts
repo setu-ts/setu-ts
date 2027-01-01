@@ -2470,7 +2470,7 @@ ${
 }${
     host.devtoolPort === undefined
       ? ''
-      : `## Devtool\n\nRun \`${runtime === 'deno' ? 'deno task dev' : 'npm run dev'}\` with session credentials from the launcher. The connector listens on\n127.0.0.1:${host.devtoolPort}; enter this port in the extension.\n\n`
+      : `## Devtool\n\nRun \`${runtime === 'deno' ? 'deno task dev' : 'npm run dev'}\` with session credentials from the devtool launcher. The connector listens on\n127.0.0.1:${host.devtoolPort}; enter this port in the devtool client.\n\n`
   }## Generate code
 
 \`\`\`bash
