@@ -398,6 +398,28 @@ function effectiveOptional(
   return optional;
 }
 
+/** Whether the class text shows no constructor, so that the base class's one runs. */
+function inheritsConstructor(target: Constructor): boolean {
+  const source = Function.prototype.toString.call(target);
+  return target.length === 0 && source.startsWith('class') && !/\bconstructor\b/.test(source);
+}
+
+/**
+ * Warns when a class without `@Inject` inherits a constructor that takes
+ * parameters: nothing supplies them. Not a refusal, because the base class may
+ * accept `undefined`.
+ */
+function warnInheritedConstructor(ctx: IPluginContext, target: Constructor): void {
+  if (ctx.logger === undefined || metadataStore.getService(target)?.inject !== undefined) return;
+  const owner = constructorChain(target).find((link) => !inheritsConstructor(link));
+  if (owner === undefined || owner === target || owner.length === 0) return;
+  ctx.logger.warn('Inherited constructor takes parameters that will be undefined', {
+    class: className(target),
+    constructorOf: className(owner),
+    hint: 'Add @Inject(...) to the class.',
+  });
+}
+
 function assertConstructorTokens(target: Constructor, inject: ServiceMetadata['inject']): void {
   const named = inject?.length ?? 0;
   // An inherited list belongs to the constructor of the class that declares it.
@@ -703,7 +725,16 @@ function resolveClassInstance(
       );
     }
     if (!ctx.services.has(dependency)) {
-      if (optional.has(index)) return undefined;
+      if (optional.has(index)) {
+        if (listed?.has(dependency)) {
+          ctx.logger?.warn('Optional dependency is listed later and will be undefined', {
+            class: className(target),
+            token: dependency,
+            hint: 'List the service before the class, or register DiPlugin.',
+          });
+        }
+        return undefined;
+      }
       explainRegistryDependency(ctx, listed, target, token, dependency);
     }
     return ctx.services.get<object>(dependency);
@@ -2280,6 +2311,8 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
         ...discoveredServices,
       ]);
       warnDecoratedMethodsWithoutVerb(ctx, controllers);
+      for (const target of new Set([...controllers, ...services]))
+        warnInheritedConstructor(ctx, target);
       const policies = dedup(opts.policies ?? []);
       warnCrossFamilyMisregistration(ctx, controllers, services, policies, ingress);
 

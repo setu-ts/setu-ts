@@ -194,6 +194,12 @@ it('accepts typed injection tokens and refuses classes', () => {
   @Inject(token, Optional(token))
   class Consumer {}
 
-  expect(() => Inject(Consumer)).toThrow(TypeError);
-  expect(() => Optional(Consumer)).toThrow(TypeError);
+  // @ts-expect-error A class is not an injection token.
+  expect(() => Inject(Consumer)).toThrow(
+    'received the class Consumer; pass a string or a token from createToken()',
+  );
+  // @ts-expect-error A class is not an injection token.
+  expect(() => Optional(Consumer)).toThrow(
+    'received the class Consumer; pass a string or a token from createToken()',
+  );
 });
