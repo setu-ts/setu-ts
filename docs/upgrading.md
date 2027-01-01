@@ -12,6 +12,38 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+Services registered under a standard capability token must implement its whole interface.
+
+### Handle outbound failures from `sdk` and `discoveryFetch()`
+
+With `errorHandler()`, a route that lets these errors pass now answers 503 when a connection could
+not be made and 504 when the SDK deadline elapsed or the connection was lost after sending. Routes
+that depend on a different response should catch the error and return their chosen status.
+
+### Configure rotation for `SessionPlugin`
+
+Apps using a managed session secret now get an ordered comma-separated list. Each key must be at
+least 32 characters. The first key signs new sessions and all keys can verify them. To keep a comma
+as part of a single key, pass the literal through the explicit `secret` option. In an existing
+full-stack scaffold, remove the `secret: config.getOrThrow<string>('SESSION_SECRET')` line from
+`setu.config.ts` so the plugin can resolve and split the named secret.
+
+### Clear fields with `null` in `database-plugin`
+
+Apps updating MongoDB or memory records should use `null` to clear a field. An `undefined` field in
+an update now leaves the stored value alone, including in a versioned update.
+
+### Give each module provider in `decorator-plugin` its own token
+
+Apps listing separate factories, or a class and a factory, under the same token now fail to start.
+Give each entry its own token, or share the same provider entry across modules.
+
+### Pass printable `contentType` values to `storage-plugin`
+
+Apps supplying upload content types now get 400 for characters outside printable ASCII or spaces at
+either end. Clean and validate the value before passing it to `put`, `putStream` or a signed upload.
+The same rule applies to Workers R2 storage.
+
 ### Use `windowMs` and `timeoutMs` in policies
 
 **Who:** Apps with resilience or SDK policies.

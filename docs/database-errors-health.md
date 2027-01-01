@@ -82,15 +82,14 @@ write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB c
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
 applies nothing when it refuses. Since 0.15.0 a memory or D1 commit whose conditional write no
 longer matches is the same error. Commit also maps serialization and lock conflicts, foreign-key
-violations, NOT NULL violations and CHECK violations: each is a server refusal. An
-`UnknownTransactionCommitResult` label passes through, as do unavailable and timeout failures,
-because their outcome can be unknown. Since 0.15.0 there are two exceptions: a MongoDB commit that
-failed its write concern (`MongoWriteConcernError`) or was interrupted (`11601`), with or without
-the label, and a commit that answered an outcome-unknown signal — a PostgreSQL class `08` code
-except `08001`/`08003`/`08004`, or a Bigtable acknowledgement lost over gRPC `14` without a
-nothing-sent detail — are `DatabaseTimeoutError` (`504`) with reason `unconfirmed`. The transaction
-may be committed. A statement the database cancelled at the commit itself (`57014`, `3024`) stays
-unclassified for the same reason.
+violations, NOT NULL violations and CHECK violations: each is a server refusal. A commit whose
+outcome is unconfirmed answers `DatabaseTimeoutError` (`504`, reason `unconfirmed`) for a MongoDB
+write concern failure (`MongoWriteConcernError`) or interruption (`11601`), a PostgreSQL class `08`
+code except `08001`, `08003` and `08004`, a Bigtable gRPC `14` without a nothing-sent detail, or
+`EHOSTUNREACH` or `ENETUNREACH` during a socket read or write. The transaction may be committed. A
+failure to reach the host or network before sending with either socket code answers 503. Other
+unavailable and timeout failures, including a statement cancelled at commit (`57014`, `3024`), pass
+through. A bare `UnknownTransactionCommitResult` label also passes through.
 
 <!-- version:history -->
 

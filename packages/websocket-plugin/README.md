@@ -276,8 +276,10 @@ client's heartbeat reply: it counts as activity and is not passed to `onMessage`
 behaviours. An empty payload turns this off. An opt-out route speaks its own protocol, so an inbound
 frame equal to `heartbeatPayload` is delivered to it like any other.
 
-`idleTimeoutMs` requires `heartbeatMs > 0`, since the heartbeat tick performs the sweep. Configuring
-one without the other **throws at construction** rather than silently doing nothing.
+`idleTimeoutMs` requires `heartbeatMs > 0`, since the heartbeat tick performs the sweep. When both
+are enabled, set `idleTimeoutMs` longer than `heartbeatMs` so healthy quiet clients have time to
+answer a heartbeat before they are closed. Configuring one without the other **throws at
+construction** rather than silently doing nothing.
 
 ## Routing
 

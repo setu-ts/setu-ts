@@ -15973,7 +15973,7 @@ import { registerModules } from './src/modules/index.ts';
 
 export async function createApp(env?: Readonly<Record<string, unknown>>): Promise<IKernelApplication> {
   const app = await createFullStackAppFromConfig(
-    (config) => ({
+    () => ({
       reactRouter: {
         // serverBuild / serverBuildPath / assetsDir arms elided
         populateLoadContext: (ctx, context) => {
@@ -15981,7 +15981,7 @@ export async function createApp(env?: Readonly<Record<string, unknown>>): Promis
           context.set(csrfContext, getCsrfToken(ctx));
         },
       },
-      session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
+      session: { csrf: {} }, // SESSION_SECRET from secrets, config or env
     }),
     { env },
   );
@@ -16328,7 +16328,8 @@ const app = await createFullStackAppFromConfig(
     // A Prisma v7 client is generated and constructed by the application; the
     // adapter never builds one, so `url` is not a database option.
     database: { type: 'prisma', options: { prismaClient } },
-    session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
+    session: { csrf: {} }, // SESSION_SECRET from secrets, config or env
+    messaging: { broker: 'redis-streams', url: config.getOrThrow<string>('REDIS_URL') },
   }),
   { config: { envFilePath: ['.env.local', '.env'] } },
 );

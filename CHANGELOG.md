@@ -8,6 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — sdk** (#PENDING) — Uncaught client deadlines and lost connections can answer 504, and
+  connections that could not be made can answer 503.
+  ([upgrade step](docs/upgrading.md#handle-outbound-failures-from-sdk-and-discoveryfetch)).
+- **BREAKING — service-discovery-plugin** (#PENDING) — `discoveryFetch()` marks refused connections
+  as 503 and connections lost after sending as 504.
+  ([upgrade step](docs/upgrading.md#handle-outbound-failures-from-sdk-and-discoveryfetch)).
+- **BREAKING — session-plugin** (#PENDING) — Managed session secrets support comma-separated
+  rotation keys. ([upgrade step](docs/upgrading.md#configure-rotation-for-sessionplugin)).
+- **BREAKING — database-plugin** (#PENDING) — MongoDB and memory updates leave fields set to
+  `undefined` alone. Use `null` to clear a field.
+  ([upgrade step](docs/upgrading.md#clear-fields-with-null-in-database-plugin)).
+- **BREAKING — decorator-plugin** (#PENDING) — Duplicate factory tokens and tokens shared by a
+  module class and factory stop startup.
+  ([upgrade step](docs/upgrading.md#give-each-module-provider-in-decorator-plugin-its-own-token)).
+- **BREAKING — storage-plugin** (#PENDING) — Upload content types must be printable ASCII with no
+  leading or trailing space. This includes Workers R2 storage.
+  ([upgrade step](docs/upgrading.md#pass-printable-contenttype-values-to-storage-plugin)).
+
 - **BREAKING — common, resilience-plugin, sdk** (#677) — Resilience and SDK policies use `windowMs`,
   `resetTimeoutMs`, `delayMs` and `maxDelayMs`. Resilience wraps use `timeoutMs`.
   ([upgrade step](docs/upgrading.md#use-windowms-and-timeoutms-in-policies)).
@@ -1411,6 +1429,15 @@ All notable changes to this project are documented here. The format follows
   the project has one. `ConfigPlugin` still reads `.env` during tests.
 
 ### Fixed
+
+- **mcp-plugin** (#PENDING) — MCP tools accept named Zod schemas produced by generated modules and
+  advertise the create route's result schema.
+- **database-plugin** (#PENDING) — A commit that loses its answer with `EHOSTUNREACH` or
+  `ENETUNREACH` during a read or write answers 504 with reason `unconfirmed`. Failure to reach the
+  host or network before sending answers 503.
+- **database-plugin docs** (#PENDING) — Document route validation for repository offsets.
+- **storage-plugin docs** (#PENDING) — Document checking for files in incomplete multipart requests.
+- **websocket-plugin docs** (#PENDING) — Document how to set idle timeouts and heartbeat intervals.
 
 - **cache-plugin** (#PENDING) — The first successful shared load answers all waiting callers.
   `joinTimeoutMs` starts one additional load at a time, and an older load cannot overwrite a newer
