@@ -20,7 +20,7 @@ import { configDouble } from '../../../../test/fixtures/capability-doubles.ts';
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { TargetRuntime } from '../../src/constants.ts';
 import { FULL_STACK_TEMPLATE } from '../../src/templates/full-stack.ts';
@@ -570,6 +570,76 @@ describe('full-stack template | what the plugins own is NOT reimplemented', () =
 describe('full-stack template | the runtime-dependent argument', () => {
   const argsFor = (runtime: TargetRuntime): string =>
     FULL_STACK_TEMPLATE.appFactory?.args?.({ runtime }) ?? '';
+
+  it.each(['node', 'deno', 'bun', 'cloudflare-workers'] as const)(
+    'lets SessionPlugin resolve its named secret in a %s project or workspace member',
+    async (runtime) => {
+      const [
+        { createApplication },
+        { RuntimePlugin },
+        { ConfigPlugin },
+        { SecretsPlugin },
+        { SessionPlugin, getSession },
+      ] = await Promise.all([
+        import('@setu-ts/kernel'),
+        import('@setu-ts/runtime'),
+        import('@setu-ts/config-plugin'),
+        import('@setu-ts/secrets-plugin'),
+        import('@setu-ts/session-plugin'),
+      ]);
+      vi.stubEnv('SESSION_SECRET', undefined);
+      try {
+        for (const args of [
+          argsFor(runtime),
+          FULL_STACK_TEMPLATE.appFactory!.args!({ runtime, envFilePath: 'apps/shop/.env' }),
+        ]) {
+          const callback = args.slice(0, args.indexOf('\n    { env')).trim().replace(/,$/, '');
+          const source = `const ssr = { serverBuild: {} }; export const configure = ${callback};`;
+          const code = ts.transpileModule(source, {
+            compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+          }).outputText;
+          const loaded: {
+            configure: (config: IConfig) => {
+              session: import('@setu-ts/session-plugin').SessionPluginOptions;
+            };
+          } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+          for (const useManager of [true, false]) {
+            const start = (values: Record<string, string>) => {
+              const config = configDouble(values);
+              const { session } = loaded.configure(config);
+              expect(session.secret).toBeUndefined();
+              const app = createApplication({
+                plugins: [
+                  RuntimePlugin(),
+                  ConfigPlugin({ instance: config }),
+                  ...(useManager ? [SecretsPlugin()] : []),
+                  SessionPlugin(session),
+                ],
+              });
+              app.router.get('/session', (ctx) => {
+                getSession(ctx).set('saved', true);
+                return ctx.response.json({ saved: true });
+              });
+              return app;
+            };
+            const app = start({ SESSION_SECRET: 'session-key-long-enough-for-tests' });
+            await app.start();
+            try {
+              const response = await app.inject({ method: 'GET', url: '/session' });
+              expect(response.statusCode).toBe(200);
+              expect(new Headers(response.headers).get('set-cookie')).toContain('setu_session=');
+            } finally {
+              await app.stop();
+            }
+            const missing = start({});
+            await expect(missing.start()).rejects.toThrow(/No session secret/);
+          }
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it('serves assets from the client build on Deno, Node and Bun', () => {
     for (const runtime of ['deno', 'node', 'bun'] as const) {

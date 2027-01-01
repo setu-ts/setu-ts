@@ -83,11 +83,12 @@ async function resolveNamedSecret(
   const managed = deps.services.has(CAPABILITIES.SECRETS);
   if (managed) {
     const value = await readFromManager(deps.services, name);
-    if (value !== undefined) return validate([value], `secret '${name}' from the secrets manager`);
+    if (value !== undefined)
+      return validate(splitList(value), `secret '${name}' from the secrets manager`);
   }
 
   function fallback(value: string, source: string): readonly string[] {
-    const secrets = validate(normalizeEnv(value), `${source} ${name}`);
+    const secrets = validate(splitList(value), `${source} ${name}`);
     if (managed) {
       observeCallback(
         () => deps.logger?.warn(`Session secret '${name}' was missing. Using ${source}.`),
@@ -142,10 +143,10 @@ async function readFromManager(
 }
 
 /**
- * Splits a comma-separated environment value into a rotation list, so a secret
- * can be rotated through the environment without a code change.
+ * Splits a comma-separated value into a rotation list, trimming each part
+ * and dropping empty ones.
  */
-function normalizeEnv(value: string): readonly string[] {
+function splitList(value: string): readonly string[] {
   return value
     .split(',')
     .map((part) => part.trim())
