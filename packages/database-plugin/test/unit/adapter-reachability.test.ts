@@ -11,6 +11,11 @@ import type {
 import type { IDatabaseAdapter } from '@setu-ts/common';
 import { DatabasePlugin } from '../../src/index.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
+import {
+  DATABASE_POOL_CAPACITY,
+  PoolSaturatedProbeSkipped,
+} from '../../src/health/database-capacity.ts';
+import type { DatabasePoolCapacity } from '../../src/interfaces/index.ts';
 import { FakeMongoClient } from '../fixtures/fake-mongo-client.ts';
 
 function emptySource(): IDataSource {
@@ -222,6 +227,49 @@ describe('DatabasePlugin reachability indicator mapping (M95b §3.5)', () => {
     const result = await indicatorFor(indicators);
     expect(result.status).toBe('up');
     expect('reachable' in (result.data as Record<string, unknown>)).toBe(false);
+  });
+
+  it('after a skipped probe the next readiness check asks the database again', async () => {
+    // The clock never advances, so every answer below is within the cache time.
+    const { ctx, indicators } = makeContext();
+    let drained = false;
+    let probeCalls = 0;
+    const SATURATED: DatabasePoolCapacity = { total: 4, idle: 0, waiting: 3 };
+    const DRAINED: DatabasePoolCapacity = { total: 4, idle: 2, waiting: 0 };
+    const adapter = makeAdapter(() => {
+      probeCalls += 1;
+      // While saturated the adapter refuses to queue one more caller on the
+      // pool it is measuring, and answers nothing — the skip.
+      return drained ? Promise.resolve(true) : Promise.reject(new PoolSaturatedProbeSkipped());
+    }) as IDatabaseAdapter & { [DATABASE_POOL_CAPACITY]?: () => DatabasePoolCapacity };
+    adapter[DATABASE_POOL_CAPACITY] = () => (drained ? DRAINED : SATURATED);
+    await DatabasePlugin({ type: 'custom', adapter }).register(ctx);
+
+    // First poll: the pool is full, the probe is skipped, the poll degrades.
+    const saturated = await indicatorFor(indicators);
+    expect(saturated.status).toBe('degraded');
+    expect(saturated.data).toEqual({
+      adapter: 'custom',
+      name: 'default',
+      capacity: SATURATED,
+      reachable: 'unknown',
+    });
+    const askedWhileSaturated = probeCalls;
+
+    // The pool drains. The next poll must reach the database.
+    drained = true;
+    const recovered = await indicatorFor(indicators);
+    expect(recovered.status).toBe('up');
+    expect(recovered.data).toEqual({
+      adapter: 'custom',
+      name: 'default',
+      capacity: DRAINED,
+      reachable: true,
+    });
+    expect(probeCalls).toBe(askedWhileSaturated + 1);
+    // That answer is cached like any other.
+    expect((await indicatorFor(indicators)).status).toBe('up');
+    expect(probeCalls).toBe(askedWhileSaturated + 1);
   });
 
   it('(e2) a hostile Mongo facade whose db() throws connects without a probe (cleanup A)', async () => {

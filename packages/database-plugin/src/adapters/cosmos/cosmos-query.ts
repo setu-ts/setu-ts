@@ -22,6 +22,7 @@ import type {
 import type { CosmosQueryParameter, CosmosQuerySpec } from './cosmos-client-types.ts';
 import type { CosmosTarget } from './cosmos-mapping.ts';
 import { documentField } from './cosmos-mapping.ts';
+import { InvalidQueryError } from '../../errors.ts';
 import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 
 /** The alias every emitted statement binds the container to. */
@@ -90,9 +91,10 @@ export function normalizeValue(value: unknown): unknown {
  * @param field - The repository field name, or a nested segment list
  * @param target - The resolved entity target (for the primary-key rename)
  * @returns The addressing expression, for example `c["address"]["city"]`
- * @throws {Error} When a segment carries a double quote, which no legitimate
- *   field name does and which would otherwise let a field name escape its own
- *   string literal
+ * @throws {InvalidQueryError} When a segment carries a double quote or a
+ *   backslash, which no legitimate field name does and which would otherwise
+ *   let a field name escape its own string literal — a caller fault from a
+ *   request body, answered 400 like the other wrong field names
  * @since 0.2.0
  */
 export function fieldExpression(field: string | readonly string[], target: CosmosTarget): string {
@@ -108,7 +110,7 @@ export function fieldExpression(field: string | readonly string[], target: Cosmo
     // does work (also measured), but a field name carrying either character is
     // pathological, and a named refusal is the D1 identifier precedent.
     if (segment.includes('"') || segment.includes('\\')) {
-      throw new Error(
+      throw new InvalidQueryError(
         `CosmosAdapter cannot address the field ${renderDiagnosticName(segment)}: a field name may not contain a ` +
           'double quote or a backslash, because Cosmos SQL reads both inside a quoted accessor',
       );

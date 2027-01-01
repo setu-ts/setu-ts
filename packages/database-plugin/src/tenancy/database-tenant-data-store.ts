@@ -105,7 +105,7 @@ import {
   UnknownPayloadFieldError,
 } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
-import { checkWriteData } from '../query/query-input.ts';
+import { checkWriteData, isPlainObject } from '../query/query-input.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
 import { adapterInfoOf, repositoryAdapterOf } from '../services/database-service.ts';
 import { ExactText, matchesExactText } from './exact-text.ts';
@@ -261,8 +261,15 @@ async function bindTenantSchema(unitOfWork: object, schema: string): Promise<voi
  * server-side JavaScript in the `$where` case. Neither the key nor the value is
  * echoed: a filter is often request-derived, so the refusal names the value's
  * kind only.
+ *
+ * A filter that is not a plain object is refused too, as the repository does.
  */
 function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
+  if (!isPlainObject(filter)) {
+    throw new InvalidQueryError(
+      `DatabaseTenantDataStore.find: the filter must be a plain object of field names; received ${describeValueKind(filter)}.`,
+    );
+  }
   for (const [key, value] of Object.entries(filter)) {
     if (key.startsWith('$')) {
       throw new InvalidQueryError(

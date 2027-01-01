@@ -16,7 +16,7 @@ import type {
   NormalizedQuery,
   OrderDirection,
 } from '@setu-ts/common';
-import { UnsupportedQueryFeatureError } from '../../errors.ts';
+import { UnsupportedQueryFeatureError, InvalidQueryError } from '../../errors.ts';
 
 /**
  * The native driver `find` options the query builder emits.
@@ -46,9 +46,14 @@ export interface MongoFindOptions {
  *
  * @param value - The literal search value
  * @returns The value with metacharacters escaped
+ * @throws {InvalidQueryError} When the value carries a NUL character, which
+ *   the server refuses inside a `$regex`
  * @since 0.2.0
  */
 export function escapeRegex(value: string): string {
+  if (value.includes('\0')) {
+    throw new InvalidQueryError("A 'contains' search value may not carry a NUL character.");
+  }
   // `.*+?^${}()|[]\` — the metacharacters the native driver treats specially.
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

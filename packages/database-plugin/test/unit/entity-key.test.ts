@@ -4,6 +4,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { InvalidQueryError } from '../../src/errors.ts';
 import { keyValues, resolveKeyColumns } from '../../src/query/key-target.ts';
 
 describe('resolveKeyColumns', () => {
@@ -70,5 +71,29 @@ describe('keyValues', () => {
 
   it('accepts a composite record that has all required columns', () => {
     expect(keyValues({ a: 'x', b: 1 }, ['a', 'b'], 'update')).toEqual(['x', 1]);
+  });
+
+  it('answers the named query refusal for a record that is not a key of the target', () => {
+    // `{ "not": "" }` straight from a request body carries no key column. The
+    // refusal is a caller fault, answered 400 like the other wrong keys, and
+    // it names the missing column without echoing the key.
+    let caught: unknown;
+    try {
+      keyValues({ not: '' }, ['id'], 'findById');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InvalidQueryError);
+    expect((caught as Error).message).toContain("missing required column 'id'");
+    expect((caught as Error).message).not.toContain('not');
+    // A scalar against a multi-column target is the same caller fault.
+    let scalar: unknown;
+    try {
+      keyValues('abc', ['tenantId', 'userId'], 'update');
+    } catch (error) {
+      scalar = error;
+    }
+    expect(scalar).toBeInstanceOf(InvalidQueryError);
+    expect((scalar as Error).message).toContain('multi-column target tenantId, userId');
   });
 });

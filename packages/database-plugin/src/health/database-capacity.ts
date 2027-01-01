@@ -171,6 +171,34 @@ export function probeHitAcquireTimeout(adapter: IDatabaseAdapter): boolean {
 }
 
 /**
+ * Symbol key under which an adapter keeps the error its last reachability
+ * probe answered `false` for. The plugin logs it; the health report never
+ * carries it.
+ */
+export const DATABASE_PROBE_ERROR: unique symbol = Symbol.for(
+  'setu-ts.database-plugin.probe-error',
+);
+
+/**
+ * Reads the error the adapter's last reachability probe failed with.
+ *
+ * @param adapter - The connected adapter
+ * @returns The kept error, or `undefined` when the last probe passed or the
+ *   adapter exposes no seam; a throwing reader is `undefined`
+ */
+export function readLastProbeError(adapter: IDatabaseAdapter): unknown {
+  const reader = (adapter as unknown as Record<symbol, unknown>)[DATABASE_PROBE_ERROR];
+  if (typeof reader !== 'function') {
+    return undefined;
+  }
+  try {
+    return (reader as () => unknown)();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Symbol key under which an adapter exposes a monotonically increasing count
  * of the queries it has seen COMPLETE (M101a V8-3 review fix): adapter calls
  * that resolved or whose statement the server refused itself and, on pg-pool,
