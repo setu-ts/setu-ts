@@ -402,8 +402,9 @@ is set. The kernel tries to unref it through `IRuntimeServices.unrefTimer` (a no
 without that hook, whether the timer stays referenced depends on the runtime), and a timer that
 stays referenced can delay process exit until it fires or is cleared. A streamed body whose source
 fails is logged once as `Response stream failed` (`{ requestId, method, path, status, error }`), or,
-when it failed because the client left, as `Response stream ended: the client left` at `info`. The
-error still aborts the response.
+when it failed because the client left, as `Response stream ended: the client left` at `info`. That
+second line is left out when the server sees the client leave before the failure. The error still
+aborts the response.
 
 ### Route Introspection
 
