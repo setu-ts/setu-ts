@@ -24,6 +24,7 @@ const typeDefs = `
   }
   type Subscription {
     tick(n: Int): String
+    strictTick(n: Int!): String
   }
 `;
 
@@ -38,6 +39,12 @@ const resolvers = {
         yield { tick: 'one' };
       },
       resolve: (payload: { tick: string }) => payload.tick,
+    },
+    strictTick: {
+      subscribe: async function* () {
+        yield { strictTick: 'one' };
+      },
+      resolve: (payload: { strictTick: string }) => payload.strictTick,
     },
   },
 };
@@ -206,6 +213,33 @@ describe('schema refusal over SSE', () => {
       await app.stop();
     }
   });
+
+  it('carries a null argument refusal inside the stream with BAD_USER_INPUT', async () => {
+    const app = createApplication({
+      plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers, subscriptions: {} })],
+    });
+    await app.start({ port: 0 });
+    try {
+      const res = await app.fetch(
+        new Request('http://localhost/graphql/stream', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            query: 'subscription($n: Int = 1) { strictTick(n: $n) }',
+            variables: { n: null },
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = await drainStream(res.body!);
+      expect(body).toContain('BAD_USER_INPUT');
+      expect(body).toContain('must not be null.');
+      expect(body).toContain('"path":["strictTick"]');
+      expect(body).toContain('event: complete');
+    } finally {
+      await app.stop();
+    }
+  });
 });
 
 describe('schema refusal over WebSocket', () => {
@@ -268,6 +302,45 @@ describe('schema refusal over WebSocket', () => {
       expect(error).toContain('BAD_USER_INPUT');
       expect(error).toContain('Int cannot represent non-integer value');
       // An error frame terminates the operation, not the socket.
+      expect(client.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      client.close();
+      await app.stop();
+    }
+  });
+
+  it('answers a null argument refusal with an error frame carrying BAD_USER_INPUT', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        GraphqlPlugin({ typeDefs, resolvers, subscriptions: {} }),
+      ],
+    });
+    const port = await nodeUnusedPort();
+    await app.start({ port });
+    const client = new WebSocket(`ws://127.0.0.1:${port}/graphql/ws`, ['graphql-transport-ws']);
+    try {
+      await opened(client);
+      client.send(encodeFrame({ type: GQL_CONNECTION_INIT }));
+      expect(await nextMessage(client)).toContain(GQL_CONNECTION_ACK);
+
+      client.send(
+        encodeFrame({
+          type: GQL_SUBSCRIBE,
+          id: 'one',
+          payload: {
+            query: 'subscription($n: Int = 1) { strictTick(n: $n) }',
+            variables: { n: null },
+          },
+        }),
+      );
+      const error = await nextMessage(client);
+      expect(error).toContain(GQL_ERROR);
+      expect(error).toContain('"id":"one"');
+      expect(error).toContain('BAD_USER_INPUT');
+      expect(error).toContain('must not be null.');
+      expect(error).toContain('"path":["strictTick"]');
       expect(client.readyState).toBe(WebSocket.OPEN);
     } finally {
       client.close();

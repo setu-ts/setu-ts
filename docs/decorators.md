@@ -403,6 +403,11 @@ in that case — so `ctx.services.get('user-service')` resolves an `@Injectable`
 project without `DiPlugin`**. With a container, reach it by injecting it
 (`@Inject('user-service')`), which is the path that works under both compositions.
 
+To give a token the type of its service, make it with `serviceToken` from `@setu-ts/common`:
+`export const GREETER = serviceToken<Greeter>('acme.greeter');`. Pass it to `@Injectable({ token })`
+and `@Inject(GREETER)`. Where `ctx.services.get(GREETER)` finds the service, the result is a
+`Greeter` without a type argument.
+
 ### Constructor Injection
 
 `@Inject(...)` sits on the **class** and takes one token per constructor argument, in argument order
