@@ -676,14 +676,8 @@ browser fetch, give no connection stage for a failed request. An unclassified fa
 usual 500 response.
 
 A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
-through `errorHandler()`. To answer 504, import `withHttpStatusHint` from `@setu-ts/common` and use
-these two lines in the catch block for that fetch. Here `timeoutHint` is
-`{ status: 504, title: 'Gateway Timeout', detail: 'The upstream service did not answer.' }`.
-
-```typescript
-if (error instanceof DOMException && error.name === 'TimeoutError') throw withHttpStatusHint(error, timeoutHint);
-throw error;
-```
+through `errorHandler()`. To answer 504, give the error a status as
+[the exceptions package shows](https://github.com/setu-ts/setu-ts/blob/main/packages/exceptions/README.md#options).
 
 ## Public Surface
 

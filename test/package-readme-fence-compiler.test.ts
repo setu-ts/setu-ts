@@ -175,7 +175,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/events-plugin/README.md': 5,
   'packages/config-plugin/README.md': 8,
   'packages/di-plugin/README.md': 2,
-  'packages/exceptions/README.md': 3,
+  'packages/exceptions/README.md': 4,
   'packages/feature-flags-plugin/README.md': 4,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 4,
