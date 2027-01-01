@@ -16,6 +16,11 @@ When the client also needs to **send**, use
 
 ## Installation
 
+```bash
+npm install @setu-ts/sse-plugin
+# Deno: deno add npm:@setu-ts/sse-plugin
+```
+
 ```typescript
 import { SsePlugin } from '@setu-ts/sse-plugin';
 ```

@@ -34,6 +34,13 @@ const TABLE: readonly (readonly [string, unknown, boolean, boolean])[] = [
   ],
   ['AWS 503', shape({ $metadata: { httpStatusCode: 503 } }), true, false],
   ['AWS 500', shape({ $metadata: { httpStatusCode: 500 } }), true, false],
+  [
+    'AWS ThrottlingException',
+    shape({ name: 'ThrottlingException', $metadata: { httpStatusCode: 400 } }),
+    true,
+    false,
+  ],
+  ['HTTP 429', shape({ $metadata: { httpStatusCode: 429 } }), true, false],
   ['AWS 400 (bad credential)', shape({ $metadata: { httpStatusCode: 400 } }), false, true],
   ['Azure 401', shape({ statusCode: 401 }), false, true],
   ['Azure 503', shape({ statusCode: 503 }), true, false],

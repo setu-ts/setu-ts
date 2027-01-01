@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConnectionErrorReporter } from '@setu-ts/common';
 import { RedisQuotaStore } from '../../src/quota/redis-quota-store.ts';
 import { RedisRateLimitStore } from '../../src/stores/redis-rate-limit-store.ts';
-import type { IRateLimitRedisClient } from '../../src/stores/redis-rate-limit-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 const silent = (): Promise<never> => new Promise(() => {});
@@ -132,18 +131,25 @@ describe('RedisRateLimitStore closing during its first resolution', () => {
   });
 
   it('resolves disconnect when the first resolution rejects', async () => {
-    const store = new RedisRateLimitStore({
-      client: {} as unknown as IRateLimitRedisClient,
-      runtime: createFakeRuntime(),
+    // The first resolution rejects here because the lazy ioredis load fails.
+    // The constructor no longer accepts a method-less client to force this:
+    // it refuses one at construction instead.
+    vi.doMock('ioredis', () => {
+      throw new Error('ioredis is not available');
     });
-    const request = store.increment('k', 1_000);
-    const closing = store.disconnect();
-    const requestOutcome = expect(request).rejects.toThrow(
-      'does not match the required structural shape',
-    );
-    const closingOutcome = expect(closing).resolves.toBeUndefined();
-    await requestOutcome;
-    await closingOutcome;
+    try {
+      const store = new RedisRateLimitStore({ runtime: createFakeRuntime() });
+      const request = store.increment('k', 1_000);
+      const closing = store.disconnect();
+      const requestOutcome = expect(request).rejects.toThrow(
+        "Optional dependency 'ioredis' could not be loaded",
+      );
+      const closingOutcome = expect(closing).resolves.toBeUndefined();
+      await requestOutcome;
+      await closingOutcome;
+    } finally {
+      vi.doUnmock('ioredis');
+    }
   });
 
   it('shares one close between concurrent disconnect calls', async () => {

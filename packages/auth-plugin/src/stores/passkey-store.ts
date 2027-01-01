@@ -32,7 +32,11 @@ export interface StoredPasskey {
    * use, so both-zero is the accepted steady state for them.
    */
   counter: number;
-  /** Whether the authenticator reports the key as backed up. Display only. */
+  /**
+   * Whether the authenticator reported the key as backed up AT REGISTRATION.
+   * Display only: a sign-in advances only the counter, so a key that becomes
+   * backed up later (or stops being so) is not reflected here.
+   */
   readonly backedUp: boolean;
   /** The transports the client reported, or those configured at registration. */
   readonly transports: readonly string[];
@@ -90,6 +94,9 @@ export interface IPasskeyStore {
    * did. A `false` answer means the assertion's counter did not advance past
    * the stored one — a replay, a regression, or a concurrent use — and the
    * verifier refuses it.
+   *
+   * Only the counter is written. `backedUp` keeps the value the credential
+   * reported at registration; the sign-in ceremony never hands it over.
    *
    * @param id - The credential id
    * @param observed - The counter the assertion carried
@@ -222,7 +229,10 @@ export class MemoryPasskeyStore implements IPasskeyStore {
     return Promise.resolve('saved');
   }
 
-  /** Atomically advances the stored counter to `observed`, reporting whether it did. */
+  /**
+   * Atomically advances the stored counter to `observed`, reporting whether it
+   * did. `backedUp` is not touched: it keeps the value from registration.
+   */
   updateCounter(id: string, observed: number): Promise<boolean> {
     const credential = this.#credentials.get(id);
     if (credential === undefined) {

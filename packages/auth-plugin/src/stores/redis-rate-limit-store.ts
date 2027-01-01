@@ -151,7 +151,8 @@ export class RedisRateLimitStore implements RateLimitStore {
    *
    * @param options - Connection, injected client, runtime clock, key namespace
    * @throws {TypeError} When `url` or `keyPrefix` is given but not text, `null` included,
-   *   or `runtime` is not an object with a `now` method
+   *   or `runtime` is not an object with a `now` method, or an injected
+   *   `client` does not carry the five methods this store calls
    */
   constructor(options: {
     url?: string | undefined;
@@ -191,7 +192,18 @@ export class RedisRateLimitStore implements RateLimitStore {
   }) {
     this.#commandTimeoutMs = resolveCommandTimeoutMs(options.commandTimeoutMs);
     this.#url = textOption(options.url, 'url', 'RedisRateLimitStore') ?? 'redis://localhost:6379';
-    this.#injectedClient = options.client;
+    // Refused here, at construction: a client without the methods would
+    // otherwise fail at the first increment, deep inside a request.
+    this.#injectedClient =
+      options.client === undefined
+        ? undefined
+        : requireMethods('RedisRateLimitStore', 'client', options.client, [
+            'incr',
+            'pexpire',
+            'pttl',
+            'del',
+            'quit',
+          ]);
     this.#runtime = requireMethods('RedisRateLimitStore', 'runtime', options.runtime, ['now']);
     this.#keyPrefix =
       textOption(options.keyPrefix, 'keyPrefix', 'RedisRateLimitStore') ??

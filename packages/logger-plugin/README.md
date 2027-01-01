@@ -8,6 +8,11 @@ lazily imported or injected), and `NoopLogger`.
 
 ## Installation
 
+```bash
+npm install @setu-ts/logger-plugin
+# Deno: deno add npm:@setu-ts/logger-plugin
+```
+
 ```typescript
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
 ```
@@ -116,9 +121,10 @@ LoggerPlugin({ transport: 'custom', logger: adapt(existingSink), requestLogging:
 
 <!-- version:history -->
 
-Since 0.11.0, `createRequestLoggerMiddleware(options)` emits one `info` entry per request:
-`request completed`, carrying `method`, `path`, `status`, `duration` and the child logger's
-`requestId`. For example, console output is a self-contained JSON line:
+Since 0.11.0, `createRequestLoggerMiddleware(options)` emits one `info` entry for each request that
+reaches it: `request completed`, carrying `method`, `path`, `status`, `duration` and the child
+logger's `requestId`. It runs at priority 100, so a request that an earlier middleware answers, such
+as a refused tenant, writes no such line. For example, console output is a self-contained JSON line:
 
 ```text
 {"level":"info","time":1730000000000,"msg":"request completed","requestId":"req-1","method":"GET","path":"/users","status":200,"duration":12}

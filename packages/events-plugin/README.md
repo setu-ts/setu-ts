@@ -9,6 +9,11 @@ For events that must cross a process boundary, use
 
 ## Installation
 
+```bash
+npm install @setu-ts/events-plugin
+# Deno: deno add npm:@setu-ts/events-plugin
+```
+
 ```typescript
 import { EventsPlugin } from '@setu-ts/events-plugin';
 ```

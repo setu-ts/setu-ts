@@ -83,8 +83,8 @@ export interface RefreshTokenOptions {
   readonly accessToken?: {
     /**
      * Access token lifetime (default: '15m'), at least one second. Read at
-     * construction, so a shorter, empty or unreadable value throws there. A token already minted keeps the
-     * lifetime it was minted with.
+     * construction, so a shorter, empty, non-text or unreadable value throws
+     * there. A token already minted keeps the lifetime it was minted with.
      */
     readonly expiresIn?: string;
     readonly audience?: string;
@@ -190,10 +190,12 @@ export class RefreshTokenService {
   /**
    * @param options - Service options; `resolvePrincipal` is required
    * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
-   *   or `accessToken.expiresIn`, `refreshTokenExpiresIn` or
-   *   `refreshTokenFamilyMaxAge` is not a duration of at least one second, or
-   *   `runtime` is not an object carrying `now`, `uuid` and `randomBytes`,
-   *   or lacks `subtle.digest` while `sessionStamp` is given
+   *   when `jwt`, `store` or `accessTokenRevocationStore` does not carry the
+   *   methods the service calls on it, or `accessToken.expiresIn`,
+   *   `refreshTokenExpiresIn` or `refreshTokenFamilyMaxAge` is not a duration
+   *   of at least one second, or `runtime` is not an object carrying `now`,
+   *   `uuid` and `randomBytes`, or lacks `subtle.digest` while `sessionStamp`
+   *   is given
    * @throws {AuthPluginConfigurationError} When `accessToken.audience` or
    *   `accessToken.issuer` is present but blank or not text
    */
@@ -210,8 +212,13 @@ export class RefreshTokenService {
       throw new TypeError('RefreshTokenService: sessionStamp must be a function');
     }
     this.sessionStamp = options.sessionStamp;
-    this.jwt = options.jwt;
-    this.store = options.store;
+    this.jwt = requireMethods('RefreshTokenService', 'jwt', options.jwt, ['sign', 'verify']);
+    this.store = requireMethods('RefreshTokenService', 'store', options.store, [
+      'save',
+      'get',
+      'rotate',
+      'revokeFamily',
+    ]);
     this.runtime = requireMethods('RefreshTokenService', 'runtime', options.runtime, [
       'now',
       'uuid',
@@ -242,7 +249,15 @@ export class RefreshTokenService {
       refreshTokenFamilyMaxAge,
       'refreshTokenFamilyMaxAge',
     );
-    this.accessTokenRevocationStore = options.accessTokenRevocationStore;
+    this.accessTokenRevocationStore =
+      options.accessTokenRevocationStore === undefined
+        ? undefined
+        : requireMethods(
+            'RefreshTokenService',
+            'accessTokenRevocationStore',
+            options.accessTokenRevocationStore,
+            ['revoke'],
+          );
   }
 
   /**
@@ -594,11 +609,19 @@ export class RefreshTokenService {
 /**
  * Reads one of the service's lifetimes.
  *
- * @throws {TypeError} Naming the option, when it is not a duration of at least one second
+ * @param value - The duration as given; text only, since the JWT signer takes
+ *   the same text and a number would only fail later, at the first issue
+ * @param name - The option, for the error
+ * @returns The lifetime in milliseconds
+ * @throws {TypeError} Naming the option, when it is not text, or not a duration
+ *   of at least one second
  */
 function lifetimeOf(value: string, name: string): number {
   let ms: number;
   try {
+    if (typeof value !== 'string') {
+      throw new TypeError('A duration must be text such as "30s", "5m", "1h" or "7d".');
+    }
     ms = parseDuration(value);
   } catch (error) {
     throw new TypeError(`RefreshTokenService: ${name} is not a duration like '15m' or '7d'`, {

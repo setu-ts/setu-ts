@@ -41,10 +41,14 @@ export interface ITenantRepository<Entity, Id = string> {
   findById(id: Id): Promise<Entity | null>;
   /** Find records matching a filter. */
   find(filter: Readonly<Record<string, unknown>>): Promise<readonly Entity[]>;
-  /** Create a new record. */
-  create(data: Readonly<Record<string, unknown>>): Promise<Entity>;
-  /** Update an existing record by its identifier. */
-  update(id: Id, data: Readonly<Record<string, unknown>>): Promise<Entity | null>;
+  /**
+   * Create a new record. The data may be a plain record or a `Partial<Entity>`
+   * — the CLI generates write inputs as interfaces, and an interface carries no
+   * index signature, so a bare record type would refuse it (TS2345).
+   */
+  create(data: Readonly<Record<string, unknown>> | Partial<Entity>): Promise<Entity>;
+  /** Update an existing record by its identifier; the data accepts the same forms as {@linkcode create}. */
+  update(id: Id, data: Readonly<Record<string, unknown>> | Partial<Entity>): Promise<Entity | null>;
   /** Delete a record by its identifier. Returns `true` if a record was deleted. */
   delete(id: Id): Promise<boolean>;
   /**

@@ -14,6 +14,11 @@ applications. Reach for the container when you want constructor injection, per-r
 
 ## Installation
 
+```bash
+npm install @setu-ts/di-plugin
+# Deno: deno add npm:@setu-ts/di-plugin
+```
+
 ```typescript
 import { DiPlugin } from '@setu-ts/di-plugin';
 ```

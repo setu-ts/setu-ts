@@ -75,7 +75,7 @@ import { GrantResolutionError } from '../scoped/errors.ts';
 import type { LoadedSamlProvider } from '../saml/routes.ts';
 import { jwtAlgorithm, resolveJwtSecret } from '../secret/jwt-secret.ts';
 import { VERSION } from '../version.ts';
-import { checkStrategyOptions } from '../utils/options.ts';
+import { checkStrategyOptions, requireMethods } from '../utils/options.ts';
 import { SignedValuesService } from '../signing/signed-values.ts';
 import { resolveSigningSecrets } from '../signing/signing-secret.ts';
 import { resolveAccountFlows } from '../accounts/config.ts';
@@ -96,6 +96,8 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  *   (holding the `policies` option's definitions; sealed once the app starts)
  * - IAuthSessionService under CAPABILITIES.AUTH_SESSION when `signIn` is configured
  * - IAuthEventSource under CAPABILITIES.AUTH_EVENTS when `signIn` is configured
+ * - ISignedValues under CAPABILITIES.SIGNED_VALUES when `signedValues` is configured
+ * - IAccountFlows under CAPABILITIES.ACCOUNT_FLOWS when `accounts` is configured
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
@@ -324,7 +326,14 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         jwtStrategyOpts.scheme = options.jwt.scheme;
       }
       if (options.jwt.accessTokenRevocationStore !== undefined) {
-        jwtStrategyOpts.accessTokenRevocationStore = options.jwt.accessTokenRevocationStore;
+        // Refused here, at registration: a store without the method the JWT
+        // strategy calls would otherwise answer 503 on every bearer request.
+        jwtStrategyOpts.accessTokenRevocationStore = requireMethods(
+          'auth-plugin',
+          'jwt.accessTokenRevocationStore',
+          options.jwt.accessTokenRevocationStore,
+          ['isRevoked'],
+        );
       }
       strategies.push(new JwtStrategy(jwtStrategyOpts));
     }

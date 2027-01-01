@@ -17,6 +17,7 @@ import type {
 import {
   appendVary,
   createPathMatcher,
+  describeError,
   guardLogger,
   replaceTenant,
   REQUEST_ORIGIN_STATE_KEY,
@@ -144,10 +145,12 @@ function varyNamesByChainLength(
  * When `required: false` and no tenant resolves: proceeds with
  * `ctx.request.tenant === undefined`.
  *
- * A resolver that throws or rejects is warned about (when a logger is
- * present), stops the chain before any later resolver is consulted, and
+ * A resolver that throws or rejects is logged with its cause once per outage,
+ * at `warn` (further failures of the same outage, at `debug`), when a logger
+ * is present; the rendering masks URL userinfo, so no credential reaches the
+ * line. It stops the chain before any later resolver is consulted, and
  * answers `503` (`Tenant Resolver Unavailable`) for both `required` values.
- * The warning goes through the guarded logger, so a logger fault does not
+ * The log goes through the guarded logger, so a logger fault does not
  * replace the answer, and the body never carries the thrown text.
  *
  * Every resolver the chain consulted read its headers to answer, found or
@@ -199,6 +202,12 @@ export function tenantMiddleware({
   const declarations = resolvers.map((resolver) => resolver.varyHeaders);
   const varyByConsulted = varyNamesByChainLength(declarations);
 
+  // One `warn` per resolver and outage, like the sibling JwtResolver's dedupe:
+  // the first failure of a resolver warns with the cause, further failures of
+  // the same outage log at debug, and an answer from that resolver re-arms the
+  // next outage. Kept per middleware instance, never module state.
+  const failedOutageLogged = new Set<number>();
+
   return async (ctx: IRequestContext, next: NextFunction) => {
     // Excluded paths skip the middleware body entirely — no resolver runs, no
     // tenant is stamped, and a `required` deployment does not reject them. A
@@ -225,18 +234,28 @@ export function tenantMiddleware({
       const resolver = resolvers[i];
       try {
         const result = await resolver.resolve(ctx.request);
+        // An answer, found or not, ends that resolver's outage.
+        failedOutageLogged.delete(i);
         if (result.present) {
           resolved = result.value;
           break;
         }
       } catch (err) {
         // A throwing resolver stops the chain: later resolvers must not turn a
-        // fault into a tenant, and the middleware answers 503 instead.
+        // fault into a tenant, and the middleware answers 503 instead. The
+        // cause is rendered once per outage; `describeError` masks URL
+        // userinfo and never carries the request's headers, so no tenant id or
+        // credential reaches the line.
         resolverFailed = true;
         if (logger) {
-          guardLogger(logger).warn(`Tenant resolver at index ${i} failed`, {
-            error: String(err),
-          });
+          const guarded = guardLogger(logger);
+          const metadata = { error: describeError(err) };
+          if (failedOutageLogged.has(i)) {
+            guarded.debug(`Tenant resolver at index ${i} failed`, metadata);
+          } else {
+            failedOutageLogged.add(i);
+            guarded.warn(`Tenant resolver at index ${i} failed`, metadata);
+          }
         }
         break;
       }

@@ -181,25 +181,28 @@ server that sends headers and then stalls counts as not answering — rejects wi
 `SecretProviderUnavailableError`, which carries a `503 Service Unavailable` status hint, so an
 application running `errorHandler` answers an outage with a retryable `503` instead of a masked
 `500`. The transport error is kept as `cause` for the log and never reaches the response body. HTTP
-5xx reads and writes also reject with `SecretProviderUnavailableError`. For 4xx, `404` reads as
-`null` and other statuses reject with a plain `Error`; an unparseable successful body remains a
-plain error. A value outside `0`–`2147483647` is refused with a `RangeError` when the application
-starts.
+5xx and 429 reads and writes also reject with `SecretProviderUnavailableError` — a store that
+answers "too many requests" counts as an outage, not a refusal, so the last value keeps serving. For
+other 4xx, `404` reads as `null` and other statuses reject with a plain `Error`; an unparseable
+successful body remains a plain error. A value outside `0`–`2147483647` is refused with a
+`RangeError` when the application starts.
 
 <!-- version:history -->
 
 **The cloud arms are bounded too (since 0.14.0).** `aws-secrets-manager`, `gcp` and `azure` read the
 same `options.requestTimeoutMs` (default `5000`), which covers the SDK's own retries. A call that
-fails on the network, does not answer in time, gets a `5xx`, or (on `gcp`) a gRPC `UNAVAILABLE` or
-`DEADLINE_EXCEEDED` rejects with `SecretProviderUnavailableError` (`503`); any other failure, such
-as a refused credential, rejects with an `Error` whose message starts
-`<ProviderClass> <get|set> failed:`, so the masked `500` names the backend in the log. Their lazily
-adapted clients report readiness with a listing call that reads no value — `ListSecrets`
-(`MaxResults: 1`), `listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — and
-read **reachable** whenever the backend answers, a refused credential included, because a
-least-privilege credential may lack the list permission. Since 0.15.0 a stored value that is not
-text — AWS `SecretBinary`, GCP bytes that are not valid UTF-8 — is refused by name; the providers
-return text only.
+fails on the network, does not answer in time, gets a `5xx` or `429` — for `aws-secrets-manager`
+also an AWS `ThrottlingException` —, or (on `gcp`) a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED`
+rejects with `SecretProviderUnavailableError` (`503`); any other failure, such as a refused
+credential, rejects with an `Error` whose message starts `<ProviderClass> <get|set> failed:`, so the
+masked `500` names the backend in the log. Their lazily adapted clients report readiness with a
+listing call that reads no value — `ListSecrets` (`MaxResults: 1`), `listSecrets` (`pageSize: 1`),
+`listPropertiesOfSecrets` (one page of one) — and read **reachable** whenever the backend answers, a
+refused credential included, because a least-privilege credential may lack the list permission.
+Since 0.15.0 a stored value that is not text — AWS `SecretBinary`, GCP bytes that are not valid
+UTF-8 — is refused by name; the providers return text only. A `gcp` value whose stored bytes begin
+with a UTF-8 byte order mark comes back without the mark: store such a secret without the mark when
+its exact first bytes matter.
 
 **Azure at `localhost`.** The Key Vault SDK refuses a vault whose authentication challenge does not
 name the vault's own domain, which an emulator at `localhost` cannot satisfy. Set
@@ -260,8 +263,8 @@ SecretsPlugin({
 });
 ```
 
-Vault read/write HTTP 5xx responses reject with `SecretProviderUnavailableError` (503), like
-cloud-provider outages; 4xx handling is unchanged (404 reads return null).
+Vault read/write HTTP 5xx and 429 responses reject with `SecretProviderUnavailableError` (503), like
+cloud-provider outages; other 4xx handling is unchanged (404 reads return null).
 
 ## Options
 
@@ -299,9 +302,11 @@ the read already running instead of asking the backend again (on Workers, where 
 await another's work, each request reads for itself). While the provider cannot be reached, the last
 value of a secret stays in use and the provider is asked again every 10 seconds; an answer that the
 secret is not found, or a refusal, ends the stale value for that name and is reported by that read.
-A secret that was never read, or `cacheTtlSeconds: 0`, leaves no value to keep.
-`staleOnOutage: false` turns the behaviour off, so a refresh that fails fails the read. An outage is
-logged once per secret, at `warn`, naming the secret and never the value.
+A store answering "too many requests" — Vault `429`, an AWS `ThrottlingException` — is an outage
+like a `5xx`, so the last value keeps serving until the store takes reads again. A secret that was
+never read, or `cacheTtlSeconds: 0`, leaves no value to keep. `staleOnOutage: false` turns the
+behaviour off, so a refresh that fails fails the read. An outage is logged once per secret, at
+`warn`, naming the secret and never the value.
 
 A directly built `SecretsService` timestamps its read cache with `performance.now()` by default, so
 `cacheTtlSeconds` expires entries there too; `SecretsPlugin` passes the runtime's monotonic clock

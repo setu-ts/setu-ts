@@ -648,8 +648,9 @@ describe('browser origin validation', () => {
     'Tauri://localhost',
   ];
   const MESSAGE = (option: string): string =>
-    `http-security-plugin: '${option}' must be an origin as a browser sends it: scheme and ` +
-    'host, lower case, without a default port, path or final slash.';
+    `http-security-plugin: '${option}' must be an origin as a browser sends it: a lower-case ` +
+    'scheme, without a default port, path or final slash; an http or https host is lower ' +
+    'case too, while another scheme keeps the letter case of its authority.';
 
   const corsText = (origin: string): Array<() => unknown> => [
     () => corsMiddleware({ origin }),
@@ -666,6 +667,18 @@ describe('browser origin validation', () => {
 
   it.each(ACCEPTED)('accepts %j through cors text, cors list and csrf trustedOrigins', (origin) => {
     for (const build of [...corsText(origin), ...corsList(origin), ...csrfTrusted(origin)]) {
+      expect(build).not.toThrow();
+    }
+  });
+
+  it('keeps the letter case of a non-http authority: chrome-extension://AbCdef is accepted', () => {
+    // Only the scheme must be lower case; the authority of another scheme is
+    // stored and compared as the browser sent it.
+    for (const build of [
+      ...corsText('chrome-extension://AbCdef'),
+      ...corsList('chrome-extension://AbCdef'),
+      ...csrfTrusted('chrome-extension://AbCdef'),
+    ]) {
       expect(build).not.toThrow();
     }
   });

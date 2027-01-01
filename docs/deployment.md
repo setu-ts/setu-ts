@@ -672,7 +672,7 @@ app.register(HttpSecurityPlugin({
   ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.5'] }, // your proxy's own address
   csrf: {},
 }));
-app.register(SessionPlugin({ secret, cookie: { secure: 'auto' } }));
+app.register(SessionPlugin({ secret, cookie: { secure: true } }));
 ```
 
 List only the addresses of your own proxies. A wide range such as `10.0.0.0/8` also trusts every
@@ -682,7 +682,10 @@ The header-only path is retained when no peer is available. IPv4 and IPv6 CIDRs 
 `proxyHops` and the leftmost default retain header-only selection and never check the peer; use
 `trustedProxies` when proxy addresses are stable; only `trustedProxies` mode with a trusted socket
 peer publishes a forwarded origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than
-pass a client's copy through, and restrict direct access to the application where possible.
+pass a client's copy through, and restrict direct access to the application where possible. Behind a
+proxy, keep the session cookie's `secure: true` (the default): `'auto'` follows the request protocol
+the proxy's forwarded headers publish, so it sets `Secure` only on traffic that arrives through the
+proxy.
 
 <!-- version:history -->
 

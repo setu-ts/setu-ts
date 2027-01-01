@@ -63,6 +63,30 @@ describe('FeatureFlagsPlugin', () => {
     expect(provider).toBe(customInstance);
   });
 
+  it('refuses a custom arm without an instance, naming the option', () => {
+    const ctx = createFakeContext();
+    expect(() =>
+      createProvider(
+        { provider: 'custom', options: {} } as unknown as FeatureFlagsPluginOptions,
+        ctx.ctx,
+      ),
+    ).toThrow(
+      "feature-flags-plugin: provider 'custom' requires options.instance: a FlagProvider with isEnabled, start and stop methods.",
+    );
+  });
+
+  it('refuses a custom instance without provider methods, naming the missing ones', () => {
+    const ctx = createFakeContext();
+    expect(() =>
+      createProvider(
+        { provider: 'custom', options: { instance: {} } } as unknown as FeatureFlagsPluginOptions,
+        ctx.ctx,
+      ),
+    ).toThrow(
+      "feature-flags-plugin: provider 'custom' options.instance is missing required method(s): 'isEnabled', 'start', 'stop'.",
+    );
+  });
+
   it("refuses the provider 'config' as now 'static'", () => {
     const ctx = createFakeContext();
     const legacy = Object.freeze({ provider: 'config', options: { flags: {} } });

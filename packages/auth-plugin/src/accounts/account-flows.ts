@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { CAPABILITIES, describeValueKind, guardLogger } from '@setu-ts/common';
+import { CAPABILITIES, describeError, describeValueKind, guardLogger } from '@setu-ts/common';
 import type {
   AccountFlowCallOptions,
   EmailVerificationOutcome,
@@ -155,14 +155,17 @@ export class AccountFlowsService implements IAccountFlows {
     }
     // Detached, so a known and an unknown address answer alike and at once: the lookup starts on a
     // later task, so even a directory doing synchronous work before its promise cannot delay the
-    // answer. The failure names its stage only: an error's own text may carry the address.
+    // answer. A failed lookup logs its stage only. A failed send logs its cause too, without the
+    // addresses and the token: a mailer's error can repeat the message it was given.
     let stage: 'lookup' | 'send' = 'lookup';
+    const hidden: string[] = [email];
     const job: Promise<void> = new Promise<void>((resolve) => {
       this.#deps.runtime.setTimeout(resolve, 0);
     })
       .then(() =>
-        this.#deliverReset(flow, email, scope, () => {
+        this.#deliverReset(flow, email, scope, (value) => {
           stage = 'send';
+          hidden.push(value);
         }),
       )
       .then(
@@ -175,7 +178,12 @@ export class AccountFlowsService implements IAccountFlows {
               // carry the token.
               error instanceof AccountFlowConfigurationError
               ? this.#warn(REFUSED_RESET_LINK, { stage: 'configuration' })
-              : this.#warn('password reset delivery failed', { stage }),
+              : this.#warn(
+                  'password reset delivery failed',
+                  stage === 'send'
+                    ? { stage, error: withoutValues(describeError(error), hidden) }
+                    : { stage },
+                ),
       );
     const tracked = job.finally(() => this.#pending.delete(tracked));
     this.#pending.add(tracked);
@@ -402,7 +410,7 @@ export class AccountFlowsService implements IAccountFlows {
     flow: ResolvedAccountFlow,
     email: string,
     scope: AccountScope,
-    sending: () => void,
+    hide: (value: string) => void,
   ): Promise<void> {
     const record = this.#accountOf(
       await callStore('auth-plugin: account directory', () =>
@@ -411,8 +419,8 @@ export class AccountFlowsService implements IAccountFlows {
       scope,
     );
     if (record === null) return;
-    sending();
-    await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE);
+    hide(record.email);
+    await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE, hide);
   }
 
   /** Signs a token bound to the record and mails its link. */
@@ -422,6 +430,7 @@ export class AccountFlowsService implements IAccountFlows {
     record: AccountRecord,
     scope: AccountScope,
     purpose: string,
+    hide?: (value: string) => void,
   ): Promise<void> {
     const bind =
       kind === 'password-reset' ? resetBinding(record, scope) : verificationBinding(record, scope);
@@ -430,6 +439,7 @@ export class AccountFlowsService implements IAccountFlows {
       { sub: record.id },
       { expiresIn: flow.expiresIn, bind },
     );
+    hide?.(token);
     const verified = await this.#deps.signer.verifyReserved<unknown>(purpose, token, { bind });
     // A token this service just signed verifies; its expiry is read back from it.
     // One that does not (its lifetime ran out in between) is never mailed.
@@ -465,8 +475,14 @@ export class AccountFlowsService implements IAccountFlows {
     );
   }
 
-  /** Logs a detached failure with no address or error text; a logger that fails cannot escape. */
-  #warn(message: string, metadata: { readonly stage: 'lookup' | 'send' | 'configuration' }): void {
+  /**
+   * Logs a detached failure; a logger that fails cannot escape. Only the send
+   * stage carries an error text, without the addresses and the token.
+   */
+  #warn(
+    message: string,
+    metadata: { readonly stage: 'lookup' | 'send' | 'configuration'; readonly error?: string },
+  ): void {
     try {
       if (this.#deps.services.has(CAPABILITIES.LOGGER)) {
         const logger = guardLogger(this.#deps.services.get(CAPABILITIES.LOGGER));
@@ -531,6 +547,16 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
     ...(tenantId === undefined ? {} : { tenantId }),
     ...(record.claims === undefined ? {} : { claims: Object.freeze({ ...record.claims }) }),
   });
+}
+
+/** Replaces every occurrence of the given values in a text, whatever their letter case. */
+function withoutValues(text: string, values: readonly string[]): string {
+  let shown = text;
+  for (const value of values) {
+    const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (literal !== '') shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');
+  }
+  return shown;
 }
 
 /**

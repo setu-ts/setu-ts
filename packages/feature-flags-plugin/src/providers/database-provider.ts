@@ -77,7 +77,8 @@ export class DatabaseProvider implements FlagProvider {
    * @param runtime - The runtime's timer services
    * @param logger - Receives each malformed definition and each failed poll
    * @throws {TypeError} When the options carry a key other than `store`,
-   *   `refreshIntervalMs` and `requestTimeoutMs`
+   *   `refreshIntervalMs` and `requestTimeoutMs`, or `store` is absent or has
+   *   no `loadFlags` method
    * @throws {RangeError} When `refreshIntervalMs` is not a whole number from 1 to 2147483647,
    *   or `requestTimeoutMs` is not a finite number from 0 to 2147483647
    */
@@ -96,7 +97,18 @@ export class DatabaseProvider implements FlagProvider {
       const refusal = deadlineRangeError('options.requestTimeoutMs', options.requestTimeoutMs);
       if (refusal !== null) throw refusal;
     }
-    this._store = options.store;
+    const store: unknown = options.store;
+    if (store === null || (typeof store !== 'object' && typeof store !== 'function')) {
+      throw new TypeError(
+        "feature-flags-plugin: 'database' requires options.store: an object with a loadFlags method.",
+      );
+    }
+    if (typeof (store as { readonly loadFlags?: unknown }).loadFlags !== 'function') {
+      throw new TypeError(
+        "feature-flags-plugin: 'database' options.store is missing the loadFlags method.",
+      );
+    }
+    this._store = store as IFlagStore;
     this._runtime = runtime;
     this._logger = logger;
     this._refreshIntervalMs =

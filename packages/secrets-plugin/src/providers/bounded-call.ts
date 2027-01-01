@@ -3,11 +3,12 @@
  * Manager, Azure Key Vault) bound a backend call and classify its failure.
  *
  * An outage — a refused or lost connection, an expired `requestTimeoutMs`, a
- * `5xx` answer, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` — becomes
- * {@linkcode SecretProviderUnavailableError} (`503`), as the Vault provider has
- * answered since 0.9.0. Any other failure (a refused credential, a malformed
- * name) becomes a plain `Error` naming the provider and the call, so the masked
- * `500` says which backend failed.
+ * `5xx` or `429` answer, an AWS `ThrottlingException`, a gRPC `UNAVAILABLE`
+ * or `DEADLINE_EXCEEDED` — becomes
+ * {@linkcode SecretProviderUnavailableError} (`503`), as the Vault provider
+ * has answered since 0.9.0. Any other failure (a refused credential, a
+ * malformed name) becomes a plain `Error` naming the provider and the call,
+ * so the masked `500` says which backend failed.
  *
  * Internal: nothing here is exported from the package barrel.
  *
@@ -23,6 +24,12 @@ export const DEFAULT_SECRETS_REQUEST_TIMEOUT_MS = 5000;
 /** gRPC status codes that mean the backend did not answer. */
 const GRPC_UNAVAILABLE = 14;
 const GRPC_DEADLINE_EXCEEDED = 4;
+
+/** HTTP status a store answers when one client asks faster than its quota allows. */
+const HTTP_TOO_MANY_REQUESTS = 429;
+
+/** AWS error name for a request put off until the client's quota frees up. */
+const AWS_THROTTLING = 'ThrottlingException';
 
 /** The longest cause message copied into a provider-named error. */
 const MAX_CAUSE_MESSAGE = 300;
@@ -107,16 +114,19 @@ export function answerOf(
 }
 
 /**
- * Reports whether a rejection means the backend did not answer.
+ * Reports whether a rejection means the backend cannot serve the call now:
+ * it did not answer, or it put the call off (`5xx`, `429`, AWS
+ * `ThrottlingException`).
  *
  * @param error - The rejection
  * @returns `true` for an outage
  */
 export function isSecretsOutage(error: unknown): boolean {
   if (error instanceof SecretsDeadlineError || isConnectionFault(error)) return true;
+  if (error instanceof Error && error.name === AWS_THROTTLING) return true;
   const answer = answerOf(error);
   if (answer === undefined) return false;
-  if (answer.kind === 'http') return answer.code >= 500;
+  if (answer.kind === 'http') return answer.code >= 500 || answer.code === HTTP_TOO_MANY_REQUESTS;
   return answer.code === GRPC_UNAVAILABLE || answer.code === GRPC_DEADLINE_EXCEEDED;
 }
 

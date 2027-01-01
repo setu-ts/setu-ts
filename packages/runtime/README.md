@@ -117,8 +117,11 @@ default response format and warns; only unhinted and 5xx-hinted failures keep it
 
 `ctx.request.bodyStream()` gives the body as a stream under the same cap, so a large upload can go
 to storage without being held in memory. `bodyStream({ maxBytes })` sets the bound of that one read
-instead: it may be above or below `maxBodyBytes`. Past the bound the stream errors with
-`RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and stored.
+instead: it may be above or below `maxBodyBytes`. It does not lift `requestSize.maxBodySize`: an
+upload that declares its length is refused there before the handler runs. Give a streamed-upload
+route its own `maxBodyBytes`, which replaces both limits for that route. Past the bound the stream
+errors with `RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and
+stored.
 
 <!-- version:history -->
 
@@ -129,11 +132,14 @@ A route can set a limit of its own with `maxBodyBytes`, or `@MaxBodyBytes` on a 
 ```typescript
 import { CAPABILITIES, type IStorage } from '@setu-ts/common';
 
-app.router.post('/exports/:id', async (ctx) => {
-  const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
-  const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
-  await storage.putStream!(ctx.params['id']!, upload);
-  return ctx.response.status(204).send();
+app.router.post('/exports/:id', {
+  maxBodyBytes: 200 * 1024 * 1024,
+  handler: async (ctx) => {
+    const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
+    const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
+    await storage.putStream!(ctx.params['id']!, upload);
+    return ctx.response.status(204).send();
+  },
 });
 ```
 

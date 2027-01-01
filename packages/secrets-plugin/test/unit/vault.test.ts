@@ -91,7 +91,7 @@ describe('HashiCorpVaultProvider', () => {
     });
     await providerNoField.connect();
     await expect(providerNoField.get('x')).rejects.toThrow(
-      'Vault read for x: field value must be text',
+      "Vault read for x: item has no field value; name one with '#value'",
     );
   });
 

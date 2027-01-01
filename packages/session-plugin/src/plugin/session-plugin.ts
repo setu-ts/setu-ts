@@ -173,6 +173,15 @@ function readStore(store: SessionPluginOptions['store']): SessionPluginOptions['
     checks.required.func('store.read', store.read);
     checks.required.func('store.write', store.write);
     checks.required.func('store.destroy', store.destroy);
+    // Optional members, checked when set so a non-function is refused here and
+    // not at the health indicator or app.stop(), where the wrapper calls them.
+    // `null` reads as left out downstream (withStoreFaults), so it passes.
+    if (store.isHealthy !== undefined && store.isHealthy !== null) {
+      checks.required.func('store.isHealthy', store.isHealthy);
+    }
+    if (store.close !== undefined && store.close !== null) {
+      checks.required.func('store.close', store.close);
+    }
     return store;
   }
   return checks.oneOf('store', store, ['memory', 'cache']);

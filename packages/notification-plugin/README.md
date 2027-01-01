@@ -85,9 +85,7 @@ attachments.
 quotes. Anything else fails the email channel before it reaches the mailer: a second address, an
 empty value, an address over 254 characters, a misplaced dot, an invisible character in the address,
 a control character or a line separator. Write a domain that needs an invisible character, as some
-Persian ones do, in its `xn--` form. With SendGrid give the address alone: `MailPlugin` puts the
-whole sender in SendGrid's address field. To send from several addresses, call `mailer.send`
-yourself, which takes `from` as given.
+Persian ones do, in its `xn--` form.
 
 ## Store channel and inbox
 
