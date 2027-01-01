@@ -83,7 +83,8 @@ Values are merged in the following order (highest precedence first):
 2. **Earlier file paths** (`.env.local` overrides `.env`)
 3. **Later file paths**
 
-`undefined` entries in `runtime.env` are filtered out.
+`undefined` entries in `runtime.env` are filtered out. A value the runtime has already loaded from
+one of these files still counts as a file value, so its `${NAME}` references are filled in.
 
 The plugin reads the same files while your tests run. For a value of their own, set it in the
 environment of the test process, for example with a test script that loads `.env.test`.

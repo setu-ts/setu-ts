@@ -32,7 +32,7 @@ import { validateConfig } from '../validators/config-validator.ts';
 /**
  * Builds an immutable configuration snapshot from the environment.
  *
- * Sources are merged (runtime environment over `.env` files), `${NAME}`
+ * Sources are merged, with different environment values taking precedence over files. `${NAME}`
  * references are expanded in file-sourced values (in all values with
  * `expandVariables: 'all'`, never when disabled), and a supplied schema validates and
  * coerces the result — in that order, so references observe final values and
@@ -92,6 +92,7 @@ export async function loadConfig(
             : { envFileOptional: given.envFileOptional }),
         };
 
+  const expansion = given.expandVariables ?? true;
   // Load raw string values from environment and files — the ONE pass, with
   // provenance observed as each existing merge step wins when enabled.
   const {
@@ -104,12 +105,12 @@ export async function loadConfig(
     policy === null
       ? undefined
       : { approvedKeys: policy.aliasByKey, aliasByPath: policy.aliasByPath },
+    expansion !== false,
   );
   // Approved reference ALIASES per expanded approved key: the raw reference
   // names are mapped (and unapproved ones dropped) inside the observer, so
   // no raw key name outlives the expansion step.
   const expansions = new Map<string, readonly string[]>();
-  const expansion = given.expandVariables ?? true;
   const raw =
     expansion === false
       ? loaded

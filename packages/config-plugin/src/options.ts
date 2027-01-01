@@ -70,8 +70,8 @@ export interface ConfigPluginOptions {
 
   /**
    * Controls `${NAME}` reference expansion. `true` (default) expands
-   * references only in values whose winning source is a file; environment
-   * values arrive exactly as set. `'all'` also expands references in
+   * references in file values, including values preloaded by the runtime
+   * that match the winning file. `'all'` also expands references in
    * environment values (never unescaping them). `false` changes nothing at
    * all, backslashes included.
    *

@@ -8,6 +8,7 @@ import {
   parseEnv,
   type IFileSystem,
   type IRuntimeServices,
+  type RuntimePlatform,
 } from '@setu-ts/common';
 
 import type { EnvSourceObservation } from '../diagnostics/provenance.ts';
@@ -57,7 +58,7 @@ export interface EnvLoadResult {
 /**
  * Loads and merges raw configuration sources.
  *
- * Runtime environment variables override all dotenv files. Among files,
+ * Different runtime environment values override dotenv values. Among files,
  * earlier paths override later paths. Expansion deliberately happens after
  * this function so references observe the final values.
  *
@@ -74,24 +75,13 @@ export async function loadEnv(
 }
 
 /**
- * The one merge implementation, with optional provenance observation. When
- * `diagnostics` is absent the observations map is not built at all — the
- * disabled path does no new work — while `fileKeys` is always tracked, and
- * the merge itself is byte-identical to
- * {@linkcode loadEnv} in both cases: the same loop order, the same
- * assignments, the same errors.
- *
- * As each existing merge step wins for an APPROVED key, the winning source
- * displaces the previous one: the displaced source's approved alias is
- * appended to the key's displacement list (lowest-precedence first, capped
- * at the approved budget) and the record is replaced by the winner. An
- * unapproved key is merged exactly as before and never observed — not even
- * transiently — and an unapproved file path contributes only its category,
- * never the path, its name, or a count.
+ * Merges files and the environment, with optional provenance. An environment value
+ * that matches the runtime's reading of the winning file keeps that file's origin.
  *
  * @param runtime - Runtime services providing environment and optional files
  * @param options - Source-loading options
  * @param diagnostics - Optional provenance aliasing
+ * @param expand - Use the file text for values that will be expanded
  * @returns Merged values plus per-key source observations
  * @throws {Error} If configured files cannot be accessed or parsed
  * @internal
@@ -100,6 +90,7 @@ export async function loadEnvWithProvenance(
   runtime: IRuntimeServices,
   options: EnvLoaderOptions = {},
   diagnostics?: EnvProvenanceOptions,
+  expand = false,
 ): Promise<EnvLoadResult> {
   const paths = normalizePaths(options.envFilePath);
   const fileSystem = runtime.fs;
@@ -110,26 +101,28 @@ export async function loadEnvWithProvenance(
 
   const sources = new Map<string, EnvSourceObservation>();
   const fileKeys = new Set<string>();
+  const env = runtime.env;
   const merged =
-    fileSystem === undefined
+    fileSystem === undefined || paths.length === 0
       ? {}
       : await loadFiles(
           fileSystem,
+          runtime.platform(),
+          env,
           paths,
           options.envFileOptional ?? false,
           diagnostics,
           sources,
           fileKeys,
         );
-  for (const [key, value] of Object.entries(runtime.env)) {
-    if (value !== undefined) {
-      // The environment wins, so the key is no longer file-sourced.
-      fileKeys.delete(key);
-      if (diagnostics !== undefined && diagnostics.approvedKeys.has(key)) {
-        recordDisplacement(sources, key, { origin: 'environment' });
-      }
-      merged[key] = value;
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const fromFile = fileKeys.has(key);
+    if (fromFile && expand) continue;
+    if (!fromFile && diagnostics !== undefined && diagnostics.approvedKeys.has(key)) {
+      recordDisplacement(sources, key, { origin: 'environment' });
     }
+    merged[key] = value;
   }
   return diagnostics === undefined
     ? { values: merged, sources: new Map(), fileKeys }
@@ -174,6 +167,8 @@ function normalizePaths(path: string | readonly string[] | undefined): readonly 
 
 async function loadFiles(
   fileSystem: IFileSystem,
+  platform: RuntimePlatform,
+  env: IRuntimeServices['env'],
   paths: readonly string[],
   optional: boolean,
   diagnostics: EnvProvenanceOptions | undefined,
@@ -200,12 +195,18 @@ async function loadFiles(
         cause: error,
       });
     }
-    for (const key of Object.keys(parsed)) {
-      fileKeys.add(key);
+    const keys = Object.keys(parsed);
+    const native = keys.some((key) => Object.hasOwn(env, key))
+      ? runtimeFileValues(content, parsed, platform, env)
+      : undefined;
+    for (const key of keys) {
+      const inherited = Object.hasOwn(env, key) ? env[key] : undefined;
+      if (inherited === undefined || native?.get(key) === inherited) fileKeys.add(key);
+      else fileKeys.delete(key);
     }
     if (diagnostics !== undefined) {
       const sourceAlias = diagnostics.aliasByPath.get(path);
-      for (const key of Object.keys(parsed)) {
+      for (const key of keys) {
         if (!diagnostics.approvedKeys.has(key)) {
           continue;
         }
@@ -218,6 +219,57 @@ async function loadFiles(
     Object.assign(merged, parsed);
   }
   return merged;
+}
+
+/** Reads the validated file's entries as the runtime's dotenv loader reads them. */
+function runtimeFileValues(
+  content: string,
+  parsed: Readonly<Record<string, string>>,
+  platform: RuntimePlatform,
+  env: IRuntimeServices['env'],
+): Map<string, string> {
+  if (platform === 'cloudflare-workers') return new Map(Object.entries(parsed));
+
+  const entries = new Map<string, { value: string; quoted: string | undefined }>();
+  for (const line of content.split(/\r?\n/)) {
+    const entry = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (entry === null) continue;
+    const key = entry[1]!;
+    if (platform === 'deno' && entries.has(key)) continue;
+    const raw = entry[2]!;
+    const quoted = /^(['"`])/.exec(raw)?.[1];
+    const close =
+      quoted === '"' && platform !== 'node'
+        ? /^"(?:[^"\\]|\\.)*"/.exec(raw)?.[0].length
+        : undefined;
+    const value =
+      quoted === undefined
+        ? raw.split('#', 1)[0]!.trim()
+        : raw.slice(1, close === undefined ? raw.indexOf(quoted, 1) : close - 1);
+    entries.set(key, { value: quoted === '"' ? value.replaceAll('\\n', '\n') : value, quoted });
+  }
+
+  const values = new Map<string, string>();
+  const resolve = (key: string, visiting: Set<string>): string => {
+    const entry = entries.get(key);
+    if (entry === undefined || visiting.has(key)) return '';
+    if (platform === 'node' || (platform === 'deno' && entry.quoted === "'")) return entry.value;
+    visiting.add(key);
+    const value = entry.value.replace(
+      /\\\$|\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g,
+      (match: string, braced?: string, bare?: string) => {
+        if (match === '\\$') return '$';
+        const name = (braced ?? bare)!;
+        if (platform === 'deno' && !values.has(name) && entries.has(name)) return '';
+        const inherited = Object.hasOwn(env, name) ? env[name] : undefined;
+        return inherited ?? values.get(name) ?? (platform === 'bun' ? resolve(name, visiting) : '');
+      },
+    );
+    visiting.delete(key);
+    return value;
+  };
+  for (const key of entries.keys()) values.set(key, resolve(key, new Set()));
+  return values;
 }
 
 /**
