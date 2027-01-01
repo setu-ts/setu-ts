@@ -64,7 +64,7 @@ describe('optional dependency listed later', () => {
         message: 'Optional dependency is listed later and will be undefined',
         metadata: {
           class: 'Consumer',
-          token: 'late',
+          dependency: 'late',
           hint: 'List the service before the class, or register DiPlugin.',
         },
       },

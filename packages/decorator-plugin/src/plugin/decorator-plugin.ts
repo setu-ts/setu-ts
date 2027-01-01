@@ -729,7 +729,7 @@ function resolveClassInstance(
         if (listed?.has(dependency)) {
           ctx.logger?.warn('Optional dependency is listed later and will be undefined', {
             class: className(target),
-            token: dependency,
+            dependency,
             hint: 'List the service before the class, or register DiPlugin.',
           });
         }
