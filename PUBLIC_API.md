@@ -2348,15 +2348,24 @@ app.register(
 
 `DatabasePluginOptions` is a union discriminated on `type`, and each arm names the options its
 adapter cannot run without: `'prisma'` requires `options.prismaClient`, `'drizzle'` requires both
-`options.drizzleInstance` and `options.drizzleTables`, `'mongodb'` requires `options.url` (or an
-injected `options.client`), `'dynamodb'` requires `options.region` (or an injected
-`options.client`), and `'custom'` requires `adapter`. Omitting one is a **compile error** rather
-than a startup throw. The exported arms are `MemoryDatabaseOptions`, `PrismaDatabaseOptions`,
-`DrizzleDatabaseOptions`, `MongoDatabaseOptions`, `DynamoDatabaseOptions` and
-`CustomDatabaseOptions`; `BuiltInDatabaseOptions` is the union of the five built-in arms and keeps
-its published name, so an existing annotation carrying a memory configuration still compiles.
-`PrismaAdapterOptions` and `DrizzleAdapterOptions` narrow `DatabaseAdapterOptions` for their arm;
-`MongoAdapterOptions` and `DynamoAdapterOptions` are their arms' dedicated driver option bags.
+`options.drizzleInstance` and `options.drizzleTables` — the map may be empty (since 0.15.0), and a
+repository of an entity it does not list fails — `'mongodb'` requires `options.url` (or an injected
+`options.client`), `'dynamodb'` requires `options.region` (or an injected `options.client`), and
+`'custom'` requires `adapter`. Omitting one is a **compile error** rather than a startup throw. The
+exported arms are `MemoryDatabaseOptions`, `PrismaDatabaseOptions`, `DrizzleDatabaseOptions`,
+`MongoDatabaseOptions`, `DynamoDatabaseOptions` and `CustomDatabaseOptions`;
+`BuiltInDatabaseOptions` is the union of the five built-in arms and keeps its published name, so an
+existing annotation carrying a memory configuration still compiles. `PrismaAdapterOptions` and
+`DrizzleAdapterOptions` narrow `DatabaseAdapterOptions` for their arm; `MongoAdapterOptions` and
+`DynamoAdapterOptions` are their arms' dedicated driver option bags.
+
+The Drizzle options take `onClose` (since 0.15.0), called once after the adapter has disconnected:
+at shutdown, and when startup fails after the adapter was built. It ends a pool the application
+built, and a generated project already has it: `setu add database --type drizzle` writes
+`src/database/client.ts`, whose `databaseOptions()` builds the pool from `DATABASE_URL`, takes every
+table `schema.ts` exports as `drizzleTables`, and passes the `onClose` that ends that pool. With a
+database per tenant, each connection runs the `onClose` of its own options, and the store then runs
+its own: end a pool in one of the two.
 
 Three Prisma 7 prerequisites are the application's to supply and are documented in the package
 README: the driver-adapter package, a `prisma.config.ts` (Prisma 7 rejects `url` in

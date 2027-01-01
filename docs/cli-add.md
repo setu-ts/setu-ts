@@ -63,6 +63,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin` with one example flag, switched off, that you replace                               |
 | `add database --type memory`                          | `DatabasePlugin({ type: 'memory' })`                                                                                   |
 | `add database --type drizzle` or `prisma`             | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                   |
+| the same, with `drizzle`                              | also `src/database/schema.ts`, `src/database/client.ts` and the registration; not on Workers                           |
 | `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`) |
 | `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself          |
 | `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                        |
@@ -155,9 +156,31 @@ setu add database --type prisma
 ```
 
 Drizzle adds `db:generate` and `db:migrate` with drizzle-kit, and `drizzle.config.ts`; Prisma adds
-`db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`. You write the
-schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
-[database setup](../packages/database-plugin/README.md#prisma-7-setup).
+`db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`.
+
+On Node, Bun and Deno, `add database --type drizzle` also writes:
+
+- `src/database/schema.ts`: export your tables here. A table's export name is the name
+  `getRepository()` takes.
+- `src/database/client.ts`: its `databaseOptions()` reads `DATABASE_URL`, opens the pool, passes
+  every exported table, and ends the pool when the application stops.
+- the registration in `setu.config.ts`, and the driver in the project's dependencies.
+
+They are written together or not at all. None of the three is written, and the steps are printed,
+when:
+
+- one of the two files already exists
+- a database is already registered, or `setu.config.ts` cannot be edited
+- `drizzle.config.ts` names another schema file
+
+On Workers the D1 registration is printed. With Prisma you write `prisma/schema.prisma` yourself:
+see the [database setup](../packages/database-plugin/README.md#prisma-7-setup).
+
+Some packages ask for a table by a fixed name:
+
+- **Outbox and inbox:** export the table as `Outbox` or `Inbox`, or add it under that name to
+  `drizzleTables` in `src/database/client.ts`.
+- **Agent runs:** add `...schema.AGENT_RUN_TABLES` to `drizzleTables` in the same file.
 
 The tests get a database of their own, so they never write to the one you develop against. `add`
 puts its address in `.env.test` (`app_test` on the same PostgreSQL server, `<member>_test` for a
@@ -219,9 +242,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 ### What is recorded and written
 
 - The peers a backend needs are recorded, such as `drizzle-orm` for Drizzle and `mongodb` for
-  MongoDB. The clients your own code creates are not. They are in the printed install command: `pg`
-  or `@libsql/client` for Drizzle, `@prisma/client@7`, `@prisma/adapter-pg@7` and `pg` for Prisma,
-  and the Qdrant client for `--adapter qdrant`. Every printed registration names its imports.
+  MongoDB. The clients your own code creates are not; they are in the printed install command:
+  `@prisma/client@7`, `@prisma/adapter-pg@7` and `pg` for Prisma, and the Qdrant client for
+  `--adapter qdrant`. Drizzle's `pg` or `@libsql/client` is recorded when the command writes
+  `src/database/client.ts`, and printed otherwise. Every printed registration names its imports.
 - `AuthPlugin` is written only when the dotenv file holds one `JWT_SECRET` of at least 32 bytes with
   no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
 - `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the
@@ -245,8 +269,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   workspace's name, so members share one topic.
 - `add agent-runs` writes a definition that starts, but whose runs fail until you choose its model.
   With Drizzle on PostgreSQL it also writes the four tables to `src/database/agent-run-tables.ts`
-  and exports them from `src/database/schema.ts`; pass `AGENT_RUN_TABLES` in `drizzleTables`. On
-  another database, see [the tables](../packages/agent-runs-plugin/README.md#tables).
+  and exports them from `src/database/schema.ts`; pass `AGENT_RUN_TABLES` in `drizzleTables`, or
+  with the generated client module add `...schema.AGENT_RUN_TABLES` to `drizzleTables` in
+  `src/database/client.ts`. On another database, see
+  [the tables](../packages/agent-runs-plugin/README.md#tables).
 - `add audit` writes `storage: 'log'`: entries go to the app's log, not to a table you can query.
   `memory` loses them at a restart. `--storage file` on Deno gives the start tasks
   `--allow-write=./audit.log`. `storage: 'database'` and a store of your own need code you write;

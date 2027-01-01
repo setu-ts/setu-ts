@@ -114,25 +114,41 @@ export const pool = new Pool({
 pool.on('error', (error: Error) => console.warn('Database pool error', describeError(error)));
 const database = drizzle(pool);
 export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
+export const endPool = () => pool.end();
 ```
 
 ```typescript
 // setu.config.ts
 import { DatabasePlugin } from '@setu-ts/database-plugin';
-import { drizzleInstance } from './src/database.ts';
+import { drizzleInstance, endPool } from './src/database.ts';
 
 const plugin = DatabasePlugin({
   type: 'drizzle',
   options: {
     drizzleInstance,
     drizzleTables: { User: users }, // your Drizzle table objects
+    onClose: endPool,
   },
 });
 ```
 
 When the pool has no `'error'` listener, the framework attaches one after connect, reporting through
 the optional logger's `warn`. Without a logger it still attaches the listener. Existing app
-listeners are preserved. The listener remains for the pool's lifetime; the app closes its pool.
+listeners are preserved. The listener remains for the pool's lifetime.
+
+The adapter calls `onClose` once after it has disconnected: at shutdown, and when startup fails
+after the adapter was built. Keep the pool and its close in one module, as above. An empty
+`drizzleTables` starts the application; asking for a repository of a name the map does not list
+fails with the unknown-entity error.
+
+`setu add database --type drizzle` writes the client module and the registration for you:
+`src/database/client.ts` builds the pool from `DATABASE_URL`, takes every table
+`src/database/schema.ts` exports as `drizzleTables`, and ends the pool in `onClose` —
+`database.$client.end()` on PostgreSQL, `database.$client.close()` on SQLite.
+
+With a database per tenant (`createDatabaseTenantDataStore`), each connection runs the `onClose` of
+its own options when its adapter disconnects, and the store then calls its own `onClose`. End the
+pool in one of the two, not in both.
 
 Set `connectionTimeoutMillis` on every pool. A caller that waits for a connection of a full pool
 otherwise waits forever; with the bound, the wait ends with `503` (`DatabaseUnavailableError`,
@@ -337,15 +353,16 @@ the `'dynamodb'` arm its `DynamoAdapterOptions`, see [the DynamoDB backend](#the
 and the `'bigtable'` arm its `BigtableAdapterOptions` — see
 [the Cloud Bigtable backend](https://setu-ts.dev/docs/database-backends/#the-cloud-bigtable-backend).
 
-| `options` field        | Type                      | Default | Read by                                                                                                                                                              |
-| ---------------------- | ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `logQueries`           | `boolean`                 | `false` | The database **service**, so it applies to every adapter including `'custom'` — logs entity, operation and monotonic duration.                                       |
-| `prismaClient`         | `unknown`                 | —       | Prisma. Required.                                                                                                                                                    |
-| `provider`             | `PrismaSqlProvider`       | derived | Prisma. Names the connector when it cannot be detected; see `contains` below.                                                                                        |
-| `drizzleInstance`      | `DrizzleDatabaseIdentity` | —       | Drizzle. Required; created by `createDrizzleDatabase()`.                                                                                                             |
-| `drizzleTables`        | `Record<string, unknown>` | —       | Drizzle. Required; entity name → real table definition.                                                                                                              |
-| `transactionTimeoutMs` | `number` (ms)             | `30000` | Prisma only. Raises Prisma's ~5 s interactive-transaction default, which is too short for a full Unit of Work. Unread by Memory and Drizzle.                         |
-| `url`                  | `string`                  | —       | **Deprecated and unread by Prisma** — a v7 client carries its own connection configuration; see below. The `'mongodb'` arm reads it as the driver connection string. |
+| `options` field        | Type                          | Default | Read by                                                                                                                                                              |
+| ---------------------- | ----------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logQueries`           | `boolean`                     | `false` | The database **service**, so it applies to every adapter including `'custom'` — logs entity, operation and monotonic duration.                                       |
+| `prismaClient`         | `unknown`                     | —       | Prisma. Required.                                                                                                                                                    |
+| `provider`             | `PrismaSqlProvider`           | derived | Prisma. Names the connector when it cannot be detected; see `contains` below.                                                                                        |
+| `drizzleInstance`      | `DrizzleDatabaseIdentity`     | —       | Drizzle. Required; created by `createDrizzleDatabase()`.                                                                                                             |
+| `drizzleTables`        | `Record<string, unknown>`     | —       | Drizzle. Required; entity name → real table definition. An empty object starts.                                                                                      |
+| `onClose`              | `() => void \| Promise<void>` | —       | Drizzle. Called once after the adapter has disconnected, at shutdown and on a failed start; see [Drizzle pool setup](#drizzle-pool-setup).                           |
+| `transactionTimeoutMs` | `number` (ms)                 | `30000` | Prisma only. Raises Prisma's ~5 s interactive-transaction default, which is too short for a full Unit of Work. Unread by Memory and Drizzle.                         |
+| `url`                  | `string`                      | —       | **Deprecated and unread by Prisma** — a v7 client carries its own connection configuration; see below. The `'mongodb'` arm reads it as the driver connection string. |
 
 Schema migrations use the scripts `setu add database --type drizzle|prisma` adds; data migrations
 use `setu g migration` and `src/migrations/run.ts`. The schema files remain application-owned. The

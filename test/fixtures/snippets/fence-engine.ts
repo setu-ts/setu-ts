@@ -963,7 +963,8 @@ export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string)
   // `DatabasePlugin` call still checks against the actual contract.
   const databaseModule =
     "import type { DrizzleDatabaseIdentity } from '@setu-ts/database-plugin';\n" +
-    'export declare const drizzleInstance: DrizzleDatabaseIdentity;\n';
+    'export declare const drizzleInstance: DrizzleDatabaseIdentity;\n' +
+    'export declare const endPool: () => Promise<void>;\n';
   await mkdir(`${scratchDir}/src`, { recursive: true });
   await writeFile(`${scratchDir}/src/database.ts`, databaseModule);
   // The auth-plugin README's full-stack sign-in recipe imports its module's

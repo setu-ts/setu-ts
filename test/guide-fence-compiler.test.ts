@@ -92,7 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
-  'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
+  'docs/tutorial.md': { total: 30, ts: 6, compile: 0, external: 0, pseudocode: 0, skipped: 24 },
   'docs/programmatic-api.md': {
     // The Hono middleware section adds one fence: it imports `@setu-ts/common`
     // beside `hono`, so it compiles as a fragment through the committed `ctx`
@@ -466,12 +466,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The NATS client install command in the same guide (+1 skipped shell fence).
   // The typed token example in docs/custom-plugins.md (+1 compiling).
   // Storing one credentials value in docs/cli-build.md (+1 skipped shell fence).
-  total: 548,
-  ts: 381,
+  // The database steps `setu add database` now does itself leave docs/tutorial.md
+  // (-3 project files, -5 skipped).
+  total: 540,
+  ts: 378,
   compile: 339,
   external: 33,
   pseudocode: 0,
-  skipped: 167,
+  skipped: 162,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -576,7 +578,7 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
     const projectFences = all.filter(({ kind }) => kind === 'compile-in-project');
     expect(projectFences.map(({ fence }) => fence.guide)).toEqual(
-      Array(9).fill('docs/tutorial.md'),
+      Array(6).fill('docs/tutorial.md'),
     );
   });
 

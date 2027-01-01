@@ -12,6 +12,18 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check the repository names `setu.W013` names
+
+**Who:** Projects whose CI runs `setu check --strict` (`@setu-ts/cli`'s `setu check`).
+
+- `setu check` reports `setu.W013` when a `getRepository('<name>')` call names no entry of the
+  application's Drizzle table map. Correct the spelling, or export the table the name stands for
+  from `src/database/schema.ts` and run `db:generate` and `db:migrate`.
+- When the call is deliberate, silence it in `.setu-ts/check.json`. It stops a build only under
+  `setu check --strict`; the generated `check` script does not pass that flag.
+
+See the [changelog](../CHANGELOG.md).
+
 ### Use `windowMs` and `timeoutMs` in policies
 
 **Who:** Apps with resilience or SDK policies.
