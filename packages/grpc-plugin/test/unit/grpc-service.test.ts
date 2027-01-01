@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { GrpcService } from '../../src/services/grpc-service.ts';
+import { GrpcService, startGrpcService } from '../../src/services/grpc-service.ts';
 import {
   createFakeConnectRuntime,
   type FakeConnectRuntime,
@@ -98,6 +98,14 @@ describe('GrpcService — service registration', () => {
     service.addService(whole as unknown as GrpcServiceDefinition, {
       [names(whole)[0]!]: () => ({}),
     });
+    expect(lines).toEqual([]);
+    startGrpcService(service);
+    expect(lines).toEqual([
+      [
+        'gRPC service has methods without a handler; they answer Unimplemented',
+        { service: 'example.Two', missing: [names(two)[1]] },
+      ],
+    ]);
     await service.handleRequest(new Request('http://x/unknown'));
     // A later service builds the router again; the line is not repeated.
     service.addService(echoDefinition);

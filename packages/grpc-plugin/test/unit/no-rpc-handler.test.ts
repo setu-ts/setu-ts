@@ -40,6 +40,7 @@ function createHarness() {
       onClose(hook: () => void | Promise<void>) {
         closeHooks.push(hook);
       },
+      onBootstrap: () => {},
     },
     logger: {
       warn: () => {},

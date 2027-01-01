@@ -34,7 +34,7 @@ import { createRedactionService, isPromiseLike, serializeError } from '@setu-ts/
 import { grpcCodeName, isCallerFailure } from './failure-level.ts';
 import { gzipRouterOptions } from './gzip.ts';
 import { callerError } from './handler-error.ts';
-import { runServiceMiddleware } from './request-context.ts';
+import { grpcRequestContext, runServiceMiddleware } from './request-context.ts';
 
 /** Fully-qualified name of the built-in health service. */
 const HEALTH_SERVICE_NAME = 'grpc.health.v1.Health';
@@ -256,7 +256,15 @@ type Handler = (...args: unknown[]) => unknown;
 /** What the wrapper reads of the context that Connect passes to a handler. */
 interface CallContext {
   readonly signal?: AbortSignal;
+  readonly values?: Parameters<typeof grpcRequestContext>[0]['values'];
   timeoutMs?: () => number | undefined;
+}
+
+/** The id of the request behind a handler call, when the call carries one. */
+function requestIdOf(context: CallContext | undefined): string | undefined {
+  const values = context?.values;
+  if (values === undefined) return undefined;
+  return grpcRequestContext({ values })?.id;
 }
 
 /**
@@ -375,7 +383,11 @@ function guardProcedure(
   // error. Without the guards, a logger failure would escape `reportAndRethrow`
   // before the `throw error`, and an outer interceptor would observe the logger
   // failure instead of the handler failure.
-  const reportAndRethrow = (error: unknown, signal: AbortSignal | undefined): never => {
+  const reportAndRethrow = (
+    error: unknown,
+    signal: AbortSignal | undefined,
+    requestId: string | undefined,
+  ): never => {
     const answer = callerError(error, runtime);
     try {
       const logger = resolveLogger();
@@ -386,12 +398,17 @@ function guardProcedure(
           const code = grpcCodeName(runtime.errorCode(answer));
           written = logger.warn('gRPC handler failed', {
             procedure,
+            ...(requestId === undefined ? {} : { requestId }),
             ...(code === undefined ? {} : { code }),
             name: serialized.name,
             message: serialized.message,
           });
         } else {
-          written = logger.error('gRPC handler failed', { procedure, ...serialized });
+          written = logger.error('gRPC handler failed', {
+            procedure,
+            ...(requestId === undefined ? {} : { requestId }),
+            ...serialized,
+          });
         }
         // An `async` method that rejects would end the process.
         if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
@@ -407,8 +424,9 @@ function guardProcedure(
     // Connect passes the call's context second, whatever the method's kind.
     const context = args[1] as CallContext | undefined;
     const signal = context?.signal;
+    const requestId = requestIdOf(context);
     if (context !== undefined) keepTimeLimit(context);
-    const fail = (error: unknown): never => reportAndRethrow(error, signal);
+    const fail = (error: unknown): never => reportAndRethrow(error, signal, requestId);
     let result: unknown;
     try {
       result = fn(...args);
