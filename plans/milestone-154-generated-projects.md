@@ -110,9 +110,10 @@ each as recommended.
 - **Decision:** on Node, Bun and Deno the command also writes two files and the registration:
   - `src/database/schema.ts`: a comment that says how to export a table, and `export {};`. No table.
   - `src/database/client.ts`: `databaseOptions()`, a factory that reads `DATABASE_URL` when called
-    (importing the file opens nothing), builds the pool with `connectionTimeoutMillis: 5000` and an
-    `'error'` listener, and returns `{ drizzleInstance, drizzleTables, onClose }`. SQLite uses
-    `@libsql/client`, as the command already does.
+    (importing the file opens nothing), builds the pool with `connectionTimeoutMillis: 5000`, and
+    returns `{ drizzleInstance, drizzleTables, onClose }`. SQLite uses `@libsql/client`, as the
+    command already does. It adds no pool `'error'` listener: the plugin attaches one that reports
+    through the logger.
   - The registration in `setu.config.ts`:
     `database: { type: 'drizzle', options: databaseOptions() }` in a starter,
     `DatabasePlugin({ … })` elsewhere, through the code that already writes arms.
@@ -136,6 +137,10 @@ each as recommended.
 
 - **Decision:** `client.ts` imports the schema as a namespace and builds `drizzleTables` from every
   export for which `is(value, Table)` holds. An entity's name is its export's name.
+- Tables that a package asks for by a fixed name (`Outbox`, `AgentRun`) are added to the map in
+  `client.ts` under that name. `setu add agent-runs` says so when the file exists.
+- `docs/tutorial.md` creates the same two files by hand today, and `tutorial-e2e` replays it, so the
+  tutorial changes in this milestone.
 - **Why:** adding a table is one edit in one file. Passing the namespace itself would fail, because
   an exported enum is a function and `connect()` refuses it.
 - **Test home:** `add-database-files.test.ts` runs the rendered expression on a table, an enum, a
@@ -230,8 +235,9 @@ each as recommended.
   Missing functions stay in the roadmap. Security problems are never listed before their fix is
   released; the page links `SECURITY.md`.
 - The release session updates it: a step in `docs/releasing.md`, and a check in `release:verify`
-  that the page names the version being released. Its first version is written for `0.15.0`.
-- **Test home:** `test/unit/verify-release.test.ts`.
+  that the page does not name an older version than the one being released. A newer one passes,
+  because CI runs the check before the version is raised. Its first version is written for `0.15.0`.
+- **Test home:** `test/unit/known-issues.test.ts`.
 
 ### 3.8 Coding-agent benchmark (D6, part 154c)
 
@@ -305,7 +311,7 @@ gets an upgrade step.
 | `packages/cli/skills/setu-check/SKILL.md`, `findings.json`                                                        | Its repair section and catalog entry                         |
 | `packages/cli/src/commands/add-sign-in.ts` (new, 154b)                                                            | §3.5: requirements, the untouched-files test, the edits      |
 | `packages/cli/src/templates/sign-in-files.ts` (new, 154b)                                                         | The table, account module, `add-user.ts` and the seven files |
-| `scripts/verify-release.ts`                                                                                       | The known-issues version check                               |
+| `scripts/lib/known-issues.ts` (new), `scripts/verify-release.ts`                                                  | The known-issues version check                               |
 | `docs/known-issues.md` (new), `website/src/lib/docs-nav.ts`, README                                               | §3.7                                                         |
 | `docs/cli-add.md`, `cli-generate.md`, `cli-check.md`, `pages.md`, `PUBLIC_API.md`, `CHANGELOG.md`, `upgrading.md` | The changed output and the new option                        |
 
@@ -324,7 +330,7 @@ gets an upgrade step.
 | `packages/cli/test/unit/finding-ids.test.ts` (extended)                | `ids.ts`                                                                 | `setu.W013` and its repair section                                                                                                                             |
 | `packages/cli/test/unit/commands/add-auth-sign-in.test.ts` (154b)      | `add-sign-in.ts`, `sign-in-files.ts`                                     | Refusals write nothing; each edited file is named; dry run matches                                                                                             |
 | `packages/cli/test/e2e/full-stack-sign-in-e2e.test.ts` (154b)          | generated sign-in                                                        | `user:add`, then sign in; a wrong password and an unknown email get one answer; the session id changes; the limit answers 429; sign-out                        |
-| `test/unit/verify-release.test.ts` (extended)                          | `scripts/verify-release.ts`                                              | A known-issues page naming another version is refused                                                                                                          |
+| `test/unit/known-issues.test.ts`                                       | `scripts/lib/known-issues.ts`                                            | A page that is missing, empty or names an older version is refused                                                                                             |
 
 ## 7. Verification gates
 
