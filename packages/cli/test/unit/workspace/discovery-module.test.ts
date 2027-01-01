@@ -173,6 +173,7 @@ describe('renderDiscoveryModule', () => {
       expect(rest).toEqual({
         provider: 'dns',
         mode: 'srv',
+        cacheTtlMs: 2000,
         domainTemplate: '_http._tcp.{service}-pods.acme-prod.svc.cluster.local',
       });
     });
@@ -211,6 +212,22 @@ describe('renderDiscoveryModule', () => {
         expect(rest.provider).toBe('dns');
         expect(rest.mode).toBe('srv');
       }
+    });
+
+    it('sets a short discovery cache only when the member has siblings to find', async () => {
+      const withSiblings = await callDiscoveryOptions(
+        renderDiscoveryModule(ORDERS, [ORDERS, BILLING]),
+        {
+          SETU_DISCOVERY: 'dns',
+          POD_NAMESPACE: 'acme-prod',
+        },
+      );
+      expect(withSiblings.cacheTtlMs).toBe(2000);
+      const lone = await callDiscoveryOptions(renderDiscoveryModule(ORDERS, [ORDERS]), {
+        SETU_DISCOVERY: 'dns',
+        POD_NAMESPACE: 'acme-prod',
+      });
+      expect('cacheTtlMs' in lone).toBe(false);
     });
 
     // One read on every runtime: the Deno member renders the same bytes as the

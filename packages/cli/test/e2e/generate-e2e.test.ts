@@ -231,7 +231,7 @@ try {
 
     const barrel = await nodeFs.readFile(`${project}/src/controllers/index.ts`, 'utf8');
     expect(barrel).toContain('registerOrdersRoutes,');
-    expect(barrel).toContain('register(router, services);');
+    expect(barrel).toContain('register(router, services as IServiceRegistry);');
 
     // The scaffolded config already calls the barrel, so nothing further is needed.
     const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');

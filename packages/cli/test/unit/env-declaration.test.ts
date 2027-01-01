@@ -254,6 +254,10 @@ export const createApp = (options) => createFullStackAppFromConfig(() => ({}), o
       'a hand-written module is imported and the key is absent',
       `import { extra } from './extra.ts';\n${kernel('extra()')}`,
     ],
+    [
+      'the plugin is given a loaded configuration',
+      kernel("ConfigPlugin({ instance: shared, envFilePath: '.env' })"),
+    ],
     ['the file does not parse', `${REST_IMPORT}\ncreateRestApp({`],
   ])('cannot tell when %s', async (_title, text) => {
     expect(await envFileDeclaration(text)).toEqual(UNREADABLE);

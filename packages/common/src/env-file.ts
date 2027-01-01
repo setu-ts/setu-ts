@@ -14,7 +14,8 @@
  * Parses dotenv-formatted content into string key-value pairs.
  *
  * Blank lines and comments are ignored. Entries may use an optional `export`
- * prefix, quoted or unquoted values, and comments after unquoted values.
+ * prefix and quoted or unquoted values. In an unquoted value the first `#`
+ * starts a comment, as in Node's `--env-file`: quote a value that contains one.
  * Duplicate keys use the last value in the file.
  *
  * @param content - Raw dotenv file content
@@ -127,6 +128,7 @@ function assertValidQuotedSuffix(suffix: string, lineNumber: number): void {
 }
 
 function parseUnquoted(value: string): string {
-  const comment = value.search(/[ \t]#/);
+  // The first `#` starts a comment, as it does for Node's `--env-file`.
+  const comment = value.indexOf('#');
   return (comment === -1 ? value : value.slice(0, comment)).trim();
 }

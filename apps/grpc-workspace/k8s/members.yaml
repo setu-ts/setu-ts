@@ -28,7 +28,7 @@ spec:
     spec:
       # Only real because the generated entry installs a SIGTERM handler; without
       # one the container dies from the signal in milliseconds.
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 80
       securityContext:
         runAsNonRoot: true
         # NUMERIC. runAsNonRoot refuses an image whose user is a name —
@@ -86,10 +86,11 @@ spec:
           lifecycle:
             # Covers the gap between this pod leaving the Service endpoints and every
             # node's kube-proxy noticing. SIGTERM is not sent until this returns.
+            # It also outlasts the DNS caches (about 32 s) through which other members find this pod.
             preStop:
               sleep:
                 # Requires Kubernetes 1.30+ (native sleep action).
-                seconds: 5
+                seconds: 45
           resources:
             requests:
               # Quoted: unquoted, YAML reads 123456789012345678.9 as a float and
@@ -178,7 +179,7 @@ spec:
     spec:
       # Only real because the generated entry installs a SIGTERM handler; without
       # one the container dies from the signal in milliseconds.
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: 80
       securityContext:
         runAsNonRoot: true
         # NUMERIC. runAsNonRoot refuses an image whose user is a name —
@@ -236,10 +237,11 @@ spec:
           lifecycle:
             # Covers the gap between this pod leaving the Service endpoints and every
             # node's kube-proxy noticing. SIGTERM is not sent until this returns.
+            # It also outlasts the DNS caches (about 32 s) through which other members find this pod.
             preStop:
               sleep:
                 # Requires Kubernetes 1.30+ (native sleep action).
-                seconds: 5
+                seconds: 45
           resources:
             requests:
               # Quoted: unquoted, YAML reads 123456789012345678.9 as a float and

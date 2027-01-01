@@ -85,7 +85,7 @@ describe('registeredInAnotherFile', () => {
     ['a call of the imported factory', `${IMPORT}export const cache = () => CachePlugin();`, true],
     [
       'a call under another name',
-      "import { CachePlugin as C } from '@setu-ts/cache-plugin';\nC();",
+      "import { CachePlugin as C } from '@setu-ts/cache-plugin';\nexport const cache = C();",
       true,
     ],
     ['an import alone', `${IMPORT}export { CachePlugin };`, false],
@@ -94,14 +94,74 @@ describe('registeredInAnotherFile', () => {
     ['another module’s factory', "import { CachePlugin } from './mine.ts';\nCachePlugin();", false],
     ['another name that ends the same', `${IMPORT}myCachePlugin();`, false],
   ])('%s', async (_label, source, registered) => {
-    expect(registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
+  it.each([
+    [
+      'a file that also imports node:fs',
+      "import { readFileSync } from 'node:fs';\n" + IMPORT + 'export const cache = CachePlugin();',
+      true,
+    ],
+    [
+      'a file that also imports zod',
+      "import { z } from 'zod';\n" + IMPORT + 'export const cache = CachePlugin();',
+      true,
+    ],
+    [
+      'a file holding a computed key',
+      IMPORT + 'export const table = { [Symbol.asyncIterator]: CachePlugin() };',
+      true,
+    ],
+    ['a call into a variable used nowhere else', `${IMPORT}const v = CachePlugin();`, false],
+    [
+      'a call into a variable used elsewhere',
+      `${IMPORT}const v = CachePlugin();\nregister(v);`,
+      true,
+    ],
+    ['a bare call that throws its result away', `${IMPORT}CachePlugin();`, false],
+    ['a call as an argument of register', `${IMPORT}register(CachePlugin());`, true],
+    [
+      'a call as an element of a plugins list',
+      `${IMPORT}export const config = { plugins: [CachePlugin()] };`,
+      true,
+    ],
+    [
+      'a call returned from a function',
+      `${IMPORT}export function make() { return CachePlugin(); }`,
+      true,
+    ],
+  ])('reads %s', async (_label, source, registered) => {
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
+  it.each([
+    ['in an exported list', 'export const plugins = [CachePlugin()];', true],
+    ['in a returned list', 'export const plugins = () => [CachePlugin()];', true],
+    [
+      'in a conditional list',
+      'export const p = (on: boolean) => [...(on ? [CachePlugin()] : [])];',
+      true,
+    ],
+    ['in a list under another name', 'export const more = { extra: [CachePlugin()] };', true],
+    ['exported by name', 'const cache = CachePlugin();\nexport { cache };', true],
+    ['before its import', '', true],
+    ['on a line of its own', 'CachePlugin();', false],
+    ['in an unused variable, with a type', 'const cache = CachePlugin() as unknown;', false],
+  ])('judges a call %s', async (_name, code, registered) => {
+    const source = code === '' ? `export const c = CachePlugin();\n${IMPORT}` : IMPORT + code;
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
       registered,
     );
   });
 
   it('keeps a finding about a call the configuration throws away', async () => {
     const sources = await sourcesOf({ 'src/x.ts': `${IMPORT}CachePlugin();` });
-    expect(registeredInAnotherFile({ ...finding, line: 4 }, sources)).toBe(false);
+    expect(await registeredInAnotherFile({ ...finding, line: 4 }, sources)).toBe(false);
   });
 });
 

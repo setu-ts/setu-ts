@@ -15,7 +15,7 @@ describe('functional module registration', () => {
       controller: ['billing', 'summary', 'invoices'],
     });
     const list = /GENERATED_ROUTE_REGISTRARS[^=]*= \[([^\]]*)\]/.exec(source)?.[1] ?? '';
-    expect(source).toContain('register(router, services);');
+    expect(source).toContain('register(router, services as IServiceRegistry);');
     expect(list.match(/\w+/g)).toEqual([
       'registerBillingRoutes',
       'registerInvoicesRoutes',

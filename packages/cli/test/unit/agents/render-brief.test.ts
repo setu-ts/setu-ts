@@ -296,7 +296,7 @@ describe('corrections and the index sentence', () => {
   it('gives a REST project without auth, storage or cache only the module-cache add line', () => {
     const text = renderBrief(agentFacts());
     expect(correctionsOf(text)).toBe(
-      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+      '- Wrong: a module-level `Map` as a cache. Right: `setu add cache`',
     );
     expect(text).not.toContain('rateLimitMiddleware');
     expect(text).not.toContain('createUploadMiddleware');
@@ -313,11 +313,11 @@ describe('corrections and the index sentence', () => {
     // `setu add` refuses cache there too, so the cache line shows the KV binding.
     expect(text).not.toContain('`setu add cache`');
     expect(correctionsOf(renderBrief(agentFacts(facts)))).toBe(
-      "- Wrong: a module-level `Map` used as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })` Run `setu add cloudflare` first.",
+      "- Wrong: a module-level `Map` as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })` Run `setu add cloudflare` first.",
     );
     const cloudflare = new Set(['common', 'runtime', 'cloudflare-plugin']);
     expect(correctionsOf(renderBrief(agentFacts({ ...facts, installed: cloudflare })))).toBe(
-      "- Wrong: a module-level `Map` used as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })`",
+      "- Wrong: a module-level `Map` as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })`",
     );
     // Declared by hand, the package is there to import.
     const declared = new Set([...starter, 'storage-plugin']);
@@ -329,9 +329,9 @@ describe('corrections and the index sentence', () => {
   it('gives a full-stack project with auth, storage and cache the page forms', () => {
     const text = renderBrief(fullStack);
     expect(correctionsOf(text).split('\n')).toEqual([
-      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };`",
-      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
-      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+      "- Wrong: a `Map` of attempt times in a service or action. Right: `reactRouter: { pagePolicies: { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => getSession(ctx).get<string>('userEmail') ?? defaultRateLimitKey(ctx) })] } } }`",
+      "- Wrong: hand-written size and type checks. Right: `reactRouter: { pagePolicies: { 'routes/_app/upload._index': { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png'] })] } } }`",
+      '- Wrong: a module-level `Map` as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
       "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
     ]);
     expect(text).not.toContain('const invite: RouteDefinition');
@@ -342,9 +342,9 @@ describe('corrections and the index sentence', () => {
   it('gives a non-full-stack project with auth and storage the route-middleware forms', () => {
     const text = renderBrief(server);
     expect(correctionsOf(text).split('\n')).toEqual([
-      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
-      "- Wrong: hand-written size and type checks on a form file. Right: `const upload: RouteDefinition = { maxBodyBytes: 6 * 1024 * 1024, middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };`",
-      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+      '- Wrong: a `Map` of attempt times in a service or action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
+      "- Wrong: hand-written size and type checks. Right: `const upload: RouteDefinition = { maxBodyBytes: 6 * 1024 * 1024, middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };`",
+      '- Wrong: a module-level `Map` as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
     ]);
     expect(text).not.toContain('pagePolicies');
     expect(text).not.toContain("`fetch('/api/…')` from a page");
@@ -354,9 +354,9 @@ describe('corrections and the index sentence', () => {
     // The starter's plugins are not direct dependencies: `facts.installed` names the starter only.
     const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
     expect(correctionsOf(text).split('\n')).toEqual([
-      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };` Run `setu add auth` first.",
-      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };` Run `setu add storage` first.",
-      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+      "- Wrong: a `Map` of attempt times in a service or action. Right: `reactRouter: { pagePolicies: { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => getSession(ctx).get<string>('userEmail') ?? defaultRateLimitKey(ctx) })] } } }` Run `setu add auth` first.",
+      "- Wrong: hand-written size and type checks. Right: `reactRouter: { pagePolicies: { 'routes/_app/upload._index': { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png'] })] } } }` Run `setu add storage` first.",
+      '- Wrong: a module-level `Map` as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
       "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
     ]);
     expect(text).not.toContain('`setu add cache`');
@@ -388,7 +388,9 @@ describe('corrections and the index sentence', () => {
     expect(facts.installed.has('storage-plugin')).toBe(false);
     const text = renderBrief(facts);
     expect(correctionsOf(text).split('\n')).toHaveLength(4);
-    expect(correctionsOf(text)).toContain('rateLimitMiddleware({ windowMs: 60_000, max: 5 })');
+    expect(correctionsOf(text)).toContain(
+      "rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => getSession(ctx).get<string>('userEmail')",
+    );
     expect(correctionsOf(text)).toContain('createUploadMiddleware({ maxSize: 900 * 1024');
     expect(correctionsOf(text)).toContain('ctx.services.get<ICacheStore>(CAPABILITIES.CACHE)');
     expect(correctionsOf(text)).toContain('getService(context, TOKEN).invite()');
@@ -404,7 +406,7 @@ describe('corrections and the index sentence', () => {
     ]) {
       const text = renderBrief(agentFacts({ installed }));
       expect(correctionsOf(text).split('\n'), [...installed].join()).toContain(
-        '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+        '- Wrong: a module-level `Map` as a cache. Right: `setu add cache`',
       );
       expect(text, [...installed].join()).not.toContain('ctx.services.get<ICacheStore>');
     }
@@ -412,8 +414,8 @@ describe('corrections and the index sentence', () => {
     // rate-limit route form and keeps the add line.
     const rest = renderBrief(agentFacts({ installed: new Set(['rest-starter']) }));
     expect(correctionsOf(rest).split('\n')).toEqual([
-      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };` Run `setu add auth` first.',
-      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+      '- Wrong: a `Map` of attempt times in a service or action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };` Run `setu add auth` first.',
+      '- Wrong: a module-level `Map` as a cache. Right: `setu add cache`',
     ]);
   });
 

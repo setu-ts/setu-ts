@@ -31,7 +31,7 @@ describe('route schematic', () => {
     );
     expect(barrel).toContain('const GENERATED_ROUTE_REGISTRARS');
     expect(barrel).toContain('registerOrderItemRoutes,');
-    expect(barrel).toContain('register(router, services);');
+    expect(barrel).toContain('register(router, services as IServiceRegistry);');
   });
 
   it('uses the router parameter even when no route module exists yet', () => {
@@ -42,7 +42,8 @@ describe('route schematic', () => {
     expect(empty.contents).toContain('registerXRoutes,');
     const scaffolded = barrelOf(files, 'route').contents;
     expect(
-      scaffolded.includes('void router;') || scaffolded.includes('register(router, services);'),
+      scaffolded.includes('void router;') ||
+        scaffolded.includes('register(router, services as IServiceRegistry);'),
     ).toBe(true);
   });
 

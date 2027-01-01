@@ -7,9 +7,16 @@ const DECLARED: readonly (readonly [
   label: string,
   source: string,
   bindings: readonly string[],
-  variables?: Readonly<Record<string, string>>,
+  variables?: Readonly<Record<string, unknown>> | undefined,
+  kvBindings?: readonly string[],
 ])[] = [
-  ['a table array', '[[kv_namespaces]]\nbinding = "CACHE"\nid = "x"\n', ['CACHE']],
+  [
+    'a table array',
+    '[[kv_namespaces]]\nbinding = "CACHE"\nid = "x"\n',
+    ['CACHE'],
+    undefined,
+    ['CACHE'],
+  ],
   ['a single-quoted name', "[[d1_databases]]\nbinding = 'DB'\n", ['DB']],
   ['an inline table', 'r2_buckets = [{ binding = "FILES", bucket_name = "b" }]\n', ['FILES']],
   ['a queue producer', '[[queues.producers]]\nqueue = "jobs"\nbinding = "JOBS"\n', ['JOBS']],
@@ -32,23 +39,35 @@ const DECLARED: readonly (readonly [
     'text variables',
     '[vars]\nLEVEL = "info" # comment\n"QUOTED" = \'a # b\'\nCOUNT = 3\n',
     [],
-    { LEVEL: 'info', QUOTED: 'a # b' },
+    { LEVEL: 'info', QUOTED: 'a # b', COUNT: 3 },
   ],
-  ['Windows line ends', '[[kv_namespaces]]\r\nbinding = "CACHE"\r\n', ['CACHE']],
+  [
+    'Windows line ends',
+    '[[kv_namespaces]]\r\nbinding = "CACHE"\r\n',
+    ['CACHE'],
+    undefined,
+    ['CACHE'],
+  ],
   ['a comment', '# binding = "NO"\n[[kv_namespaces]] # binding = "NO"\n', []],
   ['an empty name', '[[kv_namespaces]]\nbinding = ""\n', []],
   [
     'a named environment, which is another deployment',
     '[env.staging.vars]\nA = "1"\n[[env.staging.kv_namespaces]]\nbinding = "S"\n[[kv_namespaces]]\nbinding = "K"\n',
     ['K'],
+    undefined,
+    ['K'],
   ],
   ['the Worker name', 'name = "shop"\nmain = "src/index.ts"\n', []],
 ];
 
 describe('readWranglerEnv', () => {
-  for (const [label, source, bindings, variables] of DECLARED)
+  for (const [label, source, bindings, variables, kvBindings] of DECLARED)
     it(`reads ${label}`, () => {
-      expect(readWranglerEnv(source)).toEqual({ bindings, variables: variables ?? {} });
+      expect(readWranglerEnv(source)).toEqual({
+        bindings,
+        ...(kvBindings === undefined ? {} : { kvBindings }),
+        variables: variables ?? {},
+      });
     });
 });
 
@@ -71,9 +90,27 @@ describe('other spellings of a declaration', () => {
       '[vars]\nA = \'say """ now\'\nB = "b"',
       { A: 'say """ now', B: 'b' },
     ],
-    ['the setting after a nested array', '[vars]\nL = [\n ["a"],\n ["c"]\n]\nC = "c"', { C: 'c' }],
+    [
+      'the setting after a nested array',
+      '[vars]\nL = [\n ["a"],\n ["c"]\n]\nC = "c"',
+      { L: [['a'], ['c']], C: 'c' },
+    ],
   ])('reads %s', (_label, toml, variables) => {
     expect(readWranglerEnv(toml).variables).toEqual(variables);
+  });
+
+  it('keeps number, boolean, table and list [vars] with their types', () => {
+    expect(
+      readWranglerEnv(
+        '[vars]\nLIMIT = 20\nENABLED = true\nRATIO = 1.5\nTAGS = ["a", "b"]\n[vars.CONFIG]\nretries = 2\n',
+      ).variables,
+    ).toEqual({ LIMIT: 20, ENABLED: true, RATIO: 1.5, TAGS: ['a', 'b'], CONFIG: { retries: 2 } });
+  });
+
+  it('leaves a TOML date [vars] value out, as wrangler refuses one', () => {
+    expect(readWranglerEnv('[vars]\nWHEN = 2025-12-19\nKEEP = "x"\n').variables).toEqual({
+      KEEP: 'x',
+    });
   });
 
   it('lists an e-mail binding by its name', () => {
@@ -108,12 +145,17 @@ describe('readWorkersEnv', () => {
     const fs = createFakeFs({ '/p/wrangler.toml': TOML, '/p/.dev.vars': 'LEVEL=debug\nKEY=1\n' });
     expect(await readWorkersEnv(fs, '/p', noWarning)).toEqual({
       bindings: ['CACHE'],
+      kvBindings: ['CACHE'],
       variables: { LEVEL: 'debug', KEEP: 'x', KEY: '1' },
     });
   });
 
   it('keeps the declared names when .dev.vars is absent or does not parse', async () => {
-    const declared = { bindings: ['CACHE'], variables: { LEVEL: 'info', KEEP: 'x' } };
+    const declared = {
+      bindings: ['CACHE'],
+      kvBindings: ['CACHE'],
+      variables: { LEVEL: 'info', KEEP: 'x' },
+    };
     expect(
       await readWorkersEnv(createFakeFs({ '/p/wrangler.toml': TOML }), '/p', noWarning),
     ).toEqual(declared);

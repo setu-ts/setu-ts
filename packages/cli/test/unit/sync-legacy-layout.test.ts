@@ -22,7 +22,7 @@ import { registerBillingRoutes } from './billing.routes.ts';
 const GENERATED_ROUTE_REGISTRARS = [registerBillingRoutes];
 
 export function registerGeneratedRoutes(router: IRouterApi, services?: IServiceRegistry): void {
-  for (const register of GENERATED_ROUTE_REGISTRARS) register(router, services);
+  for (const register of GENERATED_ROUTE_REGISTRARS) register(router, services as IServiceRegistry);
 }
 `;
 

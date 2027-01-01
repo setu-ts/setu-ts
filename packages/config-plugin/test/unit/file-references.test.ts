@@ -65,7 +65,7 @@ const PRELOAD_CASES = [
     node: '${SETU_HOST}',
     deno: 'local',
     bun: 'local',
-    value: 'local#suffix',
+    value: 'local',
   },
   {
     line: "SETU_SINGLE='${SETU_HOST} # text'",

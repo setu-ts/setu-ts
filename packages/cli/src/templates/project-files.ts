@@ -2309,8 +2309,8 @@ export function renderLocalTransportSection(
 ): string {
   const variables =
     envFile === undefined
-      ? 'Each connection variable has a local default for these services.'
-      : `Each connection variable in \`${envFile}.example\` has a local default for these services. A container does not read \`${envFile}\`.`;
+      ? 'Connection variables with a local default are listed in the dotenv file; set any others before starting.'
+      : `Connection variables with a local default are listed in \`${envFile}.example\`; set any others before starting. A container does not read \`${envFile}\`.`;
   const opening =
     lead === undefined
       ? 'Start these FIRST: the transport plugins you selected ' +

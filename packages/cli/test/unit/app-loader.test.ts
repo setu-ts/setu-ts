@@ -258,6 +258,51 @@ describe('loadApp — discovery-time platform bindings', () => {
     expect(Reflect.get(seen, Symbol.toStringTag)).toBeUndefined();
   });
 
+  it('gives a KV namespace no R2-only methods, so the KV guard accepts it', async () => {
+    let seen: Readonly<Record<string, unknown>> = {};
+    await loadApp(
+      '/app',
+      undefined,
+      () =>
+        Promise.resolve({
+          createApp: (env: Readonly<Record<string, unknown>>) => {
+            seen = env;
+            return app;
+          },
+        }),
+      'plugin commands',
+      { bindings: ['CACHE_KV', 'FILES'], kvBindings: ['CACHE_KV'], variables: {} },
+    );
+    const kv = seen['CACHE_KV'] as Record<string, unknown>;
+    for (const method of ['get', 'put', 'delete', 'list']) {
+      expect(typeof kv[method]).toBe('function');
+    }
+    expect(kv['head']).toBeUndefined();
+    expect(kv['createMultipartUpload']).toBeUndefined();
+    const r2 = seen['FILES'] as Record<string, unknown>;
+    expect(typeof r2['head']).toBe('function');
+    expect(typeof r2['createMultipartUpload']).toBe('function');
+  });
+
+  it('passes a numeric [vars] value through as a number', async () => {
+    let seen: Readonly<Record<string, unknown>> = {};
+    await loadApp(
+      '/app',
+      undefined,
+      () =>
+        Promise.resolve({
+          createApp: (env: Readonly<Record<string, unknown>>) => {
+            seen = env;
+            return app;
+          },
+        }),
+      'plugin commands',
+      { bindings: [], variables: { LIMIT: 20 } },
+    );
+    expect(seen['LIMIT']).toBe(20);
+    expect(Number(seen['LIMIT'])).toBe(20);
+  });
+
   it('throws if a binding is CALLED, rather than faking I/O', async () => {
     // Discovery must not silently perform I/O against a stub. No discovery path
     // invokes a binding; one that did would be a bug worth hearing about.

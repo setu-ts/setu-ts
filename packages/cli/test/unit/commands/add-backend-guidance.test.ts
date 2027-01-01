@@ -556,6 +556,11 @@ describe('setu add backend guidance', () => {
       }
       expect(p.read('.env')).toContain(`\n${variable}=`);
       expect(p.read('.env.example')).toContain(`\n${variable}=\n`);
+      // Tests get a database of their own. Qdrant has none to name.
+      if (adapter === 'pgvector')
+        expect(p.read('.env.test')).toContain(
+          'PGVECTOR_URL=postgresql://postgres:postgres@127.0.0.1:5433/postgres\n',
+        );
       expect(p.read('docker/compose.yaml')).toContain(`  ${service}:`);
       // The PostgreSQL database arm keeps host port 5432: pgvector's host
       // port is 5433, and the URL the module falls back to matches it.

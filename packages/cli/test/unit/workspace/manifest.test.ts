@@ -262,6 +262,28 @@ describe('readWorkspaceManifest', () => {
     expect(result.manifest.brokerUrl).toBe('redis://shared:6379');
   });
 
+  for (const address of [
+    'redis://user:pw-value-9@shared:6379',
+    'redis://shared:6379?password=pw-value-9',
+    'redis://shared:6379/0?tls=true',
+  ]) {
+    it(`refuses a stored broker address carrying credentials or a query: ${address.split(':')[0]}`, async () => {
+      const result = await read(
+        `{"version":${WORKSPACE_VERSION},"basePort":3000,"broker":"redis","brokerUrl":${JSON.stringify(address)},"members":[]}`,
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.problem.kind).toBe('malformed');
+      if (result.problem.kind !== 'malformed') return;
+      expect(result.problem.detail).toContain(
+        '--broker-url takes only a scheme, host, port and path',
+      );
+      expect(result.problem.detail).toContain('REDIS_URL');
+      expect(result.problem.detail).not.toContain(address);
+      expect(result.problem.detail).not.toContain('pw-value-9');
+    });
+  }
+
   // Refused rather than defaulted: quietly moving every member off the bus the
   // manifest asked for would leave services that cannot reach each other.
   for (const [label, value] of [

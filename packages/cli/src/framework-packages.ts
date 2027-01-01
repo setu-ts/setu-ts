@@ -73,3 +73,15 @@ export const FRAMEWORK_PACKAGES: ReadonlySet<string> = new Set([
   'websocket-plugin',
   'worker-pool-plugin',
 ]);
+
+/**
+ * Every name a built-in plugin registers under, in both spellings a developer
+ * types: the package name (`http-security-plugin`) and the short form
+ * (`http-security`). `setu g plugin` refuses both, so a generated plugin
+ * cannot shadow a built-in one.
+ */
+export const BUILTIN_PLUGIN_NAMES: ReadonlySet<string> = new Set(
+  [...FRAMEWORK_PACKAGES]
+    .filter((pkg) => pkg.endsWith('-plugin'))
+    .flatMap((pkg) => [pkg, pkg.slice(0, -'-plugin'.length)]),
+);
