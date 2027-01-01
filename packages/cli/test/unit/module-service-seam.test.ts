@@ -74,7 +74,7 @@ describe('renderFunctionalModuleIndex with a module service', () => {
     expect(source).toContain("import { ORDERS } from './orders.token.ts';");
     expect(source.indexOf(REGISTER_LINE)).toBeGreaterThan(-1);
     expect(source.indexOf(REGISTER_LINE)).toBeLessThan(
-      source.indexOf('register(router, services);'),
+      source.indexOf('register(router, services as IServiceRegistry);'),
     );
     expect(source).toContain('if (services === undefined) {');
     expect(source).toContain('registerOrdersModule needs the service registry');

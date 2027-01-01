@@ -327,7 +327,7 @@ describe('runGenerateCommand', () => {
       await h.run(['controller', 'widget']);
       const barrel = h.fs.read('/app/src/controllers/index.ts');
       expect(barrel).toContain('registerWidgetRoutes,');
-      expect(barrel).toContain('register(router, services);');
+      expect(barrel).toContain('register(router, services as IServiceRegistry);');
       // No APP_CONTROLLERS in a functional project: the class array would name a
       // symbol none of these modules export.
       expect(barrel).not.toContain('APP_CONTROLLERS');

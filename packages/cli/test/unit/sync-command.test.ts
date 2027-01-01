@@ -553,7 +553,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     await h.fs.writeFile(
       path,
       new TextEncoder().encode(
-        index.replace(/( {4}register\(router, services\);\n {2}\})/, '$1\n  hand();'),
+        index.replace(/( {4}register\(router, services as IServiceRegistry\);\n {2}\})/, '$1\n  hand();'),
       ),
     );
     const mine = 'export function registerOrdersModule() {}\n';
@@ -599,7 +599,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(await h.run(['sync'])).toBe(0);
     expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
     const edited = index.replace(
-      /( {4}register\(router, services\);\n {2}\})/,
+      /( {4}register\(router, services as IServiceRegistry\);\n {2}\})/,
       "$1\n  console.log('hand');",
     );
     await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(edited));

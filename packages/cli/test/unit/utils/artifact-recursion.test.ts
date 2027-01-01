@@ -218,7 +218,7 @@ import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
 import { registerTrackingRoutes } from './controllers/tracking.controller.ts';
 import { registerShipmentRoutes } from './shipment.controller.ts';
 
-/** The list always passes the service registry, so a registrar may require it. */
+/** setu.config.ts passes the service registry, so a registrar may require it. */
 type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;
 
 const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [
@@ -229,7 +229,7 @@ const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [
 /** Registers the feature routes. */
 export function registerShipmentModule(router: IRouterApi, services?: IServiceRegistry): void {
   for (const register of GENERATED_ROUTE_REGISTRARS) {
-    register(router, services);
+    register(router, services as IServiceRegistry);
   }
 }
 `);

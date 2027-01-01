@@ -93,123 +93,61 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
   return { files, complete };
 }
 
-/** One ancestor of a node, with the field of the ancestor the node sits in. */
-interface Ancestor {
-  readonly node: AstNode;
-  readonly key: string;
-}
-
-/** Whether a call's value can reach the application, from its ancestors. */
-function callReachesApplication(
-  ancestors: readonly Ancestor[],
-  uses: ReadonlyMap<string, number>,
-): boolean {
-  // Ancestors run from the program root to the immediate parent; skip value
-  // wrappers (`as`, `!`, …) between the call and what holds it.
-  const holderIndex = [...ancestors]
-    .reverse()
-    .findIndex(({ node }) => !VALUE_WRAPPERS.has(node.type));
-  if (holderIndex < 0) return true;
-  const holder = ancestors[ancestors.length - 1 - holderIndex]!;
-  const parent = holder.node;
-  const outer = ancestors[ancestors.length - 2 - holderIndex];
-  if (parent.type === 'CallExpression' || parent.type === 'OptionalCallExpression')
-    return holder.key === 'arguments';
-  if (parent.type === 'ReturnStatement' || parent.type === 'ArrowFunctionExpression') return true;
-  if (parent.type === 'ExportDefaultDeclaration') return true;
-  if (parent.type === 'VariableDeclarator' && holder.key === 'init') {
-    if (outer?.node.type === 'ExportNamedDeclaration') return true;
-    if (
-      outer?.node.type === 'VariableDeclaration' &&
-      ancestors[ancestors.length - 3 - holderIndex]?.node.type === 'ExportNamedDeclaration'
-    )
-      return true;
-    const name = identifierName(parent.id);
-    return name !== undefined && (uses.get(name) ?? 0) > 0;
-  }
-  if (parent.type === 'ArrayExpression') {
-    if (
-      outer !== undefined &&
-      (outer.node.type === 'CallExpression' || outer.node.type === 'OptionalCallExpression')
-    )
-      return true;
-    if (
-      outer?.node.type === 'ObjectProperty' &&
-      outer.node.computed !== true &&
-      (identifierName(outer.node.key) === 'plugins' || stringValue(outer.node.key) === 'plugins')
-    )
-      return true;
-    if (outer?.node.type === 'VariableDeclarator') {
-      const name = identifierName(outer.node.id);
-      return name !== undefined && (uses.get(name) ?? 0) > 0;
-    }
-    return false;
-  }
-  // A discarded bare call registers nothing; anything else is counted, when in doubt.
-  return parent.type !== 'ExpressionStatement';
-}
+/** The fields of a node that hold no code. */
+const NOT_CODE = new Set(['start', 'end', 'loc', 'extra', 'comments', 'tokens', 'errors']);
 
 /**
- * Whether a parsed file calls the imported factory in a way that can reach the
- * application: an argument of `register(...)` or of another call, an element
- * of a `plugins` list or a call argument, a returned or exported value, or a
- * value bound to a variable used elsewhere. A call into a variable used
- * nowhere else, or thrown away, does not count.
+ * Whether a parsed file calls the imported factory and does something with the
+ * result. A call on a line of its own registers nothing, and neither does one
+ * stored in a variable that the file neither uses nor exports. Any other call
+ * counts.
  *
  * @param program - The parsed file
  * @param pkg - The plugin's package name
  * @param symbol - The factory's exported name
- * @returns True when a call reaches the application
+ * @returns True when a call can register the plugin
  */
 function parsedRegisters(program: AstNode, pkg: string, symbol: string): boolean {
   const locals = new Set<string>();
-  const uses = new Map<string, number>();
-  const visit = (node: AstNode, ancestors: readonly Ancestor[]): void => {
-    if (node.type === 'ImportDeclaration' && stringValue(node.source) === `@setu-ts/${pkg}`) {
+  const uses = new Set<string>();
+  const calls: { readonly name: string; readonly holders: readonly AstNode[] }[] = [];
+  const visit = (node: AstNode, holders: readonly AstNode[]): void => {
+    const holder = holders[0];
+    if (node.type === 'ImportDeclaration') {
+      if (stringValue(node.source) !== `@setu-ts/${pkg}`) return;
       for (const entry of nodeList(node.specifiers)) {
-        if (entry.type === 'ImportSpecifier' && identifierName(entry.imported) === symbol) {
-          const local = identifierName(entry.local);
-          if (local !== undefined) locals.add(local);
-        }
+        const local = identifierName(entry.local);
+        if (identifierName(entry.imported) === symbol && local !== undefined) locals.add(local);
       }
+      return;
     }
     if (
       node.type === 'Identifier' &&
-      typeof node.name === 'string' &&
-      !(
-        (ancestors.at(-1)?.node.type === 'VariableDeclarator' && ancestors.at(-1)?.key === 'id') ||
-        (ancestors.at(-1)?.node.type === 'ImportSpecifier' && ancestors.at(-1)?.key === 'local')
-      )
+      !(holder?.type === 'VariableDeclarator' && holder.id === node)
     )
-      uses.set(node.name, (uses.get(node.name) ?? 0) + 1);
+      uses.add(String(node.name));
+    if (node.type === 'CallExpression') {
+      const name = identifierName(node.callee);
+      if (name !== undefined) calls.push({ name, holders });
+    }
+    const next = VALUE_WRAPPERS.has(node.type) ? holders : [node, ...holders];
     for (const [key, value] of Object.entries(node)) {
-      if (['start', 'end', 'loc', 'extra', 'comments', 'tokens', 'errors'].includes(key)) continue;
-      if (Array.isArray(value)) {
-        for (const entry of nodeList(value)) visit(entry, [...ancestors, { node, key }]);
-      } else if (isNode(value)) visit(value, [...ancestors, { node, key }]);
+      if (NOT_CODE.has(key)) continue;
+      for (const entry of isNode(value) ? [value] : nodeList(value)) visit(entry, next);
     }
   };
   visit(program, []);
-  // Calls are judged after the whole file is walked, so an import below a call still binds it.
-  const reaching: Ancestor[][] = [];
-  const visitCalls = (node: AstNode, ancestors: readonly Ancestor[]): void => {
-    if (
-      (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') &&
-      locals.has(identifierName(node.callee) ?? '')
-    )
-      reaching.push([...ancestors]);
-    for (const [key, value] of Object.entries(node)) {
-      if (['start', 'end', 'loc', 'extra', 'comments', 'tokens', 'errors'].includes(key)) continue;
-      if (Array.isArray(value)) {
-        for (const entry of nodeList(value)) visitCalls(entry, [...ancestors, { node, key }]);
-      } else if (isNode(value)) visitCalls(value, [...ancestors, { node, key }]);
-    }
-  };
-  visitCalls(program, []);
-  return reaching.some((ancestors) => callReachesApplication(ancestors, uses));
+  return calls.some(({ name, holders: [holder, , statement] }) => {
+    if (!locals.has(name) || holder?.type === 'ExpressionStatement') return false;
+    if (holder?.type !== 'VariableDeclarator') return true;
+    const variable = identifierName(holder.id);
+    return (
+      variable === undefined || uses.has(variable) || statement?.type === 'ExportNamedDeclaration'
+    );
+  });
 }
 
-/** The fallback read for a file the parser cannot read: search its text, counting a call when in doubt. */
+/** The same question for a file that cannot be parsed: any call in its text counts. */
 function textRegisters(
   source: string,
   finding: Extract<Finding, { kind: 'plugin-unregistered' }>,
@@ -222,14 +160,8 @@ function textRegisters(
 
 /**
  * Whether a file under `src/` calls the factory `setu.config.ts` lacks. The call
- * must be of the package's own export, imported in that file, and must reach the
- * application; a call whose result goes nowhere does not count.
- *
- * Files are read with the parser the rest of the check uses, so a file the
- * reference mask cannot read — one importing `node:fs` or `zod`, or holding a
- * computed key — is still read. A file the parser cannot read falls back to a
- * text search, counting a call when in doubt: a missed warning is better than
- * a false one.
+ * must be of the package's own export, imported in that file, and its result
+ * must be used. A file that cannot be parsed is searched as text.
  *
  * @param finding - A finding about the configuration
  * @param sources - The project's sources

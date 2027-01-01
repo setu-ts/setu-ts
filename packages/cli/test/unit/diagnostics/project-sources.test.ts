@@ -139,6 +139,26 @@ describe('registeredInAnotherFile', () => {
     );
   });
 
+  it.each([
+    ['in an exported list', 'export const plugins = [CachePlugin()];', true],
+    ['in a returned list', 'export const plugins = () => [CachePlugin()];', true],
+    [
+      'in a conditional list',
+      'export const p = (on: boolean) => [...(on ? [CachePlugin()] : [])];',
+      true,
+    ],
+    ['in a list under another name', 'export const more = { extra: [CachePlugin()] };', true],
+    ['exported by name', 'const cache = CachePlugin();\nexport { cache };', true],
+    ['before its import', '', true],
+    ['on a line of its own', 'CachePlugin();', false],
+    ['in an unused variable, with a type', 'const cache = CachePlugin() as unknown;', false],
+  ])('judges a call %s', async (_name, code, registered) => {
+    const source = code === '' ? `export const c = CachePlugin();\n${IMPORT}` : IMPORT + code;
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
   it('keeps a finding about a call the configuration throws away', async () => {
     const sources = await sourcesOf({ 'src/x.ts': `${IMPORT}CachePlugin();` });
     expect(await registeredInAnotherFile({ ...finding, line: 4 }, sources)).toBe(false);

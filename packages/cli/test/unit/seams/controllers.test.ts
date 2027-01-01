@@ -215,7 +215,7 @@ import { OrdersController } from './orders.controller.ts';
 
 import { registerProxyRoutes } from './nested/proxy.controller.ts';
 
-/** The list always passes the service registry, so a registrar may require it. */
+/** setu.config.ts passes the service registry, so a registrar may require it. */
 type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;
 
 const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [
@@ -236,13 +236,8 @@ export function registerGeneratedRoutes(
   router: IRouterApi,
   services?: IServiceRegistry,
 ): void {
-  if (services === undefined) {
-    throw new Error(
-      'registerGeneratedRoutes needs the service registry: call registerGeneratedRoutes(app.router, app.services).',
-    );
-  }
   for (const register of GENERATED_ROUTE_REGISTRARS) {
-    register(router, services);
+    register(router, services as IServiceRegistry);
   }
 }
 `);

@@ -42,11 +42,10 @@ import type { IFileSystem } from '@setu-ts/common';
  * env, not because `wrangler.toml` was wrong (X9-3).
  *
  * Every binding guard in `cloudflare-plugin` is a `hasMethods` check
- * (`prepare`/`batch`, `get`/`put`/`delete`/`list`, `idFromName`/`get`, …),
- * except the KV guard, which also refuses a binding that has the R2-only
- * `head` or `createMultipartUpload` methods. So a stand-in for a
- * `[[kv_namespaces]]` binding omits those two, and every other stand-in
- * answers every property with a function.
+ * (`prepare`/`batch`, `get`/`put`/`delete`/`list`, `idFromName`/`get`, …), so
+ * one proxy answering every property with a function satisfies them. The KV
+ * guard also refuses the R2 methods `head` and `createMultipartUpload`, which a
+ * KV stand-in therefore lacks.
  *
  * Calling one THROWS rather than returning a fake value: discovery must not
  * silently perform I/O against a stub, and no discovery path invokes a binding.
@@ -87,14 +86,12 @@ function inertBinding(omitted: readonly string[] = []): unknown {
  * @returns A proxy env whose every binding is structurally valid and inert
  */
 function discoveryEnv(declared: WorkersEnv): Readonly<Record<string, unknown>> {
-  const kv = new Set(declared.kvBindings ?? []);
   const known: Record<string, unknown> = {
     ...Object.fromEntries(
-      declared.bindings.map((name) =>
-        kv.has(name)
-          ? [name, inertBinding(['head', 'createMultipartUpload'])]
-          : [name, inertBinding()],
-      ),
+      declared.bindings.map((name) => [
+        name,
+        inertBinding(declared.kvBindings?.includes(name) ? ['head', 'createMultipartUpload'] : []),
+      ]),
     ),
     ...declared.variables,
   };

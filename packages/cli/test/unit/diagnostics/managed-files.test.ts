@@ -250,6 +250,25 @@ export function messageHandlers(): IPlugin {
   ]);
 });
 
+it.each([
+  ['the expression of an arrow function', 'export const f = () => one();', 'two()'],
+  ['a default value of a parameter', 'export function f(a = () => { one(); }): void {}', 'two()'],
+  [
+    'a line in a nested function',
+    'export const f = { g() { return () => { one(); }; } };',
+    'two()',
+  ],
+  [
+    'a parameter of a method',
+    'export const f = { g(one()) {} };'.replace('one()', 'a = one()'),
+    'two()',
+  ],
+])('sees a change in %s', async (_name, source, change) => {
+  const edited = source.replace('one()', change);
+  expect(await compareManagedFiles(edited, source, budget())).toMatchObject({ kind: 'edited' });
+  expect(await compareManagedFiles(source, source, budget())).toMatchObject({ kind: 'same' });
+});
+
 it('charges the budget for both inputs together or not at all', async () => {
   const small: ConfigParseBudget = { usedBytes: 0, limitBytes: RENDER.length + 10 };
   expect(await compareManagedFiles(RENDER, RENDER, small)).toEqual({

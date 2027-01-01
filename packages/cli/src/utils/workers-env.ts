@@ -8,19 +8,9 @@ import { joinPath } from './file-writer.ts';
 export interface WorkersEnv {
   /** Binding names: KV, R2, D1, queues, services, Durable Objects and the rest. */
   readonly bindings: readonly string[];
-  /**
-   * The subset of `bindings` declared under `[[kv_namespaces]]`. Present only
-   * when at least one KV namespace is declared, so a caller can give a KV
-   * stand-in the shape the KV guard requires without changing the shape of
-   * an env that declares none.
-   */
+  /** The names among `bindings` that are KV namespaces; absent when there are none. */
   readonly kvBindings?: readonly string[];
-  /**
-   * Variables: `[vars]`, overridden by `.dev.vars` as `wrangler dev` does.
-   * Values keep the type the file holds: text stays text, and a number,
-   * boolean, table or list stays that value, as wrangler sends non-text
-   * `[vars]` as JSON bindings.
-   */
+  /** `[vars]` with the types of the file, overridden by `.dev.vars` as `wrangler dev` does. */
   readonly variables: Readonly<Record<string, unknown>>;
 }
 

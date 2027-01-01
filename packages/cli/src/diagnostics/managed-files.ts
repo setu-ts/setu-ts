@@ -1,6 +1,6 @@
 /** Structural comparison for files the CLI owns and regenerates. @module */
 import type { SeamSpec } from '../seams/seam-spec.ts';
-import { identifierName, isNode, lineOf, nodeList, stringValue, type AstNode } from './ast.ts';
+import { identifierName, isNode, lineOf, nodeList, type AstNode } from './ast.ts';
 import {
   loadConfigParser,
   parseFile,
@@ -134,15 +134,6 @@ function unit(
   };
 }
 
-function registrarDeclaration(statement: AstNode): AstNode | undefined {
-  if (statement.type === 'FunctionDeclaration') return statement;
-  if (statement.type === 'ExportNamedDeclaration' && isNode(statement.declaration)) {
-    const declaration = statement.declaration;
-    if (declaration.type === 'FunctionDeclaration') return declaration;
-  }
-  return undefined;
-}
-
 /** A `const NAME = [a, b]` statement, exported or not, whose every element is a plain node. */
 function listDeclaration(
   statement: AstNode,
@@ -177,115 +168,55 @@ function withoutElements(value: unknown, elements: ReadonlySet<unknown>): unknow
   );
 }
 
-/** The function forms whose bodies are compared line by line, not whole. */
-const FUNCTION_TYPES = new Set([
-  'FunctionDeclaration',
-  'FunctionExpression',
-  'ArrowFunctionExpression',
-  'ObjectMethod',
-  'ClassMethod',
-  'ClassPrivateMethod',
-]);
-
-/** The name a function carries, from its `id` or its object/class key. */
-function functionName(node: AstNode): string | undefined {
-  return identifierName(node.id) ?? identifierName(node.key) ?? stringValue(node.key);
+/** Whether a node is a function with a `{ … }` body. An arrow's expression is compared whole. */
+function hasBlockBody(node: AstNode): node is AstNode & { readonly body: AstNode } {
+  return /Function|Method$/.test(node.type) && isNode(node.body)
+    ? node.body.type === 'BlockStatement'
+    : false;
 }
 
-/** A copy of `value` with every function body in it emptied, so a shell matches when only a body line changes. */
-function withoutFunctionBodies(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutFunctionBodies);
+/** The functions in a value, outermost only, in source order. */
+function outermostFunctions(value: unknown): readonly (AstNode & { readonly body: AstNode })[] {
+  if (Array.isArray(value)) return value.flatMap(outermostFunctions);
+  if (!isNode(value)) return [];
+  if (hasBlockBody(value)) return [value];
+  return Object.entries(value).flatMap(([key, entry]) =>
+    OMITTED.has(key) ? [] : outermostFunctions(entry),
+  );
+}
+
+/** The value with the bodies of its outermost functions emptied. */
+function withoutBodies(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutBodies);
   if (!isNode(value)) return value;
-  const copy: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (OMITTED.has(key)) {
-      copy[key] = entry;
-      continue;
-    }
-    copy[key] = withoutFunctionBodies(entry);
-  }
-  if (FUNCTION_TYPES.has(value.type) && isNode(copy.body)) {
-    copy.body =
-      copy.body.type === 'BlockStatement'
-        ? { type: 'BlockStatement', body: [], directives: [] }
-        : { type: 'Identifier', name: 'undefined' };
-  }
-  return copy;
+  if (hasBlockBody(value))
+    return { ...value, body: { type: 'BlockStatement', body: [], directives: [] } };
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [
+      key,
+      OMITTED.has(key) ? entry : withoutBodies(entry),
+    ]),
+  );
 }
 
-/** Every function node in a statement's subtree, in walk order, the statement itself left out. */
-function nestedFunctions(statement: AstNode): AstNode[] {
-  const found: AstNode[] = [];
-  const walk = (node: AstNode): void => {
-    for (const [key, value] of Object.entries(node)) {
-      if (OMITTED.has(key)) continue;
-      if (Array.isArray(value)) {
-        for (const entry of nodeList(value)) {
-          if (FUNCTION_TYPES.has(entry.type)) {
-            found.push(entry);
-            continue;
-          }
-          walk(entry);
-        }
-      } else if (isNode(value)) {
-        if (FUNCTION_TYPES.has(value.type)) {
-          found.push(value);
-          continue;
-        }
-        walk(value);
-      }
-    }
-  };
-  walk(statement);
-  return found;
-}
-
-/** The body statements of a function, with its directives first. */
-function functionBodyStatements(fn: AstNode): AstNode[] {
-  const body = fn.body;
-  return isNode(body) && body.type === 'BlockStatement'
-    ? [...nodeList(body.directives), ...nodeList(body.body)]
-    : [];
-}
-
-/** Emits a function's shell, then each body statement, in a scope named for the function. */
-function emitFunction(
-  lines: readonly string[],
-  fn: AstNode,
-  scope: string,
-  outer: AstNode,
-  ordered: StatementUnit[],
-  shellScope = 'module',
-): void {
-  ordered.push(unit(lines, outer, shellScope, withoutFunctionBodies(outer)));
-  for (const bodyStatement of functionBodyStatements(fn))
-    emitStatement(lines, bodyStatement, scope, ordered);
-}
-
-/** Emits one statement, decomposing any function it holds so only a changed body line is named. */
-function emitStatement(
+/**
+ * A statement without the bodies of its functions, then each line of those
+ * bodies, so that only the lines that differ are named.
+ */
+function statementUnits(
   lines: readonly string[],
   statement: AstNode,
   scope: string,
-  ordered: StatementUnit[],
-): void {
-  const declaration = registrarDeclaration(statement);
-  if (declaration !== undefined) {
-    const name = identifierName(declaration.id) ?? 'anonymous';
-    emitFunction(lines, declaration, `body:${name}`, statement, ordered, scope);
-    return;
-  }
-  const nested = nestedFunctions(statement);
-  if (nested.length === 0) {
-    ordered.push(unit(lines, statement, scope));
-    return;
-  }
-  ordered.push(unit(lines, statement, scope, withoutFunctionBodies(statement)));
-  nested.forEach((fn, index) => {
-    const label = functionName(fn) ?? `anon-${index}`;
-    for (const bodyStatement of functionBodyStatements(fn))
-      emitStatement(lines, bodyStatement, `${scope}/${label}`, ordered);
-  });
+): StatementUnit[] {
+  return [
+    unit(lines, statement, scope, withoutBodies(statement)),
+    ...outermostFunctions(statement).flatMap((fn, index) => {
+      const name = identifierName(fn.id) ?? identifierName(fn.key) ?? String(index);
+      return [...nodeList(fn.body.directives), ...nodeList(fn.body.body)].flatMap((inner) =>
+        statementUnits(lines, inner, `${scope}/${name}`),
+      );
+    }),
+  ];
 }
 
 function compareProgram(program: AstNode, source: string): ComparedProgram {
@@ -303,15 +234,9 @@ function compareProgram(program: AstNode, source: string): ComparedProgram {
       importList.push(imported);
       continue;
     }
-    const declaration = registrarDeclaration(statement);
-    if (declaration !== undefined) {
-      const name = identifierName(declaration.id) ?? 'anonymous';
-      emitFunction(lines, declaration, `body:${name}`, statement, ordered);
-      continue;
-    }
     // Entry by entry, so adding one to a generated list does not read as the list being removed.
     const list = listDeclaration(statement);
-    if (list === undefined) emitStatement(lines, statement, 'module', ordered);
+    if (list === undefined) ordered.push(...statementUnits(lines, statement, 'module'));
     else {
       const elements = new Set(list.elements);
       ordered.push(unit(lines, statement, 'module', withoutElements(statement, elements)));
