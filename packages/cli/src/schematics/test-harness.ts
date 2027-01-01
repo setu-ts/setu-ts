@@ -503,6 +503,8 @@ export function renderModuleTest(
         ? ''
         : `  it('clears an optional field with null and leaves an absent one alone', async () => {
     const server = await startTestServer();
+    // The record this test creates; the clean-up below deletes it.
+    let recordId: string | undefined;
     try {
       const send = (method: string, path: string, body: unknown) =>
         fetch(server.baseUrl + path, {
@@ -513,6 +515,7 @@ export function renderModuleTest(
       const created = await send('POST', '/${names.kebab}', ${cleared.payload});
       ${eq('created.status', '201')}
       const record: { id: string } = await created.json();
+      recordId = record.id;
       const kept = await send('PATCH', '/${names.kebab}/' + record.id, {});
       ${eq('kept.status', '200')}
       const unchanged: ${clearedType} = await kept.json();
@@ -525,6 +528,26 @@ export function renderModuleTest(
       const stored: ${clearedType} = await read.json();
       ${eq(`stored.${cleared.name} ?? null`, 'null')}
     } finally {
+      // A failed clean-up is printed, not thrown: it must not hide the test's own error.
+      if (recordId !== undefined) {
+        try {
+          const path = '/${names.kebab}/' + recordId;
+          const removed = await fetch(server.baseUrl + path, {
+            method: 'DELETE',
+          });
+          await removed.text();
+          if (removed.status !== 204) {
+            console.error(
+              'Could not delete the test record ' + recordId + ': ' + removed.status,
+            );
+          }
+        } catch (error) {
+          console.error(
+            'Could not delete the test record ' + recordId + '.',
+            error,
+          );
+        }
+      }
       await server.stop();
     }
   });
@@ -570,6 +593,8 @@ ${clearCase}});
       ? ''
       : `  it('clears an optional field with null and leaves an absent one alone', async () => {
     const app = await createTestApplication();
+    // The record this test creates; the clean-up below deletes it.
+    let recordId: string | undefined;
     try {
       const created = await app.inject({
         method: 'POST',
@@ -577,7 +602,8 @@ ${clearCase}});
         body: ${cleared.payload},
       });
       ${eq('created.statusCode', '201')}
-      const url = \`/${names.kebab}/\${created.json<{ id: string }>().id}\`;
+      recordId = created.json<{ id: string }>().id;
+      const url = \`/${names.kebab}/\${recordId}\`;
       const kept = await app.inject({ method: 'PATCH', url, body: {} });
       ${eq('kept.statusCode', '200')}
       ${eq(`kept.json<${clearedType}>().${cleared.name}`, cleared.value)}
@@ -587,6 +613,25 @@ ${clearCase}});
       ${eq('read.statusCode', '200')}
       ${eq(`read.json<${clearedType}>().${cleared.name} ?? null`, 'null')}
     } finally {
+      // A failed clean-up is printed, not thrown: it must not hide the test's own error.
+      if (recordId !== undefined) {
+        try {
+          const removed = await app.inject({
+            method: 'DELETE',
+            url: \`/${names.kebab}/\${recordId}\`,
+          });
+          if (removed.statusCode !== 204) {
+            console.error(
+              'Could not delete the test record ' + recordId + ': ' + removed.statusCode,
+            );
+          }
+        } catch (error) {
+          console.error(
+            'Could not delete the test record ' + recordId + '.',
+            error,
+          );
+        }
+      }
       await app.stop();
     }
   });
@@ -651,6 +696,8 @@ import { startTestServer } from '../../../test/support/server.ts';
 describe('${names.kebab} e2e', () => {
   it('creates and reads a record over HTTP', async () => {
     const server = await startTestServer();
+    // The record this test creates; the clean-up below deletes it.
+    let recordId: string | undefined;
     try {
       const created = await fetch(server.baseUrl + '/${names.kebab}', {
         method: 'POST',
@@ -659,6 +706,7 @@ describe('${names.kebab} e2e', () => {
       });
       ${eq('created.status', '201')}
       const record: ${example.recordType} = await created.json();
+      recordId = record.id;
       ${example.assertion}
       const read = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
       ${eq('read.status', '200')}
@@ -666,6 +714,26 @@ describe('${names.kebab} e2e', () => {
       ${validation ? `const invalid = await fetch(server.baseUrl + '/${names.kebab}', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: ${invalidBody},\n      });\n      ${eq('invalid.status', '400')}\n      await invalid.text();` : ''}
       ${openapi ? `const spec = await fetch(server.baseUrl + '/openapi.json');\n      const document: { paths: Record<string, unknown> } = await spec.json();\n      ${eq(`Object.hasOwn(document.paths, '/${names.kebab}')`, 'true')}` : ''}
     } finally {
+      // A failed clean-up is printed, not thrown: it must not hide the test's own error.
+      if (recordId !== undefined) {
+        try {
+          const path = '/${names.kebab}/' + recordId;
+          const removed = await fetch(server.baseUrl + path, {
+            method: 'DELETE',
+          });
+          await removed.text();
+          if (removed.status !== 204) {
+            console.error(
+              'Could not delete the test record ' + recordId + ': ' + removed.status,
+            );
+          }
+        } catch (error) {
+          console.error(
+            'Could not delete the test record ' + recordId + '.',
+            error,
+          );
+        }
+      }
       await server.stop();
     }
   });
