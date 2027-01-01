@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CAPABILITIES,
   createFieldKeyring,
@@ -244,7 +244,7 @@ describe('DrizzleAdapter onClose and empty drizzleTables', () => {
         stopSettled = true;
       },
     );
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
     expect(stopSettled).toBe(false);
     release.resolve();
     await stopping;
@@ -488,6 +488,57 @@ describe('DrizzleAdapter onClose and empty drizzleTables', () => {
     );
     expect(startFailure.message).not.toContain('onClose teardown failed');
     expect(failedStartCalls).toBe(1);
+  });
+
+  it('rule 4: a failed start reports its own error after five seconds when onClose never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { drizzleInstance } = createDrizzleSetup();
+      const entered = Promise.withResolvers<void>();
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          DatabasePlugin({
+            type: 'drizzle',
+            options: {
+              drizzleInstance,
+              drizzleTables: { user: 'not a table' },
+              onClose: () => {
+                entered.resolve();
+                return new Promise<void>(() => {});
+              },
+            },
+          }),
+        ],
+      });
+      const failed = rejectionOf(app.start());
+      let settled = false;
+      void failed.then(() => (settled = true));
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await failed).message).toContain('drizzleTables');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rule 3: a DrizzleAdapter given as a custom adapter also runs onClose when connect() fails', async () => {
+    const { drizzleInstance } = createDrizzleSetup();
+    let calls = 0;
+    const adapter = new DrizzleAdapter({
+      drizzleInstance,
+      drizzleTables: { user: 'not a table' },
+      onClose: () => {
+        calls += 1;
+      },
+    });
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DatabasePlugin({ type: 'custom', adapter })],
+    });
+    expect((await rejectionOf(app.start())).message).toContain('drizzleTables');
+    expect(calls).toBe(1);
   });
 
   it('rule 5: onClose is called on the options object the application gave, so a method that uses this works', async () => {

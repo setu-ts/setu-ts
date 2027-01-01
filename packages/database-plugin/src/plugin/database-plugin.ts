@@ -92,6 +92,9 @@ const PROBE_TTL_MS = 5000;
 /** Per-probe timeout (M90b), in milliseconds. A slower probe counts as unreachable. */
 const PROBE_TIMEOUT_MS = 2000;
 
+/** How long a failed start waits for the adapter, and its `onClose`, to close. */
+const FAILED_START_CLOSE_TIMEOUT_MS = 5000;
+
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'database-plugin';
 
@@ -262,12 +265,23 @@ export async function constructDatabaseService(
     );
     return { adapter, service, stopPoolProgress, fieldEncryption };
   } catch (error) {
-    if (connected || adapterType === 'drizzle') {
+    // A Drizzle adapter's onClose also runs when connect() itself failed.
+    if (connected || adapter instanceof DrizzleAdapter) {
+      let timer: TimerHandle | undefined;
       try {
         try {
           stopPoolProgress?.();
         } finally {
-          await adapter.disconnect();
+          // A pool that never finishes closing must not hide the error below.
+          await Promise.race([
+            adapter.disconnect(),
+            new Promise<never>((_resolve, reject) => {
+              timer = runtime.setTimeout(
+                () => reject(new Error('The database adapter did not close in time.')),
+                FAILED_START_CLOSE_TIMEOUT_MS,
+              );
+            }),
+          ]);
         }
       } catch {
         try {
@@ -275,6 +289,8 @@ export async function constructDatabaseService(
         } catch {
           // A failing logger must not replace the original construction error.
         }
+      } finally {
+        if (timer !== undefined) runtime.clearTimeout(timer);
       }
     }
     throw error;

@@ -137,9 +137,11 @@ the optional logger's `warn`. Without a logger it still attaches the listener. E
 listeners are preserved. The listener remains for the pool's lifetime.
 
 The adapter calls `onClose` once after it has disconnected: at shutdown, and when startup fails
-after the adapter was built. Keep the pool and its close in one module, as above. An empty
-`drizzleTables` starts the application; asking for a repository of a name the map does not list
-fails with the unknown-entity error.
+after the adapter was built. Keep the pool and its close in one module, as above. That pool serves
+one application per process: tests that start the application more than once need a function that
+builds the pool, as the file `setu add database` writes has. An empty `drizzleTables` starts the
+application; asking for a repository of a name the map does not list fails with the unknown-entity
+error.
 
 `setu add database --type drizzle` writes the client module and the registration for you:
 `src/database/client.ts` builds the pool from `DATABASE_URL`, takes every table
