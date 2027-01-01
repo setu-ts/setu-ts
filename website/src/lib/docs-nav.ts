@@ -78,6 +78,7 @@ export const DOCS_NAV: DocsNavGroup[] = [
       { slug: 'migration-fastify', label: 'From Fastify' },
       { slug: 'upgrading', label: 'Upgrading Setu-TS' },
       { slug: 'versioning', label: 'Versioning policy' },
+      { slug: 'known-issues', label: 'Known issues' },
     ],
   },
   {
@@ -172,6 +173,8 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   upgrading: 'What each release requires changing in your project, version by version.',
   versioning:
     'What the pre-1.0 version number promises: minors break something only when it is unavoidable, patches are always safe.',
+  'known-issues':
+    'What is confirmed and open in the current release, each with who is affected and the way out.',
   'runtime-deployment':
     'Running the same application on Node.js, Deno, Bun, and Cloudflare Workers.',
   deployment:

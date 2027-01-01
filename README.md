@@ -39,8 +39,9 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 >
 > The label changed; the stability promise did not. This is pre-1.0 software — under semver `0.x`
 > the public API is not frozen, and a minor can still include an unavoidable breaking change. See
-> [Versioning](#versioning) for what each bump commits us to, and [CHANGELOG.md](CHANGELOG.md) for
-> known limitations.
+> [Versioning](#versioning) for what each bump commits us to, and
+> [docs/known-issues.md](docs/known-issues.md) for what is confirmed and open in the current
+> release.
 
 ---
 
@@ -414,15 +415,16 @@ be replaced without touching the others.
 
 ## Documentation
 
-| Document                                   | Audience                | Purpose                                                                  |
-| ------------------------------------------ | ----------------------- | ------------------------------------------------------------------------ |
-| [**docs/README.md**](docs/README.md)       | All users               | Documentation hub — navigation and guide index                           |
-| [**ARCHITECTURE.md**](ARCHITECTURE.md)     | Framework contributors  | How the framework works internally and why it was designed this way      |
-| [**PUBLIC_API.md**](PUBLIC_API.md)         | Application developers  | How to use the framework — complete examples for every plugin            |
-| [**AI_GUIDELINES.md**](AI_GUIDELINES.md)   | All contributors        | Permanent engineering rules — TypeScript, testing, security, performance |
-| **ROADMAP.md** (`develop` only)            | Implementation tracking | Milestone-by-milestone implementation roadmap with package details       |
-| [**CHANGELOG.md**](CHANGELOG.md)           | Everyone                | What each release contains, and its known limitations                    |
-| [**docs/releasing.md**](docs/releasing.md) | Maintainers             | npm release runbook — setup, trust, and the per-release sequence         |
+| Document                                         | Audience                | Purpose                                                                  |
+| ------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------ |
+| [**docs/README.md**](docs/README.md)             | All users               | Documentation hub — navigation and guide index                           |
+| [**ARCHITECTURE.md**](ARCHITECTURE.md)           | Framework contributors  | How the framework works internally and why it was designed this way      |
+| [**PUBLIC_API.md**](PUBLIC_API.md)               | Application developers  | How to use the framework — complete examples for every plugin            |
+| [**AI_GUIDELINES.md**](AI_GUIDELINES.md)         | All contributors        | Permanent engineering rules — TypeScript, testing, security, performance |
+| **ROADMAP.md** (`develop` only)                  | Implementation tracking | Milestone-by-milestone implementation roadmap with package details       |
+| [**CHANGELOG.md**](CHANGELOG.md)                 | Everyone                | What each release contains                                               |
+| [**docs/known-issues.md**](docs/known-issues.md) | Everyone                | What is confirmed and open in the current release, and the way out       |
+| [**docs/releasing.md**](docs/releasing.md)       | Maintainers             | npm release runbook — setup, trust, and the per-release sequence         |
 
 Each package also carries its own README with options, semantics, and a worked example.
 

@@ -8,7 +8,7 @@
  * node scripts/verify-release.ts 0.2.0
  * ```
  *
- * Verifies eleven things a green test suite cannot:
+ * Verifies twelve things a green test suite cannot:
  *
  * 1. Every publishable package carries exactly the expected version — so the
  *    tag, the CHANGELOG entry, and what lands on npm all agree.
@@ -35,6 +35,10 @@
  *    version; a workflow edit that silently drops it must fail before release.
  *
  * 11. Every source manifest carries npm publish metadata and source/file entries.
+ * 12. `docs/known-issues.md` carries exactly one `## <version>` heading, not
+ *     older than the release being cut, and its section holds content
+ *     (`scripts/lib/known-issues.ts`). A newer heading passes: CI runs this
+ *     check on every pull request, before the version is raised.
  *
  * Exits non-zero and prints every problem found, rather than stopping at the
  * first — a release is easier to fix in one pass.
@@ -53,6 +57,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { workspaceMembers } from './lib/workspace.ts';
+import { KNOWN_ISSUES_PAGE, knownIssuesProblems } from './lib/known-issues.ts';
 
 import { PUBLICATION_HOLDS, PUBLISHED_PACKAGES, UNPUBLISHED_PACKAGES } from './release-packages.ts';
 import { agentCardProblems, packedManifestProblems } from './npm-release-gate.ts';
@@ -296,6 +301,30 @@ async function main(): Promise<void> {
         );
       }
     }
+  }
+
+  // ── 12: the known-issues page names the release being cut ──────────────────
+
+  // The page is rewritten in the release prep (docs/releasing.md, "Prepare on
+  // a release branch"). A heading left on the previous release would publish a
+  // release whose page describes the one before it. A NEWER heading passes:
+  // CI runs this check on every pull request, before the version is raised.
+  // The version arrives from the command line, where a typo is possible, and
+  // the check throws on a non-SemVer one rather than guessing — report that
+  // like any other problem instead of crashing the run.
+  try {
+    problems.push(
+      ...knownIssuesProblems(
+        await readFile(KNOWN_ISSUES_PAGE, 'utf8').catch(() => undefined),
+        expected,
+      ),
+    );
+  } catch (error: unknown) {
+    problems.push(
+      `the known-issues check could not run: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 
   // ── Report ──────────────────────────────────────────────────────────────────
