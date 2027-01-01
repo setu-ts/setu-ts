@@ -18,7 +18,7 @@ import { HttpClient } from './http/http-client.ts';
  * `breakerPolicyRangeError`, which `HttpClient` itself runs, so they hold
  * however the client is built):
  * - `retry.limit` is a positive safe integer
- * - `retry.delay` and `retry.maxRetryAfterMs` are finite, non-negative, and
+ * - `retry.delayMs` and `retry.maxRetryAfterMs` are finite, non-negative, and
  *   within the maximum timer delay
  * - the largest exponential retry delay remains finite and timer-safe
  * - `circuitBreaker` is one arm of `CircuitBreakerPolicy` with valid fields

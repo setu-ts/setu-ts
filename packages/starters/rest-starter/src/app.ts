@@ -189,8 +189,7 @@ export function openApiOptionsFor(
 
 /**
  * Whether the starter's validation failures answer in RFC 9457 format: the
- * starter's own default, the `'rfc9457'` alias, its deprecated `'rfc7807'`
- * alias, or the {@linkcode rfc9457Formatter} reference itself.
+ * starter's own default, the `'rfc9457'` name, or the {@linkcode rfc9457Formatter} reference itself.
  *
  * @internal
  * @param format - The caller's `validation.errorFormat`, if any.
@@ -199,12 +198,7 @@ export function openApiOptionsFor(
 export function validationAnswersProblemDetails(
   format: ValidationPluginOptions['errorFormat'],
 ): boolean {
-  return (
-    format === undefined ||
-    format === 'rfc9457' ||
-    format === 'rfc7807' ||
-    format === rfc9457Formatter
-  );
+  return format === undefined || format === 'rfc9457' || format === rfc9457Formatter;
 }
 
 /**

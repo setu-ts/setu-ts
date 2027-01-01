@@ -33,7 +33,6 @@ describe('exceptions barrel exports', () => {
       'defaultFormatter',
       'selectFormatter',
       'rfc9457Formatter',
-      'rfc7807Formatter',
       'ERROR_TYPE_BASE',
       'errorHandler',
     ] as const;
@@ -76,9 +75,8 @@ describe('exceptions barrel exports', () => {
     // Reaching the formatters the way a consumer does — rather than through a
     // deep module path — is what proves the barrel actually re-exports them,
     // and that the two remain distinct implementations.
-    const { ERROR_TYPE_BASE, notFound, rfc7807Formatter, rfc9457Formatter } = api;
+    const { notFound, rfc9457Formatter } = api;
 
     expect(rfc9457Formatter(notFound('gone')).type).toBe('about:blank');
-    expect(rfc7807Formatter(notFound('gone')).type).toBe(`${ERROR_TYPE_BASE}/404`);
   });
 });

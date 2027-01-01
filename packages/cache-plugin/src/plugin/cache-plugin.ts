@@ -112,7 +112,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   // `start()` where the store is built.
   if (storeType === 'redis') checkRedisOptions(storeOptions);
   // V13-294: a non-finite default TTL is refused before any application exists.
-  classifyTtl(storeOptions.defaultTtl);
+  classifyTtl(storeOptions.defaultTtlSeconds);
   if (storeType === 'memory') {
     resolveMaxSize(storeOptions.maxSize);
     resolveMaxBytes(storeOptions.maxBytes);
@@ -223,10 +223,10 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         store: storeType,
         token,
         prefix,
-        defaultTtl: storeOptions.defaultTtl,
+        defaultTtlSeconds: storeOptions.defaultTtlSeconds,
       });
 
-      // Wrap in CacheService (applies prefix + defaultTtl). The
+      // Wrap in CacheService (applies prefix + defaultTtlSeconds). The
       // stale-while-revalidate runtime reads the wall clock and
       // the invocation keep-alive from ctx.runtime, reports refresh
       // failures through the logger, and carries the transaction-scope
@@ -234,7 +234,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
       const service = new CacheService(
         backend,
         prefix,
-        storeOptions.defaultTtl,
+        storeOptions.defaultTtlSeconds,
         buildServiceRuntime(
           ctx,
           transactionScopeToken,
@@ -487,8 +487,11 @@ function buildStoreOptions(opts?: CacheStoreOptions): CacheStoreOptions {
   if (opts?.prefix !== undefined) {
     result.prefix = opts.prefix;
   }
-  if (opts?.defaultTtl !== undefined) {
-    result.defaultTtl = opts.defaultTtl;
+  if (opts !== undefined && 'defaultTtl' in Object(opts)) {
+    throw new TypeError("cache-plugin: 'defaultTtl' was renamed to 'defaultTtlSeconds'.");
+  }
+  if (opts?.defaultTtlSeconds !== undefined) {
+    result.defaultTtlSeconds = opts.defaultTtlSeconds;
   }
   if (opts?.maxSize !== undefined) {
     result.maxSize = opts.maxSize;

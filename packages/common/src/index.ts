@@ -12,7 +12,7 @@
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
 export {
-  assertRealPathContained,
+  isRealPathContained,
   isHiddenPath,
   isLexicallyContained,
 } from './static/path-containment.ts';
@@ -205,7 +205,6 @@ export {
   TRACEPARENT_HEADER,
   TRACESTATE_HEADER,
 } from './trace-context.ts';
-export type { TraceparentSource } from './trace-context.ts';
 
 // W3C trace/baggage header codec — the dependency-free leaf the SDK imports
 // directly (`@setu-ts/common/trace-headers`), re-exported here for the rest of
@@ -220,11 +219,7 @@ export {
   serializeBaggage,
   traceHeaders,
 } from './trace-headers.ts';
-export type {
-  ParsedTraceparent,
-  TelemetryContextSource,
-  TraceHeaderSource,
-} from './trace-headers.ts';
+export type { ParsedTraceparent, TraceHeaderSource } from './trace-headers.ts';
 
 // HTTP abstractions
 export type {
@@ -968,7 +963,6 @@ export type {
   RpcReply,
   RpcTransport,
   IGrpcService,
-  RpcFetchHandler,
 } from './services/grpc.ts';
 
 // GraphQL contracts
@@ -1099,7 +1093,6 @@ export type {
   ReconnectMode,
   ReconnectSupervisorOptions,
 } from './reconnect/reconnect-supervisor.ts';
-export { fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
 
 export {
   closeOwnedRedisClient,

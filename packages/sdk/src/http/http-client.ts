@@ -144,13 +144,19 @@ function queryValue(value: unknown): string {
  * breaker reads on every call, nor make a later origin's first request throw.
  */
 function snapshotBreakerPolicy(policy: CircuitBreakerPolicy): CircuitBreakerPolicy {
+  if ('timeout' in Object(policy)) {
+    throw new TypeError("circuitBreaker: 'timeout' was renamed to 'windowMs'.");
+  }
+  if ('resetTimeout' in Object(policy)) {
+    throw new TypeError("circuitBreaker: 'resetTimeout' was renamed to 'resetTimeoutMs'.");
+  }
   const read: Record<string, unknown> = {};
   for (const field of [
     'threshold',
     'failureRateThreshold',
     'minimumCalls',
-    'timeout',
-    'resetTimeout',
+    'windowMs',
+    'resetTimeoutMs',
   ] as const) {
     const value = policy[field];
     if (value !== undefined) read[field] = value;

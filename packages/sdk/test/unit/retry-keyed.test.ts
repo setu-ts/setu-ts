@@ -49,7 +49,14 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
     const { timing: t, sleeps } = timing();
     const { fn, calls } = scripted([500, 500, 200]);
     expect(
-      await runWithRetry(fn, { limit: 3, delay: 5, backoff: 'fixed' }, 'POST', t, undefined, true),
+      await runWithRetry(
+        fn,
+        { limit: 3, delayMs: 5, backoff: 'fixed' },
+        'POST',
+        t,
+        undefined,
+        true,
+      ),
     ).toBe('ok');
     expect(calls()).toBe(3);
     expect(sleeps).toEqual([5, 5]);
@@ -61,7 +68,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
     expect(
       await runWithRetry(
         keyed.fn,
-        { limit: 2, delay: 5, backoff: 'fixed' },
+        { limit: 2, delayMs: 5, backoff: 'fixed' },
         'POST',
         first.timing,
         undefined,
@@ -72,7 +79,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
     const second = timing();
     const unkeyed = scripted([409, 200]);
     await expect(
-      runWithRetry(unkeyed.fn, { limit: 2, delay: 5, backoff: 'fixed' }, 'POST', second.timing),
+      runWithRetry(unkeyed.fn, { limit: 2, delayMs: 5, backoff: 'fixed' }, 'POST', second.timing),
     ).rejects.toBeInstanceOf(HttpClientError);
     expect(unkeyed.calls()).toBe(1);
   });
@@ -85,7 +92,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
         calls++;
         return calls < 2 ? Promise.reject(new Error('network')) : Promise.resolve('ok');
       },
-      { limit: 2, delay: 5, backoff: 'fixed' },
+      { limit: 2, delayMs: 5, backoff: 'fixed' },
       'POST',
       t,
       undefined,
@@ -104,7 +111,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
           calls++;
           return Promise.reject(markExecuted(new Error('bad JSON body')));
         },
-        { limit: 3, delay: 5, backoff: 'fixed' },
+        { limit: 3, delayMs: 5, backoff: 'fixed' },
         'POST',
         t,
         undefined,
@@ -124,7 +131,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
           ? Promise.reject(markExecuted(new Error('transient interceptor')))
           : Promise.resolve('ok');
       },
-      { limit: 2, delay: 5, backoff: 'fixed' },
+      { limit: 2, delayMs: 5, backoff: 'fixed' },
       'GET',
       t,
     );
@@ -143,7 +150,7 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
           calls++;
           return Promise.reject(httpError(500));
         },
-        { limit: 3, delay: 5, backoff: 'fixed' },
+        { limit: 3, delayMs: 5, backoff: 'fixed' },
         'POST',
         t,
         controller.signal,
@@ -162,7 +169,7 @@ describe('HttpClient idempotencyHeader keyed retries (M143k §3.1)', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timing: t,
-      retry: { limit: 3, delay: 5, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 5, backoff: 'fixed' },
       fetch: (_input, init) => {
         keys.push(new Headers(init?.headers).get('Idempotency-Key'));
         calls++;

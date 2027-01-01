@@ -57,7 +57,7 @@ export function isJobName(name: unknown): name is string {
  * @throws {SchedulerOptionRenamedError} When job options contain `timezone`
  * @throws {TypeError} When the name is blank, holds a control character or is
  *   no text, the handler is no function, or an option is of the wrong type
- * @throws {RangeError} When `retry.delay` is not a finite number of at least
+ * @throws {RangeError} When `retry.delayMs` is not a finite number of at least
  *   `0`, or `retry.limit` is not a whole number of at least `1`
  */
 export function checkJob(
@@ -81,8 +81,11 @@ export function checkJob(
   jobChecks.timerMs('timeoutMs', checked?.timeoutMs);
   const given = jobChecks.object('retry', checked?.retry);
   if (given === undefined) return;
-  if (!Number.isFinite(given.delay) || given.delay < 0) {
-    throw new RangeError(`Job '${name}': retry.delay must be a finite number >= 0`);
+  if ('delay' in Object(given)) {
+    throw new SchedulerOptionRenamedError('retry.delay', 'retry.delayMs', '0.15.0');
+  }
+  if (!Number.isFinite(given.delayMs) || given.delayMs < 0) {
+    throw new RangeError(`Job '${name}': retry.delayMs must be a finite number >= 0`);
   }
   jobChecks.number('retry.limit', given.limit, { min: 1, integer: true });
   jobChecks.oneOf('retry.backoff', given.backoff, ['fixed', 'exponential']);

@@ -72,7 +72,7 @@ import {
 } from '../../errors/classify.ts';
 import { scrubDriverError } from '../../errors/scrub.ts';
 import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
-import type { DataSource } from '../../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { keyValues, resolveKeyColumns } from '../../query/key-target.ts';
 
 /**
@@ -400,6 +400,11 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     options?: DatabaseAdapterOptions | DrizzleAdapterOptions,
     warn?: (message: string) => void,
   ) {
+    if (options != null && 'transactionTimeout' in Object(options)) {
+      throw new TypeError(
+        "DrizzleAdapter: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
+      );
+    }
     this._warn = warn;
     this._options = options ?? undefined;
     // An explicit application callback wins over inferred pg counters.
@@ -765,7 +770,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         return { database: configuredDatabase, query: tx, scope: 'transaction' };
       },
 
-      createDataSource: (entity: string): DataSource =>
+      createDataSource: (entity: string): IDataSource =>
         outcome.observe(
           this.#countingCompletions(
             createDrizzleDataSourceInner(tx, entity, tables, operators, entities, 'transaction'),
@@ -829,7 +834,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    *
    * Builds a non-transactional data source over the main instance.
    */
-  createDataSource(entity: string): DataSource {
+  createDataSource(entity: string): IDataSource {
     if (!this._db) {
       throw new Error('DrizzleAdapter is not connected — call connect() first');
     }
@@ -874,7 +879,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * @param source - The data source to wrap
    * @returns A data source with the same methods and behavior
    */
-  #countingCompletions(source: DataSource): DataSource {
+  #countingCompletions(source: IDataSource): IDataSource {
     const wrapped: Record<string, unknown> = { ...source };
     for (const [name, method] of Object.entries(source)) {
       wrapped[name] = async (...args: unknown[]): Promise<unknown> => {
@@ -884,21 +889,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         );
       };
     }
-    return wrapped as unknown as DataSource;
-  }
-
-  /**
-   * Create a DataSource for the named entity using the main instance.
-   *
-   * @deprecated Use {@linkcode DrizzleAdapter.createDataSource} instead — it is
-   * the promoted {@linkcode IDatabaseAdapter} member, so the plugin reaches it
-   * without casting to this concrete class. Will be removed in the next major
-   * version.
-   * @param entity - Entity name
-   * @returns DataSource bound to the entity
-   */
-  createDataSourceForEntity(entity: string): DataSource {
-    return this.createDataSource(entity);
+    return wrapped as unknown as IDataSource;
   }
 
   /** Resolve the validated drizzleTables option. */
@@ -1014,7 +1005,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
 // ---------------------------------------------------------------------------
 
 /**
- * Creates a {@linkcode DataSource} backed by a Drizzle instance for the given
+ * Creates a {@linkcode IDataSource} backed by a Drizzle instance for the given
  * entity name.
  *
  * The entity must exist in the `drizzleTables` registry; otherwise this throws
@@ -1032,7 +1023,7 @@ export function createDrizzleDataSource(
   entity: string,
   tables: Record<string, unknown>,
   operators: DrizzleOperators,
-): DataSource {
+): IDataSource {
   return createDrizzleDataSourceInner(instance, entity, tables, operators);
 }
 
@@ -1043,7 +1034,7 @@ function createDrizzleDataSourceInner(
   operators: DrizzleOperators,
   entities?: Readonly<Record<string, { primaryKey?: string | readonly string[] }>>,
   scope: 'root' | 'transaction' = 'root',
-): DataSource & { [FIELD_FOR_COLUMN]: FieldForColumn } {
+): IDataSource & { [FIELD_FOR_COLUMN]: FieldForColumn } {
   const table = tables[entity];
   if (table == null || typeof table !== 'object') {
     throw new Error(

@@ -23,7 +23,7 @@ import { PageNormalizationError } from '../../src/query/query-builder.ts';
 import { createFakePrismaClient } from '../fixtures/fake-prisma-client.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
 import { encodeCursor } from '@setu-ts/common';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import type { NormalizedQuery } from '../../src/query/query-builder.ts';
 import type { PrismaSqlProvider } from '../../src/interfaces/index.ts';
 
@@ -173,11 +173,11 @@ describe('PrismaAdapter', () => {
       await txn.rollback();
     });
 
-    it('createDataSource returns a DataSource', async () => {
+    it('createDataSource returns a IDataSource', async () => {
       await adapter.connect();
       const txn = await adapter.beginTransaction();
       const adapterTxn = txn as IAdapterTransaction;
-      const ds: DataSource = adapterTxn.createDataSource('User');
+      const ds: IDataSource = adapterTxn.createDataSource('User');
       expect(ds).toBeDefined();
       await txn.commit();
     });
@@ -194,19 +194,19 @@ describe('PrismaAdapter', () => {
     });
   });
 
-  describe('createDataSourceForEntity', () => {
+  describe('createDataSource', () => {
     it('throws before connect', () => {
-      expect(() => adapter.createDataSourceForEntity('User')).toThrow('not connected');
+      expect(() => adapter.createDataSource('User')).toThrow('not connected');
     });
 
     it('throws when the model delegate is absent', async () => {
       await adapter.connect();
-      expect(() => adapter.createDataSourceForEntity('Ghost')).toThrow("no model 'Ghost'");
+      expect(() => adapter.createDataSource('Ghost')).toThrow("no model 'Ghost'");
     });
 
     it('create then findById reads the row back', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       const created = await ds.create({ id: 'u1', name: 'Alice' });
       expect(created.name).toBe('Alice');
       const found = await ds.findById('u1');
@@ -215,11 +215,11 @@ describe('PrismaAdapter', () => {
   });
 
   describe('data-source query pipeline (findMany arg translation)', () => {
-    let ds: DataSource;
+    let ds: IDataSource;
 
     beforeEach(async () => {
       await adapter.connect();
-      ds = adapter.createDataSourceForEntity('User');
+      ds = adapter.createDataSource('User');
       await ds.create({ id: 'u1', name: 'Alice', role: 'admin' });
       await ds.create({ id: 'u2', name: 'Bob', role: 'user' });
       await ds.create({ id: 'u3', name: 'Carol', role: 'admin' });
@@ -371,7 +371,7 @@ describe('PrismaAdapter', () => {
         prismaClient: createRejectingClient(new Error('db down')),
       });
       await failing.connect();
-      const ds = failing.createDataSourceForEntity('User');
+      const ds = failing.createDataSource('User');
       await expect(ds.update('u1', { name: 'X' })).rejects.toThrow('db down');
     });
 
@@ -380,7 +380,7 @@ describe('PrismaAdapter', () => {
         prismaClient: createRejectingClient(new Error('db down')),
       });
       await failing.connect();
-      const ds = failing.createDataSourceForEntity('User');
+      const ds = failing.createDataSource('User');
       await expect(ds.delete('u1')).rejects.toThrow('db down');
     });
   });
@@ -558,7 +558,7 @@ describe('PrismaAdapter', () => {
   describe('composite key support', () => {
     it('emits where: { id } byte-for-byte for a scalar key', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       await ds.findById('u1');
       const call = fakeClient.recordedCalls.find((c) => c.action === 'findUnique');
       expect(call?.args).toEqual({ where: { id: 'u1' } });
@@ -566,7 +566,7 @@ describe('PrismaAdapter', () => {
 
     it('refuses composite findById by name when compositeKeyName is unset', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       // Without compositeKeyName, composite keys are refused by name.
       await expect(ds.findById({ tenantId: 't1', userId: 7 })).rejects.toThrow(
         UnsupportedQueryFeatureError,
@@ -586,7 +586,7 @@ describe('PrismaAdapter', () => {
      */
     async function compoundNameSource(
       client: ReturnType<typeof createFakePrismaClient>,
-    ): Promise<ReturnType<PrismaAdapter['createDataSourceForEntity']>> {
+    ): Promise<ReturnType<PrismaAdapter['createDataSource']>> {
       const compAdapter = new PrismaAdapter({
         prismaClient: client,
         entities: {
@@ -594,7 +594,7 @@ describe('PrismaAdapter', () => {
         },
       } as import('../../src/interfaces/index.ts').PrismaAdapterOptions);
       await compAdapter.connect();
-      return compAdapter.createDataSourceForEntity('User');
+      return compAdapter.createDataSource('User');
     }
 
     it('emits the override compound name when compositeKeyName is set', async () => {
@@ -636,7 +636,7 @@ describe('PrismaAdapter', () => {
 
     it('refuses composite findById by name with UnsupportedQueryFeatureError', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       await expect(ds.findById({ tenantId: 't1', userId: 7 })).rejects.toThrow(
         UnsupportedQueryFeatureError,
       );
@@ -647,7 +647,7 @@ describe('PrismaAdapter', () => {
 
     it('refuses composite update by name with UnsupportedQueryFeatureError', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       await expect(ds.update({ tenantId: 't1', userId: 7 }, { name: 'X' })).rejects.toThrow(
         UnsupportedQueryFeatureError,
       );
@@ -661,7 +661,7 @@ describe('PrismaAdapter', () => {
 
     it('refuses composite delete by name with UnsupportedQueryFeatureError', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('User');
+      const ds = adapter.createDataSource('User');
       await expect(ds.delete({ tenantId: 't1', userId: 7 })).rejects.toThrow(
         UnsupportedQueryFeatureError,
       );
@@ -1016,7 +1016,7 @@ describe('PrismaAdapter', () => {
       await ds.create({ id: '3', name: 'Carol' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       const p1 = await txDs.findPage!({
         where: {},
         orderBy: { name: 'asc' },
@@ -1137,7 +1137,7 @@ describe('Prisma key handling — M79 review regressions', () => {
   });
 
   /** Composite key wired end to end through the compound-key field. */
-  function createSource(client: never): DataSource {
+  function createSource(client: never): IDataSource {
     return createPrismaDataSource(
       client,
       'Membership',

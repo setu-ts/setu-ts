@@ -12,6 +12,61 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Use `windowMs` and `timeoutMs` in policies
+
+**Who:** Apps with resilience or SDK policies.
+
+- Rename breaker `timeout` and `resetTimeout` to `windowMs` and `resetTimeoutMs`, retry `delay` and
+  `maxDelay` to `delayMs` and `maxDelayMs`, and resilience wrap or policy `timeout` to `timeoutMs`.
+  See the [changelog](../CHANGELOG.md).
+
+### Use `delayMs`, `defaultTtlSeconds` and `transactionTimeoutMs`
+
+**Who:** Apps configuring scheduler retries, cache stores or database transaction timeouts.
+
+- Rename scheduler retry `delay` to `delayMs`, cache `defaultTtl` to `defaultTtlSeconds` and
+  database `transactionTimeout` to `transactionTimeoutMs`. See the [changelog](../CHANGELOG.md).
+
+### Use `isRealPathContained`
+
+**Who:** Apps importing the real-path containment helper from `@setu-ts/common`.
+
+- Import and call `isRealPathContained` in place of `assertRealPathContained`. See the
+  [changelog](../CHANGELOG.md).
+
+### Configure queue adapters through `QueuePlugin` and other plugin factories
+
+**Who:** Apps importing a name that the changelog lists as no longer exported.
+
+- Use the plugin factory and its documented options to configure adapters and clients, and the
+  public service API to run operations. See the [changelog](../CHANGELOG.md).
+- Replace `fullJitterDelay(attempt, initialMs, maxMs)` with `retryDelayFor` from
+  `@setu-ts/common/retry-delay`. It counts attempts from 1:
+  `retryDelayFor({ delayMs: initialMs, maxDelayMs: maxMs, backoff: 'exponential' }, attempt + 1)`.
+- The other names have no replacement.
+
+### Remove the `setRpcHandler` interceptor
+
+**Who:** Custom runtime adapters and gRPC integrations using the old interceptor.
+
+- Remove the adapter hook and let the kernel dispatch gRPC. Code calling `createFetchHandler`
+  directly can use `GrpcService.claims` and `handleRequest`. Delete catches for
+  `GrpcUnavailableError`, which was never thrown. See the [changelog](../CHANGELOG.md).
+
+### Replace `DataSource` and other deprecated names
+
+**Who:** Apps importing these deprecated types or calling the old adapter method.
+
+- Use `IS3Backend`, `IDataSource`, `createDataSource` and `TraceHeaderSource`. Delete catches for
+  `MessagingNotSupportedError`. See the [changelog](../CHANGELOG.md).
+
+### Use `rfc9457` for errors
+
+**Who:** Apps configuring the removed Problem Details format.
+
+- Change `rfc7807` to `rfc9457` and `rfc7807Formatter` to `rfc9457Formatter`. Update clients that
+  expect a status-derived `type` to accept `about:blank`. See the [changelog](../CHANGELOG.md).
+
 ### Check `DecoratorPlugin` classes that extend a decorated class
 
 **Who:** Apps with `DecoratorPlugin` whose controllers, services or ingress classes extend another
@@ -282,8 +337,7 @@ above 599.
 
 - Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
   with `rfc9457` its `type` is then `about:blank`.
-- With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
-  code `BAD_REQUEST`, not `BAD_USER_INPUT`.
+- In GraphQL, a resolver's error has the code `BAD_REQUEST`, not `BAD_USER_INPUT`.
 - `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.
 - `respondWithError` with a status below 400 answers `500` when `errorHandler` is registered.
 
@@ -954,7 +1008,7 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 - With `CachePlugin`, inside `db.transaction()`, other requests see a value from `cache.set()`, and
   a response of `cacheMiddleware`, only after the commit. A cache class of your own in front of it
   must pass on `setNow`.
-- Without a TTL an entry never expires. Set `defaultTtl` to change that.
+- Without a TTL an entry never expires. Set `defaultTtlSeconds` to change that.
 
 ### Sign out with `destroy()` or `clear()`
 
@@ -1654,17 +1708,17 @@ rotated one; older ancestors may be left out.
 Read `payload.tenant` instead of `payload.claims.tenant`. `principal.claims` holds the custom claims
 directly, not under a nested `claims`.
 
-### State the `{ tenant }` in every account-flow call
+### State the `{ tenantId }` in every account-flow call
 
 **Who:** applications that use `accounts` with multi-tenancy, or whose account records have a
 `tenant` field (`@setu-ts/auth-plugin`).
 
-Pass `{ tenant }` as the last argument of `requestPasswordReset`, `resetPassword`,
-`sendEmailVerification` and `verifyEmail`, or `{ tenant: null }` when all tenants share the
+Pass `{ tenantId }` as the last argument of `requestPasswordReset`, `resetPassword`,
+`sendEmailVerification` and `verifyEmail`, or `{ tenantId: null }` when all tenants share the
 accounts. With `MultiTenancyPlugin` registered, a call without it throws. Without that plugin such a
 call finds only records that name no tenant: for the others `sendEmailVerification` throws,
 `requestPasswordReset` logs a `warn` and sends nothing, and the other two answer `invalid`. Use the
-tenant your directory receives in every query, and return it as `tenant` on each record. Links
+tenant your directory receives in every query, and return it as `tenantId` on each record. Links
 mailed before the upgrade are `invalid` once a tenant is passed.
 
 ### The "Server listening" log line names the bind address `host`
@@ -2417,7 +2471,7 @@ open the breaker. The error needs a `status`, a `statusCode` or a status hint to
 other error counts as a failure. To decide yourself:
 
 ```typescript
-circuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000, isFailure: () => true }
+circuitBreaker: { threshold: 5, windowMs: 10_000, resetTimeoutMs: 30_000, isFailure: () => true }
 ```
 
 ### Read errors of a `GrpcPlugin` service by their new code
@@ -2456,7 +2510,7 @@ the server may have done the work. For a call that is safe to run twice, name ev
 const codes = [Code.Unavailable, Code.Internal];
 const retry = {
   limit: 3,
-  delay: 100,
+  delayMs: 100,
   retryOn: (error: unknown) => codes.includes(ConnectError.from(error).code),
 };
 ```

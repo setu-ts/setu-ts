@@ -225,12 +225,12 @@ the value of `x-trace`, under the name you wrote.
 
 ## Options
 
-| Option                 | Type                                                            | Default     | Description                                                     |
-| ---------------------- | --------------------------------------------------------------- | ----------- | --------------------------------------------------------------- |
-| `errorFormat`          | `'default' \| 'rfc9457' \| 'rfc7807' \| 'nestjs'` or a function | `'default'` | Shape of the error response. A formatter may return a promise.  |
-| `maxErrors`            | `number`                                                        | `100`       | How many errors one answer lists; a whole number from 1.        |
-| `whitelist`            | `boolean`                                                       | `false`     | Strip properties the schema does not declare (`.strip()`).      |
-| `forbidNonWhitelisted` | `boolean`                                                       | `false`     | Reject unknown properties (`.strict()`); wins over `whitelist`. |
+| Option                 | Type                                               | Default     | Description                                                     |
+| ---------------------- | -------------------------------------------------- | ----------- | --------------------------------------------------------------- |
+| `errorFormat`          | `'default' \| 'rfc9457' \| 'nestjs'` or a function | `'default'` | Shape of the error response. A formatter may return a promise.  |
+| `maxErrors`            | `number`                                           | `100`       | How many errors one answer lists; a whole number from 1.        |
+| `whitelist`            | `boolean`                                          | `false`     | Strip properties the schema does not declare (`.strip()`).      |
+| `forbidNonWhitelisted` | `boolean`                                          | `false`     | Reject unknown properties (`.strict()`); wins over `whitelist`. |
 
 Whitelisting and strictness are applied **once per middleware at registration time**, not per
 request.
@@ -255,10 +255,6 @@ returns every error.
 A validation failure carries an `errors` extension member, so it is a distinct problem type with a
 concrete `type` URI rather than the `about:blank` that `@setu-ts/exceptions` emits for status-only
 problems. Both packages spell that URI `https://setu-ts.dev/errors/validation`.
-
-> **`'rfc7807'` is deprecated.** RFC 7807 was obsoleted by RFC 9457 in July 2023. Here the alias is
-> bound to the **same formatter**, so the emitted body is byte-identical and migrating changes
-> nothing on the wire. Removal is scheduled for v1.0.0.
 
 ## The schema also documents the route
 
@@ -304,7 +300,6 @@ the shaper. For documentation alone use a branded JSON Schema or documentation m
 | `validateQuery`              | function  |
 | `ValidationPlugin`           | function  |
 | `ValidationService`          | class     |
-| `rfc7807Formatter`           | const     |
 | `FormattedError`             | interface |
 | `FormatValidationErrors`     | interface |
 | `SanitizationRules`          | interface |

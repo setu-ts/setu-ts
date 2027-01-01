@@ -10,7 +10,7 @@ import { createMemoryDataSource, DatabaseService } from '../../src/services/data
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { IDatabaseAdapter } from '@setu-ts/common';
 import type { IUnitOfWork } from '../../src/interfaces/index.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { createDrizzleDatabase, getDrizzleDatabase } from '../../src/index.ts';
 import { DRIZZLE_QUERY_HANDLE } from '../../src/query/drizzle-query.ts';
 import { createFakeDrizzleInstance } from '../fixtures/fake-drizzle-instance.ts';
@@ -267,7 +267,7 @@ describe('DatabaseService — CRUD read-back and logging coverage', () => {
 
     it('passes through a member the required contract does not name', () => {
       // The class behind the `count` defect, not just the instance: the wrapper
-      // is an object literal, and a literal satisfies `DataSource` with every
+      // is an object literal, and a literal satisfies `IDataSource` with every
       // OPTIONAL member absent — so the type checker cannot see one going
       // missing. An optional method added to `IDataSource` in `common` would be
       // silently dropped whenever `logQueries: true`, exactly as the `filter`
@@ -278,7 +278,7 @@ describe('DatabaseService — CRUD read-back and logging coverage', () => {
       });
       const logging = new DatabaseService(
         adapter as unknown as IDatabaseAdapter,
-        () => extended as unknown as DataSource,
+        () => extended as unknown as IDataSource,
         'memory',
         { logQueries: true },
         { debug: () => {} },
@@ -323,7 +323,7 @@ describe('DatabaseService — CRUD read-back and logging coverage', () => {
 
       const logging = new DatabaseService(
         adapter as unknown as IDatabaseAdapter,
-        () => source as unknown as DataSource,
+        () => source as unknown as IDataSource,
         'memory',
         { logQueries: true },
         { debug: () => {} },

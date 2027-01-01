@@ -5,8 +5,6 @@
  * Supported formats:
  * - `'default'` — Framework-standard error shape (from default-formatter)
  * - `'rfc9457'` — RFC 9457 Problem Details (from rfc9457-formatter)
- * - `'rfc7807'` — deprecated alias of `'rfc9457'`; RFC 7807 was obsoleted by
- *   RFC 9457 and the emitted body is identical
  * - `'nestjs'` — compatibility error shape,
  *   `{ statusCode, message: string[], error, errors }` (from default-formatter)
  * - A custom function — used as-is
@@ -16,7 +14,6 @@
 import type { IRequestContext, ValidationIssue, ValidationTarget } from '@setu-ts/common';
 import { defaultFormatter, nestjsFormatter } from './default-formatter.ts';
 import { rfc9457Formatter } from './rfc9457-formatter.ts';
-import { rfc7807Formatter } from './rfc7807-formatter.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -52,7 +49,7 @@ export interface ValidationErrorInfo {
 export interface FormatValidationErrors {
   /** Array of formatted error entries. */
   errors: readonly FormattedError[];
-  /** Human-readable summary message (optional; present on default/nestjs, omitted on rfc7807). */
+  /** Human-readable summary message (optional; present on default/nestjs, omitted on rfc9457). */
   message?: string | string[];
   /** Additional formatter-specific properties. */
   [key: string]: unknown;
@@ -83,12 +80,10 @@ export interface FormattedError {
 /**
  * The built-in error format identifiers for `@setu-ts/validation-plugin`.
  *
- * `'rfc7807'` is retained for backward compatibility and resolves to the same
- * formatter as `'rfc9457'`; prefer `'rfc9457'`.
  *
  * @since 0.1.0
  */
-export type ErrorFormat = 'default' | 'rfc9457' | 'rfc7807' | 'nestjs';
+export type ErrorFormat = 'default' | 'rfc9457' | 'nestjs';
 
 /**
  * A function that formats validation issues into a structured error body.
@@ -136,7 +131,7 @@ export type BuiltInErrorFormatter = (
 /**
  * Resolve the error format configuration to a concrete formatter function.
  *
- * - When `format` is `'default'`, `'rfc9457'`, the deprecated `'rfc7807'`, or
+ * - When `format` is `'default'`, `'rfc9457'`, or
  *   `'nestjs'`, the corresponding built-in formatter is returned.
  * - When `format` is already a function, it is returned as-is.
  * - Otherwise a `TypeError` is thrown.
@@ -152,13 +147,14 @@ export function resolveFormatter(
     return format;
   }
 
+  if ((format as unknown) === 'rfc7807') {
+    throw new TypeError("`errorFormat` no longer accepts 'rfc7807'. Use 'rfc9457'.");
+  }
   switch (format) {
     case 'default':
       return defaultFormatter;
     case 'rfc9457':
       return rfc9457Formatter;
-    case 'rfc7807':
-      return rfc7807Formatter;
     case 'nestjs':
       return nestjsFormatter;
     default:

@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  assertRealPathContained,
-  isLexicallyContained,
-} from '../../src/static/path-containment.ts';
+import { isRealPathContained, isLexicallyContained } from '../../src/static/path-containment.ts';
 
 describe('isLexicallyContained', () => {
   it('should reject empty paths', () => {
@@ -34,12 +31,12 @@ describe('isLexicallyContained', () => {
   });
 });
 
-describe('assertRealPathContained', () => {
+describe('isRealPathContained', () => {
   it('should return true for paths within root via lexical check', async () => {
     const fs = {
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root', '/root/subdir/file.txt');
+    const result = await isRealPathContained(fs as never, '/root', '/root/subdir/file.txt');
     expect(result).toBe(true);
   });
 
@@ -47,7 +44,7 @@ describe('assertRealPathContained', () => {
     const fs = {
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root', '/other/file.txt');
+    const result = await isRealPathContained(fs as never, '/root', '/other/file.txt');
     expect(result).toBe(false);
   });
 
@@ -56,7 +53,7 @@ describe('assertRealPathContained', () => {
       realPath: (path: string) => Promise.resolve(path.replace('/root', '/real-root')),
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root', '/root/file.txt');
+    const result = await isRealPathContained(fs as never, '/root', '/root/file.txt');
     expect(result).toBe(true);
   });
 
@@ -65,7 +62,7 @@ describe('assertRealPathContained', () => {
       realPath: () => Promise.reject(new Error('ENOENT')),
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root', '/root/file.txt');
+    const result = await isRealPathContained(fs as never, '/root', '/root/file.txt');
     expect(result).toBe(false);
   });
 
@@ -74,7 +71,7 @@ describe('assertRealPathContained', () => {
       realPath: (path: string) => Promise.resolve(path),
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root', '/root');
+    const result = await isRealPathContained(fs as never, '/root', '/root');
     expect(result).toBe(true);
   });
 
@@ -83,7 +80,13 @@ describe('assertRealPathContained', () => {
       realPath: (path: string) => Promise.resolve(path),
       stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 10 }),
     };
-    const result = await assertRealPathContained(fs as never, '/root/', '/root/subdir/file.txt');
+    const result = await isRealPathContained(fs as never, '/root/', '/root/subdir/file.txt');
     expect(result).toBe(true);
   });
+});
+
+it('exports isRealPathContained under its boolean predicate name only', async () => {
+  const api = await import('../../src/index.ts');
+  expect(api.isRealPathContained).toBe(isRealPathContained);
+  expect('assertRealPathContained' in api).toBe(false);
 });

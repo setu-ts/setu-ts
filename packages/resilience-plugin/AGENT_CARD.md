@@ -20,8 +20,8 @@ export function registerBillingRoutes(router: IRouterApi): void {
           return await response.text();
         },
         {
-          retry: { limit: 3, delay: 100, backoff: 'exponential' },
-          timeout: 2000, bulkhead: { maxConcurrent: 8 },
+          retry: { limit: 3, delayMs: 100, backoff: 'exponential' },
+          timeoutMs: 2000, bulkhead: { maxConcurrent: 8 },
         },
       );
       return ctx.response.text(await billing(ctx.signal));
@@ -34,7 +34,7 @@ export function registerBillingRoutes(router: IRouterApi): void {
 
 - Retry overrides merge into `defaultRetry`; exponential defaults to full jitter. A retry hint
   answers first: gRPC clients brand server answers and own final refusals, not resets, cancels,
-  discovery misses or aborts. `maxDelay` caps base backoff; `retryOn` filters.
+  discovery misses or aborts. `maxDelayMs` caps base backoff; `retryOn` filters.
 - Order: bulkhead → breaker → retry → timeout → function.
 - Hoist `wrap`/`policy`; pass per-call arguments via `execute`.
 - A breaker policy is a count or rate arm, not both.

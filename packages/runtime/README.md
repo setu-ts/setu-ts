@@ -486,8 +486,7 @@ stale cache refreshes. The platform caps that extra time at 30 seconds, the same
 s warning for a `cancel()` that does not settle, so on Workers that warning may not fire first.
 
 A failed stream is logged once by the kernel, `Response stream failed`, through the application's
-logger. On Node a refused upgrade is written by `writeRawUpgradeResponse` (internal); the exported
-`rejectRawUpgrade(socket, status)` still answers the fixed refusals, with the reason phrase from a
+logger. On Node a refused upgrade is written by the adapter itself, with the reason phrase from a
 status table and an empty one for a status the table does not name.
 
 On Deno, `request.signal` aborts after every successful response (Deno's legacy behaviour), and the
@@ -518,14 +517,10 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | Export                                 | Kind      |
 | -------------------------------------- | --------- |
 | `adaptWsModule`                        | function  |
-| `asUpgradeEmitter`                     | function  |
 | `bindCloudflareSocketToSink`           | function  |
 | `bindDenoSocketToSink`                 | function  |
 | `bindWsSocketToSink`                   | function  |
-| `buildBunHost`                         | function  |
-| `buildNodeHost`                        | function  |
 | `createBunRuntimeServices`             | function  |
-| `createBunWebSocketHandlers`           | function  |
 | `createCloudflareRuntimeServices`      | function  |
 | `createDefaultCloudflareWebSocketHost` | function  |
 | `createDenoDnsResolver`                | function  |
@@ -537,27 +532,20 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | `createUpgradeRequest`                 | function  |
 | `createWebSocketTransport`             | function  |
 | `createWebWorkerHost`                  | function  |
-| `createWsTransport`                    | function  |
 | `detectRuntime`                        | function  |
 | `isWebSocketUpgradeRequest`            | function  |
 | `loadWsModule`                         | function  |
-| `normalizeFrame`                       | function  |
-| `rejectRawUpgrade`                     | function  |
 | `RuntimePlugin`                        | function  |
 | `toReadyState`                         | function  |
 | `toTransportError`                     | function  |
-| `toWsReadyState`                       | function  |
 | `BunHttpAdapter`                       | class     |
 | `CloudflareWorkersHttpAdapter`         | class     |
 | `DenoHttpAdapter`                      | class     |
 | `NodeHttpAdapter`                      | class     |
-| `NodeUpgradeCoordinator`               | class     |
 | `RequestBodyReadError`                 | class     |
 | `RequestBodyTooLargeError`             | class     |
-| `RpcInterceptorStore`                  | class     |
 | `BunFileInfo`                          | interface |
 | `BunHost`                              | interface |
-| `BunModules`                           | interface |
 | `BunServeHost`                         | interface |
 | `BunServer`                            | interface |
 | `BunServerWebSocket`                   | interface |
@@ -587,7 +575,6 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | `NodeFsInfo`                           | interface |
 | `NodeHost`                             | interface |
 | `NodeIncomingMessage`                  | interface |
-| `NodeModules`                          | interface |
 | `NodeServeHost`                        | interface |
 | `NodeServer`                           | interface |
 | `NodeWorkerLike`                       | interface |
@@ -595,7 +582,6 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | `RawUpgradeSocket`                     | interface |
 | `RuntimeAdapterFactories`              | interface |
 | `RuntimeOptions`                       | interface |
-| `UpgradeEmitter`                       | interface |
 | `WebSocketLike`                        | interface |
 | `WebWorkerGlobals`                     | interface |
 | `WebWorkerHostOptions`                 | interface |

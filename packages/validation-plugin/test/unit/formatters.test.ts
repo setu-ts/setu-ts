@@ -2,13 +2,12 @@
  * Unit tests for error formatters.
  *
  * Covers resolveFormatter selector, each built-in formatter shape,
- * custom formatter passthrough, and the rfc7807 instance field.
+ * custom formatter passthrough, and the rfc9457 instance field.
  */
 import { describe, expect, it } from 'vitest';
 import type { ValidationIssue } from '@setu-ts/common';
 
 import { defaultFormatter, nestjsFormatter } from '../../src/formatters/default-formatter.ts';
-import { rfc7807Formatter } from '../../src/formatters/rfc7807-formatter.ts';
 import { rfc9457Formatter } from '../../src/formatters/rfc9457-formatter.ts';
 import { resolveFormatter } from '../../src/formatters/error-formatter.ts';
 import type { ValidationErrorFormatter } from '../../src/formatters/error-formatter.ts';
@@ -32,8 +31,8 @@ describe('resolveFormatter', () => {
     expect(resolveFormatter('rfc9457')).toBe(rfc9457Formatter);
   });
 
-  it('resolves the deprecated "rfc7807" to rfc7807Formatter', () => {
-    expect(resolveFormatter('rfc7807')).toBe(rfc7807Formatter);
+  it('refuses the removed format and names its replacement', () => {
+    expect(() => resolveFormatter('rfc7807' as never)).toThrow(/rfc7807.*rfc9457/);
   });
 
   it('resolves "nestjs" to nestjsFormatter', () => {
@@ -104,37 +103,6 @@ describe('nestjsFormatter', () => {
   });
 });
 
-describe('rfc7807Formatter', () => {
-  it('produces the documented RFC 7807 shape', () => {
-    const ctx = createFakeContext({ request: { path: '/api/users' } }).ctx;
-    const result = rfc7807Formatter(ISSUES, ctx);
-
-    expect(result.type).toBe('https://setu-ts.dev/errors/validation');
-    expect(result.title).toBe('Validation Error');
-    expect(result.status).toBe(400);
-    expect(result.detail).toBe('The request contains 2 validation error(s).');
-    expect(result.instance).toBe('/api/users');
-    expect(result.errors).toHaveLength(2);
-  });
-
-  it('has NO message key', () => {
-    const ctx = createFakeContext({ request: { path: '/test' } }).ctx;
-    const result = rfc7807Formatter(ISSUES, ctx);
-    expect('message' in result).toBe(false);
-  });
-
-  it('omits instance when ctx is absent (RFC 7807 wants a URI reference)', () => {
-    const result = rfc7807Formatter(ISSUES);
-    expect('instance' in result).toBe(false);
-  });
-
-  it('instance equals ctx.request.path', () => {
-    const ctx = createFakeContext({ request: { path: '/users/42' } }).ctx;
-    const result = rfc7807Formatter(ISSUES, ctx);
-    expect(result.instance).toBe('/users/42');
-  });
-});
-
 describe('rfc9457Formatter', () => {
   it('produces the documented RFC 9457 shape', () => {
     const ctx = createFakeContext({ request: { path: '/api/users' } }).ctx;
@@ -181,22 +149,5 @@ describe('rfc9457Formatter', () => {
       expect(typeof entry.field).toBe('string');
       expect(typeof entry.message).toBe('string');
     }
-  });
-});
-
-describe('the deprecated rfc7807Formatter alias', () => {
-  it('IS the same object as rfc9457Formatter', () => {
-    // Unlike @setu-ts/exceptions — where the two formats disagree on `type` and
-    // must be separate objects — this formatter's body was already valid under
-    // RFC 9457, so there is one implementation with two names. The media-type
-    // membership set in validation-middleware.ts relies on this.
-    expect(rfc7807Formatter).toBe(rfc9457Formatter);
-  });
-
-  it('produces a byte-identical body, so migrating changes nothing on the wire', () => {
-    const ctx = createFakeContext({ request: { path: '/api/users' } }).ctx;
-    expect(JSON.stringify(rfc7807Formatter(ISSUES, ctx))).toBe(
-      JSON.stringify(rfc9457Formatter(ISSUES, ctx)),
-    );
   });
 });

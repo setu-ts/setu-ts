@@ -58,9 +58,6 @@ describe('barrel exports', () => {
     expect(messaging.RemoteHandlerError).toBeDefined();
     expect(typeof messaging.RemoteHandlerError).toBe('function');
 
-    expect(messaging.MessagingNotSupportedError).toBeDefined();
-    expect(typeof messaging.MessagingNotSupportedError).toBe('function');
-
     // M89c: the bounded chain-gate error, thrown by the internal
     // PipelinedBroker and caught by consumer instanceof checks.
     expect(messaging.ChainGateTimeoutError).toBeDefined();

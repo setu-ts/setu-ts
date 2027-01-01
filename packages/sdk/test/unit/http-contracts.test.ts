@@ -22,8 +22,8 @@ describe('http/contracts — compile-time type fixture', () => {
       baseUrl: 'https://api.example.com',
       headers: { 'X-Custom': 'value' },
       timing,
-      retry: { limit: 3, delay: 100, backoff: 'exponential' },
-      circuitBreaker: { threshold: 5, timeout: 30_000, resetTimeout: 10_000 },
+      retry: { limit: 3, delayMs: 100, backoff: 'exponential' },
+      circuitBreaker: { threshold: 5, windowMs: 30_000, resetTimeoutMs: 10_000 },
       rateLimit: { maxRequests: 10, windowMs: 60_000 },
     };
     expect(options.baseUrl).toEqual('https://api.example.com');
@@ -35,8 +35,8 @@ describe('http/contracts — compile-time type fixture', () => {
       circuitBreaker: {
         failureRateThreshold: 50,
         minimumCalls: 20,
-        timeout: 10_000,
-        resetTimeout: 5000,
+        windowMs: 10_000,
+        resetTimeoutMs: 5000,
       },
     };
     expect(options.circuitBreaker?.threshold).toBeUndefined();

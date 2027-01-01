@@ -13,7 +13,7 @@ import {
   DrizzleRepository,
 } from '../../src/adapters/drizzle/drizzle-repository.ts';
 import type { DrizzleInstance } from '../../src/adapters/drizzle/drizzle-adapter.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import {
   createFakeDrizzleInstance,
   createFakeDrizzleTable,
@@ -39,7 +39,7 @@ describe('DrizzleRepository', () => {
   });
 
   it('delegates findById to data source', async () => {
-    const ds: DataSource = {
+    const ds: IDataSource = {
       async findAll() {
         return [];
       },
@@ -67,7 +67,7 @@ describe('DrizzleRepository', () => {
 
 describe('createDrizzleDataSource — with fake instance', () => {
   let fakeDb: ReturnType<typeof createFakeDrizzleInstance>;
-  let ds: DataSource;
+  let ds: IDataSource;
 
   beforeEach(() => {
     fakeDb = createFakeDrizzleInstance();

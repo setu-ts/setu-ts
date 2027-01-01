@@ -23,10 +23,6 @@ export { ContainerBuilder, createContainer } from './container/container-builder
 // Container implementation (for direct construction or testing)
 export { DiContainer } from './container/container.ts';
 export type { ContainerConfig, ExternalResolver } from './container/container.ts';
-
-// Internal building blocks (exported for testing and advanced use)
-export { CircularDetector } from './container/circular-detector.ts';
-export { ProviderRegistry } from './container/provider-registry.ts';
 export type { ProviderEntry } from './container/provider-registry.ts';
 export {
   ContainerValidationError,

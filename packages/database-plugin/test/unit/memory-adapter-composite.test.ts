@@ -11,7 +11,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 
 describe('MemoryAdapter — composite keys', () => {
   let adapter: MemoryAdapter;
@@ -105,7 +105,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', userId: 'u1', name: 'Alice' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       await txDs.update({ tenantId: 't1', userId: 'u1' }, { name: 'Updated' });
 
       const inside = await txDs.findById({ tenantId: 't1', userId: 'u1' });
@@ -122,7 +122,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', userId: 'u1', name: 'Alice' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       await txDs.delete({ tenantId: 't1', userId: 'u1' });
 
       const inside = await txDs.findById({ tenantId: 't1', userId: 'u1' });
@@ -142,7 +142,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', position: 8, name: 'Drop' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('Item');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('Item');
       await txDs.delete({ tenantId: 't1', position: 8 });
       await txn.commit();
 
@@ -162,7 +162,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', userId: 'u1', name: 'Alice' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       await txDs.update({ tenantId: 't1', userId: 'u1' }, { name: 'Committed' });
       await txn.commit();
 
@@ -177,7 +177,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', userId: 'u2', name: 'Bob', role: 'user' });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       const admins = await txDs.findAll({
         where: { role: 'admin' },
         orderBy: {},
@@ -460,7 +460,7 @@ describe('overlay keys are collision-free (outside-diff review, M79)', () => {
     await ds.create({ id: 42, tag: 'number-key' });
 
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
     expect(await tds.delete('42')).toBe(true);
     expect((await visible(tds)).map((r) => r.tag)).toEqual(['number-key']);
     await tx.commit();
@@ -477,7 +477,7 @@ describe('overlay keys are collision-free (outside-diff review, M79)', () => {
     await ds.create({ a: 'x', b: 'y|b=z', tag: 'second' });
 
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
     expect(await tds.delete({ a: 'x|b=y', b: 'z' })).toBe(true);
     expect((await visible(tds)).map((r) => r.tag)).toEqual(['second']);
     await tx.commit();
@@ -493,7 +493,7 @@ describe('overlay keys are collision-free (outside-diff review, M79)', () => {
     await ds.create({ a: 'p', b: 'q', tag: 'only' });
 
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
     await tds.update({ b: 'q', a: 'p' }, { tag: 'updated' });
     expect((await visible(tds)).map((r) => r.tag)).toEqual(['updated']);
     await tx.commit();
@@ -509,7 +509,7 @@ describe('overlay keys are collision-free (outside-diff review, M79)', () => {
     await ds.create({ a: 'p', b: 'q', tag: 'complete' });
 
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
     // A partial key matches no record, so the delete reports false and the
     // overlay records nothing.
     expect(await tds.delete({ a: 'p' } as never)).toBe(false);
@@ -544,7 +544,7 @@ describe('overlay mutations reach rows created in the same transaction (PR #218 
     await adapter.connect();
     const ds = adapter.createDataSource('W');
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
 
     await tds.create({ id: 'n1', tag: 'created' });
     const updated = await tds.update('n1', { tag: 'updated' });
@@ -562,7 +562,7 @@ describe('overlay mutations reach rows created in the same transaction (PR #218 
     await adapter.connect();
     const ds = adapter.createDataSource('W');
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
 
     await tds.create({ id: 'n2', tag: 'created' });
     expect(await tds.delete('n2')).toBe(true);
@@ -579,7 +579,7 @@ describe('overlay mutations reach rows created in the same transaction (PR #218 
     await adapter.connect();
     const ds = adapter.createDataSource('W');
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
 
     await tds.create({ id: 'n3', tag: 'created' });
     await tds.update('n3', { tag: 'updated' });
@@ -594,7 +594,7 @@ describe('overlay mutations reach rows created in the same transaction (PR #218 
     await ds.create({ id: 'c1', tag: 'committed' });
 
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
     await tds.update('c1', { tag: 'updated' });
     expect(await tags(tds)).toEqual(['updated']);
     await tx.commit();
@@ -606,7 +606,7 @@ describe('overlay mutations reach rows created in the same transaction (PR #218 
     await adapter.connect();
     const ds = adapter.createDataSource('W', ['a', 'b']);
     const tx = await adapter.beginTransaction();
-    const tds: DataSource = (tx as IAdapterTransaction).createDataSource('W');
+    const tds: IDataSource = (tx as IAdapterTransaction).createDataSource('W');
 
     await tds.create({ a: 'p', b: 'q', tag: 'created' });
     await tds.update({ a: 'p', b: 'q' }, { tag: 'updated' });

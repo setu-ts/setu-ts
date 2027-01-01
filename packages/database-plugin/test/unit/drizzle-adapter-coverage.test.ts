@@ -2,7 +2,7 @@
  * Coverage tests for DrizzleAdapter real CRUD data-source paths.
  *
  * Exercises createDrizzleDataSource CRUD read-back, transaction bridge
- * commit/rollback, rawQuery, createDataSourceForEntity, and connect-time
+ * commit/rollback, rawQuery, createDataSource, and connect-time
  * branches (operator loading, table validation, injected-driver errors).
  */
 import { expectUnknownReadField } from '../fixtures/unknown-read-field.ts';
@@ -18,7 +18,7 @@ import {
   createFakeDrizzleTable,
 } from '../fixtures/fake-drizzle-instance.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { normalizeQuery } from '../../src/query/query-builder.ts';
 import type { NormalizedQuery } from '../../src/query/query-builder.ts';
 import { createDrizzleDatabase } from '../../src/index.ts';
@@ -39,7 +39,7 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
   });
 
   describe('createDrizzleDataSource CRUD read-back', () => {
-    let ds: DataSource;
+    let ds: IDataSource;
     const ops: DrizzleOperators = {
       eq: (col: unknown, val: unknown) => ({ op: 'eq', col, val }),
       and: (...exprs: unknown[]) => ({ op: 'and', exprs }),
@@ -179,10 +179,10 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
     });
   });
 
-  describe('createDataSourceForEntity', () => {
+  describe('createDataSource', () => {
     it('creates a data source for known entity after connect', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('user');
+      const ds = adapter.createDataSource('user');
       expect(ds).toBeDefined();
     });
   });
@@ -193,9 +193,9 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
     });
   });
 
-  describe('createDataSourceForEntity not-connected', () => {
+  describe('createDataSource not-connected', () => {
     it('throws when adapter is not connected', () => {
-      expect(() => adapter.createDataSourceForEntity('user')).toThrow('not connected');
+      expect(() => adapter.createDataSource('user')).toThrow('not connected');
     });
   });
 

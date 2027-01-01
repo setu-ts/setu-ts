@@ -91,7 +91,7 @@ export function Roles(...roles: string[]): SetuClassOrMethodDecorator {
 }
 
 /**
- * Requires the authenticated principal to hold any of the given permissions.
+ * With several names, `@Permissions` requires the principal to hold any one of them.
  * May be applied at the class or method level (method overrides class).
  *
  * Enforced by `DecoratorPlugin` unless `enforceRoles: false`, with the same

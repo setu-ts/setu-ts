@@ -38,12 +38,7 @@
  */
 
 export { WebSocketPlugin } from './plugin/websocket-plugin.ts';
-export {
-  buildContext,
-  frameByteLength,
-  resolveOptions,
-  WebSocketService,
-} from './services/websocket-service.ts';
+export { WebSocketService } from './services/websocket-service.ts';
 export { WebSocketConnection } from './connection/websocket-connection.ts';
 export { Room, RoomRegistry } from './rooms/room-registry.ts';
 export type {
@@ -51,9 +46,8 @@ export type {
   RoomMembershipListener,
   RoomPublisher,
 } from './rooms/room-registry.ts';
-export { parseRequestedProtocols, selectProtocol, WsRouteTable } from './routing/ws-route-table.ts';
+export { selectProtocol } from './routing/ws-route-table.ts';
 export type { WsRoute, WsRouteMatch } from './routing/ws-route-table.ts';
-export { HeartbeatSweeper } from './heartbeat/heartbeat.ts';
 export type { HeartbeatOptions } from './heartbeat/heartbeat.ts';
 export {
   WebSocketRoomsUnavailableError,

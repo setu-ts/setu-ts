@@ -1,11 +1,6 @@
 /**
  * Shared Problem Details assembly.
  *
- * Both the RFC 9457 formatter and the deprecated RFC 7807 one produce the same
- * body apart from the `type` member, so the assembly lives here once and each
- * formatter supplies only its own {@linkcode ProblemTypeResolver}
- * (AI_GUIDELINES §11.1).
- *
  * This module is internal: `buildProblemDetails` and `ProblemTypeResolver` are
  * not exported from `src/index.ts`. `ERROR_TYPE_BASE` and `ProblemDetails` are
  * re-exported publicly by `rfc9457-formatter.ts`.
@@ -124,7 +119,7 @@ export const RESPONDER_PROBLEM: unique symbol = Symbol('setu.exceptions.responde
 /**
  * Resolves the `type` member of a Problem Details body for a problem that is
  * not the validation problem (a `400` carrying the errors extension, which
- * both specification versions identify and title alike) and carries no
+ * carries a distinct type and title) and carries no
  * {@linkcode ProblemTypeInit}.
  *
  * @param statusCode - The HTTP status code of the occurrence
@@ -155,10 +150,8 @@ function extractErrors(error: HttpError): ProblemDetails['errors'] {
  * - `title` is derived from the status code via the shared status-title map.
  * - `instance` is the request path when a context is supplied.
  * - `errors` is included when the error carries validation details.
- * - `type` is delegated to `resolveType`, the only member the two supported
- *   specification versions disagree on — unless the error is a validation
- *   problem (a `400` carrying the errors extension, identified and titled
- *   alike in both versions) or was built with a {@linkcode ProblemTypeInit},
+ * - `type` comes from `resolveType` unless the error is a validation problem
+ *   or was built with a {@linkcode ProblemTypeInit},
  *   whose `type` and `title` replace them and whose `extensions` are merged in
  *   without overriding a core member.
  *

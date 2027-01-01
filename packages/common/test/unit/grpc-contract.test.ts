@@ -4,11 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, createCapabilityToken } from '../../src/tokens.ts';
-import type {
-  GrpcServiceDefinition,
-  GrpcServingStatus,
-  RpcFetchHandler,
-} from '../../src/services/grpc.ts';
+import type { GrpcServiceDefinition, GrpcServingStatus } from '../../src/services/grpc.ts';
 
 describe('gRPC contract', () => {
   it('CAPABILITIES.GRPC equals "grpc" and survives the token grammar', () => {
@@ -21,14 +17,6 @@ describe('gRPC contract', () => {
     const values: GrpcServingStatus[] = ['unknown', 'serving', 'not-serving', 'service-unknown'];
     expect(values).toHaveLength(4);
     expect(new Set(values).size).toBe(4);
-  });
-
-  it('RpcFetchHandler accepts a Request and resolves Response | null', async () => {
-    const handled: RpcFetchHandler = (request) => Promise.resolve(new Response(request.url));
-    const fellThrough: RpcFetchHandler = () => Promise.resolve(null);
-
-    expect((await handled(new Request('http://x/grpc/a.B/C')))?.status).toBe(200);
-    expect(await fellThrough(new Request('http://x/users'))).toBeNull();
   });
 
   it('constrains on `method` (the record), not `methods` (the array)', () => {

@@ -43,7 +43,7 @@ const REFUSED_RESET_LINK =
 
 /** What a record that cannot be matched to the call's tenant logs: fixed, for the same reason. */
 const UNSCOPED_RECORD =
-  'the account directory returned a record whose tenant does not fit the call: return `tenant` on ' +
+  'the account directory returned a record whose tenant does not fit the call: return `tenantId` on ' +
   'every record when the call names a tenant, and name the tenant of an account that has one';
 
 /** What a record without a usable id logs: fixed, for the same reason. */
@@ -52,7 +52,7 @@ const UNUSABLE_RECORD_ID =
   'text, for example String(row.id)';
 
 /**
- * A directory record that cannot be used: its `tenant` does not fit the call
+ * A directory record that cannot be used: its `tenantId` does not fit the call
  * (missing while the call named one, or present while it named none), or it has
  * no usable `id`. Internal, so the redemption paths can tell it from an error
  * the application threw.
@@ -83,7 +83,7 @@ export interface AccountFlowsDeps {
 
 /** A binding's tenant part: absent without a tenant, so those tokens keep their form. */
 function tenantPart(scope: AccountScope): readonly string[] {
-  return scope.tenant === null ? [] : [scope.tenant];
+  return scope.tenantId === null ? [] : [scope.tenantId];
 }
 
 /** The binding of a reset token: the address, the current password hash and the tenant. */
@@ -96,8 +96,16 @@ function verificationBinding(record: AccountRecord, scope: AccountScope): string
   return JSON.stringify([record.email, ...tenantPart(scope)]);
 }
 
+/** Reads the call's tenant after refusing the retired spelling. */
+function readTenantId(options: AccountFlowCallOptions | undefined): unknown {
+  if (options !== undefined && Reflect.has(Object(options), 'tenant')) {
+    throw new AccountFlowConfigurationError("account flows: 'tenant' was renamed to 'tenantId'.");
+  }
+  return options?.tenantId;
+}
+
 /** The scope of a call that names no tenant, or shares accounts between tenants. */
-const SHARED_SCOPE: AccountScope = Object.freeze({ tenant: null });
+const SHARED_SCOPE: AccountScope = Object.freeze({ tenantId: null });
 
 /** The account id a token names, read before verification only to load the record. */
 function subjectOf(value: unknown): string | undefined {
@@ -190,7 +198,7 @@ export class AccountFlowsService implements IAccountFlows {
     options?: AccountFlowCallOptions,
   ): Promise<PasswordResetOutcome> {
     this.#flow('passwordReset');
-    const scope = this.#scope(options?.tenant);
+    const scope = this.#scope(readTenantId(options));
     if (
       typeof newPassword !== 'string' ||
       newPassword.length === 0 ||
@@ -269,7 +277,7 @@ export class AccountFlowsService implements IAccountFlows {
     options?: AccountFlowCallOptions,
   ): Promise<EmailVerificationOutcome> {
     this.#flow('emailVerification');
-    const scope = this.#scope(options?.tenant);
+    const scope = this.#scope(readTenantId(options));
     if (scope === null) return { status: 'invalid' };
     const record = await this.#redeeming(token, scope);
     if (record === null) return { status: 'invalid' };
@@ -316,7 +324,7 @@ export class AccountFlowsService implements IAccountFlows {
   /**
    * The scope a call names, or `null` for a malformed tenant.
    *
-   * @param tenant - The tenant the call stated, read once from its options
+   * @param tenant - The tenant the call stated
    * @throws {AccountFlowConfigurationError} When multi-tenancy is registered and the
    *   call states no tenant: refused before any lookup, alike for every address
    */
@@ -325,19 +333,19 @@ export class AccountFlowsService implements IAccountFlows {
       if (this.#deps.services.has(CAPABILITIES.MULTI_TENANCY)) {
         throw new AccountFlowConfigurationError(
           'account flows: multi-tenancy is registered, so every call must state its tenant; ' +
-            'pass { tenant }, or { tenant: null } when all tenants share the accounts.',
+            'pass { tenantId }, or { tenantId: null } when all tenants share the accounts.',
         );
       }
       return SHARED_SCOPE;
     }
     if (tenant === null) return SHARED_SCOPE;
     if (typeof tenant !== 'string' || tenant === '' || !tenant.isWellFormed()) return null;
-    return Object.freeze({ tenant });
+    return Object.freeze({ tenantId: tenant });
   }
 
   /** The scope of a call that issues a token, which refuses a malformed tenant by name. */
   #issueScope(options: AccountFlowCallOptions | undefined): AccountScope {
-    const tenant: unknown = options?.tenant;
+    const tenant = readTenantId(options);
     const scope = this.#scope(tenant);
     if (scope === null) {
       throw new RangeError(
@@ -379,14 +387,14 @@ export class AccountFlowsService implements IAccountFlows {
     // could never be redeemed.
     const id: unknown = record.id;
     if (typeof id !== 'string' || id === '') throw new UnusableAccountError(UNUSABLE_RECORD_ID);
-    if (scope.tenant === null) {
-      if (record.tenant !== undefined && record.tenant !== null) {
+    if (scope.tenantId === null) {
+      if (record.tenantId !== undefined && record.tenantId !== null) {
         throw new UnusableAccountError(UNSCOPED_RECORD);
       }
       return record;
     }
-    if (record.tenant === undefined) throw new UnusableAccountError(UNSCOPED_RECORD);
-    return record.tenant === scope.tenant ? record : null;
+    if (record.tenantId === undefined) throw new UnusableAccountError(UNSCOPED_RECORD);
+    return record.tenantId === scope.tenantId ? record : null;
   }
 
   /** Looks the address up and mails a reset link when it names an account. */
@@ -514,12 +522,13 @@ function isVerified(record: AccountRecord): boolean {
  */
 function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | null {
   if (record === null || record === undefined) return null;
+  const tenantId = record.tenantId;
   return Object.freeze({
     id: record.id,
     email: record.email,
     emailVerified: record.emailVerified,
     passwordHash: record.passwordHash,
-    ...(record.tenant === undefined ? {} : { tenant: record.tenant }),
+    ...(tenantId === undefined ? {} : { tenantId }),
     ...(record.claims === undefined ? {} : { claims: Object.freeze({ ...record.claims }) }),
   });
 }

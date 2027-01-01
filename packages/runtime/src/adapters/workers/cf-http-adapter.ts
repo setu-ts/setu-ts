@@ -14,7 +14,6 @@ import type {
   IHttpAdapter,
   IRequest,
   IResponse,
-  RpcFetchHandler,
   ServerHandle,
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
@@ -108,15 +107,6 @@ export class CloudflareWorkersServerHandle {
    */
   setUpgradeRouter(router: WebSocketUpgradeRouter): void {
     this.#upgrades.set(router);
-  }
-
-  /**
-   * @deprecated gRPC dispatch now runs through the kernel pipeline.
-   * This method is retained for backward compatibility but no longer stores
-   * or consults an RPC handler.
-   */
-  setRpcHandler(_handler: RpcFetchHandler): void {
-    // No-op — the handler is no longer used (M70a).
   }
 
   /**
@@ -224,10 +214,6 @@ export class CloudflareWorkersHttpAdapter implements IHttpAdapter {
 
   setUpgradeRouter(router: WebSocketUpgradeRouter): void {
     this.#handle.setUpgradeRouter(router);
-  }
-
-  setRpcHandler(handler: RpcFetchHandler): void {
-    this.#handle.setRpcHandler(handler);
   }
 
   fetch(request: Request): Response | Promise<Response> {

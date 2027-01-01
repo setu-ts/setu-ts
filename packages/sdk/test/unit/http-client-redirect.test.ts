@@ -293,8 +293,8 @@ describe('manual redirects for a key-protected request', () => {
     const client = new HttpClient({
       baseUrl: BASE,
       fetch,
-      retry: { limit: 3, delay: 0, backoff: 'fixed' },
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      retry: { limit: 3, delayMs: 0, backoff: 'fixed' },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 10_000 },
       requestInterceptors: [createApiKeyAuthInterceptor('secret')],
     });
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(REDIRECT_REFUSAL);
@@ -339,7 +339,7 @@ describe('manual redirects for a key-protected request', () => {
     const client = new HttpClient({
       baseUrl: BASE,
       fetch,
-      retry: { limit: 2, delay: 0, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
       requestInterceptors: [createApiKeyAuthInterceptor('secret')],
     });
     // Attempt 1: the followed 503 fails and is retried; attempt 2 follows its

@@ -62,20 +62,20 @@ describe('@Retryable on a real kernel app', () => {
       doomedCalls = 0;
       overrideCalls = 0;
 
-      @Retryable({ delay: 0 })
+      @Retryable({ delayMs: 0 })
       async run(): Promise<string> {
         this.runCalls++;
         if (this.runCalls < 3) throw new Error('transient');
         return 'ok';
       }
 
-      @Retryable({ delay: 0 })
+      @Retryable({ delayMs: 0 })
       async doomed(): Promise<never> {
         this.doomedCalls++;
         throw new Error('doomed');
       }
 
-      @Retryable({ limit: 2, delay: 0, retryOn: () => false })
+      @Retryable({ limit: 2, delayMs: 0, retryOn: () => false })
       async override(): Promise<never> {
         this.overrideCalls++;
         throw new Error('refused by the partial predicate');
@@ -86,7 +86,7 @@ describe('@Retryable on a real kernel app', () => {
       plugins: [
         RuntimePlugin(),
         // A NON-default defaultRetry: every partial below merges over it.
-        ResiliencePlugin({ defaultRetry: { limit: 4, delay: 100, backoff: 'fixed' } }),
+        ResiliencePlugin({ defaultRetry: { limit: 4, delayMs: 100, backoff: 'fixed' } }),
         DecoratorPlugin({ services: [Flaky] }),
       ],
     });
@@ -95,7 +95,7 @@ describe('@Retryable on a real kernel app', () => {
       const resilience = app.services.get(CAPABILITIES.RESILIENCE);
       const flaky = app.services.get<Flaky>('flaky');
 
-      // The decorated entry point: { delay: 0 } merges over the default, so
+      // The decorated entry point: { delayMs: 0 } merges over the default, so
       // limit comes from the default and the call succeeds on attempt 3.
       await expect(flaky.run()).resolves.toBe('ok');
       expect(flaky.runCalls).toBe(3);
@@ -109,7 +109,7 @@ describe('@Retryable on a real kernel app', () => {
             handCalls++;
             return handCalls < 3 ? Promise.reject(new Error('transient')) : Promise.resolve('ok');
           },
-          { retry: { delay: 0 } },
+          { retry: { delayMs: 0 } },
         )(),
       ).resolves.toBe('ok');
       expect(handCalls).toBe(flaky.runCalls);
@@ -126,7 +126,7 @@ describe('@Retryable on a real kernel app', () => {
             handDoomed++;
             return Promise.reject(new Error('doomed'));
           },
-          { retry: { delay: 0 } },
+          { retry: { delayMs: 0 } },
         )(),
       ).rejects.toThrow('doomed');
       expect(handDoomed).toBe(flaky.doomedCalls);
@@ -143,7 +143,7 @@ describe('@Retryable on a real kernel app', () => {
             handOverride++;
             return Promise.reject(new Error('refused by the partial predicate'));
           },
-          { retry: { limit: 2, delay: 0, retryOn: () => false } },
+          { retry: { limit: 2, delayMs: 0, retryOn: () => false } },
         )(),
       ).rejects.toThrow('refused by the partial predicate');
       expect(handOverride).toBe(flaky.overrideCalls);
@@ -185,7 +185,7 @@ describe('@Retryable on a real kernel app', () => {
     class NotFoundService {
       calls = 0;
 
-      @Retryable({ delay: 0 })
+      @Retryable({ delayMs: 0 })
       async run(): Promise<never> {
         this.calls++;
         throw withHttpStatusHint(new Error('missing'), {
@@ -199,7 +199,7 @@ describe('@Retryable on a real kernel app', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
-        ResiliencePlugin({ defaultRetry: { limit: 4, delay: 100, backoff: 'fixed' } }),
+        ResiliencePlugin({ defaultRetry: { limit: 4, delayMs: 100, backoff: 'fixed' } }),
         DecoratorPlugin({ services: [NotFoundService] }),
       ],
     });
@@ -253,7 +253,7 @@ describe('@Retryable on a real kernel app', () => {
 
     @Injectable({ token: 'policy-retry' })
     class WithPolicy {
-      @Retryable({ limit: 2, delay: 0 })
+      @Retryable({ limit: 2, delayMs: 0 })
       async run(): Promise<string> {
         return 'ok';
       }
@@ -271,8 +271,8 @@ describe('@Retryable on a real kernel app', () => {
       const svc = app.services.get<{ run(): Promise<string> }>('policy-retry');
       await expect(svc.run()).resolves.toBe('ok');
       expect(seen).toEqual([
-        { limit: 2, delay: 0 },
-        { limit: 2, delay: 0 },
+        { limit: 2, delayMs: 0 },
+        { limit: 2, delayMs: 0 },
       ]);
     } finally {
       await app.stop();
@@ -285,7 +285,7 @@ describe('@Retryable on a real kernel app', () => {
 
     @Injectable({ token: 'bad-policy' })
     class BadPolicy {
-      @Retryable({ maxDelay: -1 })
+      @Retryable({ maxDelayMs: -1 })
       async run(): Promise<string> {
         return 'ok';
       }
@@ -294,16 +294,16 @@ describe('@Retryable on a real kernel app', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
-        ResiliencePlugin({ defaultRetry: { limit: 3, delay: 100, backoff: 'fixed' } }),
+        ResiliencePlugin({ defaultRetry: { limit: 3, delayMs: 100, backoff: 'fixed' } }),
         DecoratorPlugin({ services: [BadPolicy] }),
       ],
     });
     try {
-      // The merged policy { limit: 3, delay: 100, backoff: 'fixed', maxDelay:
+      // The merged policy { limit: 3, delayMs: 100, backoff: 'fixed', maxDelayMs:
       // -1 } fails the provider's own validation — refused at START, naming
       // the class and method, instead of on the first call.
       await expect(app.start()).rejects.toMatchObject({
-        message: expect.stringMatching(/BadPolicy\.run.*@Retryable.*maxDelay/),
+        message: expect.stringMatching(/BadPolicy\.run.*@Retryable.*maxDelayMs/),
       });
     } finally {
       await app.stop();

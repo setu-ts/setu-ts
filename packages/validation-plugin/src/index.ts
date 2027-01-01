@@ -46,7 +46,6 @@ export type { SanitizationRules } from './sanitizers/sanitizer.ts';
 // Formatters
 export { defaultFormatter, nestjsFormatter } from './formatters/default-formatter.ts';
 export { rfc9457Formatter } from './formatters/rfc9457-formatter.ts';
-export { rfc7807Formatter } from './formatters/rfc7807-formatter.ts';
 export { resolveFormatter } from './formatters/error-formatter.ts';
 export type {
   ErrorFormat,

@@ -220,7 +220,7 @@ describe('SchedulerService drain', () => {
         attempts.push(job.attempts);
         throw new Error('retryable');
       },
-      { retry: { limit: 3, delay: 1000, backoff: 'fixed' } },
+      { retry: { limit: 3, delayMs: 1000, backoff: 'fixed' } },
     );
     const due = await service.getNextRun('job');
     await runtime.advanceTo(due);

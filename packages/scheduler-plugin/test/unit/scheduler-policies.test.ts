@@ -15,7 +15,7 @@ import {
 import { SchedulerObservationCollector } from '../../src/diagnostics/scheduler-observations.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 
-const retry = { limit: 2, delay: 0, backoff: 'fixed' } as const;
+const retry = { limit: 2, delayMs: 0, backoff: 'fixed' } as const;
 
 async function setup(ttlMs = 30_000, drainTimeoutMs = 0) {
   const runtime = new FakeRuntime();
@@ -815,7 +815,7 @@ describe('scheduler clock steps', () => {
     const running = Promise.withResolvers<void>();
     const handler = vi.fn(() => running.promise);
     await service.delay('once', 0, handler, {
-      retry: { limit: 2, delay: 1000, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 1000, backoff: 'fixed' },
     });
     await runtime.advanceTo(runtime.now());
     expect(handler).toHaveBeenCalledTimes(1);
@@ -957,7 +957,7 @@ describe('scheduler clock steps', () => {
     const retrying = vi.fn((job: ScheduledJob) => {
       if (job.attempts === 1) throw new Error('retry');
     });
-    await service.delay('retry', 0, retrying, { retry: { ...retry, delay: 1000 } });
+    await service.delay('retry', 0, retrying, { retry: { ...retry, delayMs: 1000 } });
     await runtime.advanceTo(runtime.now());
     runtime.setTime(runtime.now() - 20_000);
     const stepped = runtime.now();

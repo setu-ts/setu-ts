@@ -8,23 +8,23 @@
  * Design notes:
  * - The trip rule is `createBreakerWindow`'s, from `@setu-ts/common`; its count
  *   arm is the rule the resilience plugin's own breaker applies. A success never clears recorded failures: the count arm trips
- *   on `threshold` failures within the rolling `timeout`, however many
+ *   on `threshold` failures within the rolling `windowMs`, however many
  *   successes fall between them.
  * - The open→half-open cooldown is measured from `openedAt` — the moment the
  *   circuit tripped — NOT from the oldest failure still in the rolling window.
  *   Measuring from the oldest failure conflates the two independent policy
- *   windows: with `timeout < resetTimeout` the failures would age out of the
+ *   windows: with `windowMs < resetTimeoutMs` the failures would age out of the
  *   window before the cooldown elapsed, silently closing the circuit and making
  *   the half-open probe unreachable.
- * - `timeout` (the rolling window) decides when the circuit TRIPS; `resetTimeout`
+ * - `windowMs` (the rolling window) decides when the circuit TRIPS; `resetTimeoutMs`
  *   decides how long it stays open. They are deliberately independent.
  * - Only a half-open probe's success closes the circuit and empties the window.
  *   A call admitted while closed that succeeds after the circuit tripped leaves
  *   it open.
  * - In half-open, only one probe is in flight at a time (`halfOpenInFlight`), so
  *   a queue of waiting callers cannot stampede a fragile dependency. A probe
- *   older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
- *   `timeout`) hands that single slot over: the next call becomes the new
+ *   older than `resetTimeoutMs` (or, with `resetTimeoutMs: 0`, the rolling
+ *   `windowMs`) hands that single slot over: the next call becomes the new
  *   probe. A replaced probe closes a circuit that is still half-open when it
  *   succeeds, and changes nothing when it fails. Its caller receives its own
  *   result or error.
@@ -64,10 +64,10 @@ export function createCircuitBreaker(
   let halfOpenInFlight = false;
   /**
    * How old a probe may grow before the next call becomes the new probe:
-   * `resetTimeout`, or — when that is `0` — the rolling `timeout`, which the
+   * `resetTimeoutMs`, or — when that is `0` — the rolling `windowMs`, which the
    * policy range keeps above 0.
    */
-  const probeAgeMs = policy.resetTimeout > 0 ? policy.resetTimeout : policy.timeout;
+  const probeAgeMs = policy.resetTimeoutMs > 0 ? policy.resetTimeoutMs : policy.windowMs;
   /** The number of the most recently admitted probe. */
   let probe = 0;
   /** When that probe was admitted. */
@@ -86,7 +86,7 @@ export function createCircuitBreaker(
     let admittedProbe = 0;
 
     if (openedAt !== null) {
-      if (now - openedAt < policy.resetTimeout) {
+      if (now - openedAt < policy.resetTimeoutMs) {
         throw new ClientCircuitOpenError(
           `Circuit breaker open for origin; ${trippedWith} failures in window`,
         );

@@ -6,8 +6,8 @@
  * {@linkcode createBreakerWindow} holds the failure window a circuit breaker
  * consults while it is closed, for both arms of
  * {@linkcode CircuitBreakerPolicy}: the count arm (`threshold` failures within
- * `timeout`, timestamped exactly) and the rate arm (`failureRateThreshold`
- * percent of at least `minimumCalls` calls within `timeout`, kept in ten
+ * `windowMs`, timestamped exactly) and the rate arm (`failureRateThreshold`
+ * percent of at least `minimumCalls` calls within `windowMs`, kept in ten
  * buckets). It decides only whether a failure trips the policy. The half-open
  * state machine, cancellation, error classes and when to call
  * {@linkcode IBreakerWindow.reset} stay with each breaker.
@@ -96,6 +96,17 @@ function isPositiveInteger(value: unknown): boolean {
   return Number.isSafeInteger(value) && (value as number) >= 1;
 }
 
+/** Refuses old option names before reading the policy. */
+function renamedBreakerKeyError(policy: CircuitBreakerPolicy): RangeError | null {
+  if ('timeout' in Object(policy)) {
+    return new RangeError("circuitBreaker: 'timeout' was renamed to 'windowMs'.");
+  }
+  if ('resetTimeout' in Object(policy)) {
+    return new RangeError("circuitBreaker: 'resetTimeout' was renamed to 'resetTimeoutMs'.");
+  }
+  return null;
+}
+
 /**
  * Checks a circuit-breaker policy, returning the refusal or `null` when it is
  * valid. It is the one check for a {@linkcode CircuitBreakerPolicy}:
@@ -109,13 +120,13 @@ function isPositiveInteger(value: unknown): boolean {
  *
  * - `threshold`, `minimumCalls`: a positive safe integer
  * - `failureRateThreshold`: a finite number from 1 to 100
- * - `timeout`: a finite number greater than 0 (count arm) or from 10 (rate
+ * - `windowMs`: a finite number greater than 0 (count arm) or from 10 (rate
  *   arm, so each of its ten buckets is at least 1 ms), at most 2147483647
- * - `resetTimeout`: a finite number from 0 to 2147483647
+ * - `resetTimeoutMs`: a finite number from 0 to 2147483647
  *
  * @example
  * ```typescript
- * breakerPolicyRangeError({ threshold: 0, timeout: 1000, resetTimeout: 500 })?.message;
+ * breakerPolicyRangeError({ threshold: 0, windowMs: 1000, resetTimeoutMs: 500 })?.message;
  * // 'circuitBreaker.threshold must be a positive safe integer; received 0'
  * ```
  * @param policy - The policy to check (read as untrusted: it may come from
@@ -124,12 +135,17 @@ function isPositiveInteger(value: unknown): boolean {
  * @since 0.14.0
  */
 export function breakerPolicyRangeError(policy: CircuitBreakerPolicy): RangeError | null {
+  return renamedBreakerKeyError(policy) ?? breakerFieldsRangeError(policy);
+}
+
+/** Checks the fields a valid policy must carry. */
+function breakerFieldsRangeError(policy: CircuitBreakerPolicy): RangeError | null {
   const fields = policy as {
     readonly threshold?: unknown;
     readonly failureRateThreshold?: unknown;
     readonly minimumCalls?: unknown;
-    readonly timeout?: unknown;
-    readonly resetTimeout?: unknown;
+    readonly windowMs?: unknown;
+    readonly resetTimeoutMs?: unknown;
   };
   const hasCount = fields.threshold !== undefined;
   const hasRate = fields.failureRateThreshold !== undefined || fields.minimumCalls !== undefined;
@@ -148,12 +164,12 @@ export function breakerPolicyRangeError(policy: CircuitBreakerPolicy): RangeErro
       return refusal('threshold', 'a positive safe integer', fields.threshold);
     }
     const timeoutValid =
-      inRange(fields.timeout, 0, MAX_DURATION_MS) && (fields.timeout as number) > 0;
+      inRange(fields.windowMs, 0, MAX_DURATION_MS) && (fields.windowMs as number) > 0;
     if (!timeoutValid) {
       return refusal(
-        'timeout',
+        'windowMs',
         `a finite number greater than 0 and at most ${MAX_DURATION_MS}`,
-        fields.timeout,
+        fields.windowMs,
       );
     }
   } else {
@@ -167,19 +183,19 @@ export function breakerPolicyRangeError(policy: CircuitBreakerPolicy): RangeErro
     if (!isPositiveInteger(fields.minimumCalls)) {
       return refusal('minimumCalls', 'a positive safe integer', fields.minimumCalls);
     }
-    if (!inRange(fields.timeout, BUCKETS, MAX_DURATION_MS)) {
+    if (!inRange(fields.windowMs, BUCKETS, MAX_DURATION_MS)) {
       return refusal(
-        'timeout',
+        'windowMs',
         `a finite number from ${BUCKETS} to ${MAX_DURATION_MS}`,
-        fields.timeout,
+        fields.windowMs,
       );
     }
   }
-  if (!inRange(fields.resetTimeout, 0, MAX_DURATION_MS)) {
+  if (!inRange(fields.resetTimeoutMs, 0, MAX_DURATION_MS)) {
     return refusal(
-      'resetTimeout',
+      'resetTimeoutMs',
       `a finite number from 0 to ${MAX_DURATION_MS}`,
-      fields.resetTimeout,
+      fields.resetTimeoutMs,
     );
   }
   return null;
@@ -187,14 +203,14 @@ export function breakerPolicyRangeError(policy: CircuitBreakerPolicy): RangeErro
 
 /** The count arm: exact failure timestamps, at most `threshold` of them. */
 function countWindow(policy: CircuitBreakerCountPolicy, now: () => number): IBreakerWindow {
-  const { threshold, timeout } = policy;
+  const { threshold, windowMs } = policy;
   let stamps: number[] = [];
   return {
     recordSuccess(): void {},
     recordFailure(): boolean {
       const at = now();
       stamps.push(at);
-      stamps = stamps.filter((stamp) => at - stamp < timeout);
+      stamps = stamps.filter((stamp) => at - stamp < windowMs);
       if (stamps.length > threshold) {
         stamps = stamps.slice(stamps.length - threshold);
       }
@@ -206,15 +222,15 @@ function countWindow(policy: CircuitBreakerCountPolicy, now: () => number): IBre
     // eslint-disable-next-line no-restricted-syntax -- one window per breaker, not per request
     get failures(): number {
       const at = now();
-      return stamps.filter((stamp) => at - stamp < timeout).length;
+      return stamps.filter((stamp) => at - stamp < windowMs).length;
     },
   };
 }
 
-/** The rate arm: ten aligned buckets of calls and failures over `timeout`. */
+/** The rate arm: ten aligned buckets of calls and failures over `windowMs`. */
 function rateWindow(policy: CircuitBreakerRatePolicy, now: () => number): IBreakerWindow {
-  const { failureRateThreshold, minimumCalls, timeout } = policy;
-  const width = timeout / BUCKETS;
+  const { failureRateThreshold, minimumCalls, windowMs } = policy;
+  const width = windowMs / BUCKETS;
   const keys: number[] = new Array<number>(BUCKETS).fill(-Infinity);
   const calls: number[] = new Array<number>(BUCKETS).fill(0);
   const failed: number[] = new Array<number>(BUCKETS).fill(0);
@@ -280,17 +296,17 @@ function rateWindow(policy: CircuitBreakerRatePolicy, now: () => number): IBreak
  * object afterwards changes nothing.
  *
  * - **Count arm:** each failure is timestamped exactly; it trips when at least
- *   `threshold` failures are less than `timeout` old.
- * - **Rate arm:** calls and failures go into ten buckets of `timeout / 10` ms
+ *   `threshold` failures are less than `windowMs` old.
+ * - **Rate arm:** calls and failures go into ten buckets of `windowMs / 10` ms
  *   aligned on the clock; a bucket leaves the window ten widths after it
- *   began, so a call counts for between `0.9 · timeout` and `timeout`. It trips
+ *   began, so a call counts for between `0.9 · windowMs` and `windowMs`. It trips
  *   when the window holds at least `minimumCalls` calls and
  *   `failures * 100 / calls >= failureRateThreshold`.
  *
  * @example
  * ```typescript
  * const window = createBreakerWindow(
- *   { failureRateThreshold: 50, minimumCalls: 20, timeout: 10_000, resetTimeout: 5_000 },
+ *   { failureRateThreshold: 50, minimumCalls: 20, windowMs: 10_000, resetTimeoutMs: 5_000 },
  *   () => performance.now(),
  * );
  * window.recordSuccess();
@@ -306,16 +322,18 @@ export function createBreakerWindow(
   policy: CircuitBreakerPolicy,
   now: () => number,
 ): IBreakerWindow {
+  const renamed = renamedBreakerKeyError(policy);
+  if (renamed !== null) throw renamed;
   // Each field is read exactly once, into a plain object that is both checked
   // and used: a getter cannot pass the check and then return something else.
   const snapshot = {
     threshold: policy.threshold,
     failureRateThreshold: policy.failureRateThreshold,
     minimumCalls: policy.minimumCalls,
-    timeout: policy.timeout,
-    resetTimeout: policy.resetTimeout,
+    windowMs: policy.windowMs,
+    resetTimeoutMs: policy.resetTimeoutMs,
   };
-  const error = breakerPolicyRangeError(snapshot as CircuitBreakerPolicy);
+  const error = breakerFieldsRangeError(snapshot as CircuitBreakerPolicy);
   if (error !== null) {
     throw error;
   }
@@ -323,8 +341,8 @@ export function createBreakerWindow(
     return countWindow(
       {
         threshold: snapshot.threshold,
-        timeout: snapshot.timeout,
-        resetTimeout: snapshot.resetTimeout,
+        windowMs: snapshot.windowMs,
+        resetTimeoutMs: snapshot.resetTimeoutMs,
       },
       now,
     );
@@ -333,8 +351,8 @@ export function createBreakerWindow(
     {
       failureRateThreshold: snapshot.failureRateThreshold as number,
       minimumCalls: snapshot.minimumCalls as number,
-      timeout: snapshot.timeout,
-      resetTimeout: snapshot.resetTimeout,
+      windowMs: snapshot.windowMs,
+      resetTimeoutMs: snapshot.resetTimeoutMs,
     },
     now,
   );

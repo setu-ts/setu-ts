@@ -250,6 +250,7 @@ describe(
         }
         await app.stop().catch(() => {});
       }
-    });
+      // Longer than the two 60-second waits above, for a machine whose Docker is slow.
+    }, 150_000);
   },
 );

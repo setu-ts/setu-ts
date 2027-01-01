@@ -129,10 +129,10 @@ application, or pass `openapi: { swagger: { assets: 'cdn' } }`. Without either, 
 `OptionalDependencyUnavailableError`. The documents of `createFullStackApp()` and
 `createFullStackAppFromConfig()` reference the `ProblemDetails` schema for error responses, as
 `createRestApp()`'s does, while `validation.errorFormat` is a Problem Details format (`'rfc9457'`,
-the default, its alias `'rfc7807'`, or the `rfc9457Formatter` reference); `buildFullStackPlugins()`
-promises no body unless you pass `{ errorHandlerInstalled: true }` after installing
-`errorHandler({ format: 'rfc9457' })` yourself. On Cloudflare Workers, which has no filesystem to
-self-host from, the starter selects the CDN itself when no Swagger asset mode is chosen.
+the default, or the `rfc9457Formatter` reference); `buildFullStackPlugins()` promises no body unless
+you pass `{ errorHandlerInstalled: true }` after installing `errorHandler({ format: 'rfc9457' })`
+yourself. On Cloudflare Workers, which has no filesystem to self-host from, the starter selects the
+CDN itself when no Swagger asset mode is chosen.
 
 The inherited `auth` arm accepts any `AuthPluginOptions` with at least one passive strategy (`jwt`,
 `apiKey`, `session`, or `strategies`); a `signIn` block counts as one, so a password-only

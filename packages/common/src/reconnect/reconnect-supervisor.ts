@@ -135,7 +135,7 @@ export function fullJitterDelay(
   const answer = callbackAnswers('common', 'random').sync(draw());
   const value = checks.required.number('random result', answer, { min: 0, max: MAX_RANDOM_DRAW });
   return retryDelayFor(
-    { delay, backoff: 'exponential', jitter: 'full', maxDelay },
+    { delayMs: delay, backoff: 'exponential', jitter: 'full', maxDelayMs: maxDelay },
     index + 1,
     () => value,
   );

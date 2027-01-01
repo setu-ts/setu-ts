@@ -75,7 +75,7 @@ describe('Scheduler observations e2e (M98k canary)', () => {
                 deliveredJobIds.push(job.id);
                 throw new Error(CANARY_ERROR);
               },
-              retry: { limit: 2, delay: 5, backoff: 'fixed' },
+              retry: { limit: 2, delayMs: 5, backoff: 'fixed' },
             },
           ],
           diagnostics: {

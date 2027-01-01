@@ -103,7 +103,7 @@ describe('scheduler cancellation outcomes', () => {
         if (outcome !== 'succeeded') throw new Error('settled after disconnect');
       });
       await a.delay('job', outcome === 'not-fired' ? 100 : 0, handler, {
-        retry: { limit: outcome === 'cancelled' ? 3 : 1, delay: 1000, backoff: 'fixed' },
+        retry: { limit: outcome === 'cancelled' ? 3 : 1, delayMs: 1000, backoff: 'fixed' },
       });
       const now = runtime.now();
       await runtime.advanceTo(now);
@@ -135,7 +135,7 @@ describe('scheduler cancellation outcomes', () => {
         attempts.push(job.attempts);
         if (attempts.length === 1) throw new Error('retry');
       },
-      { retry: { limit: 3, delay: 1000, backoff: 'fixed' } },
+      { retry: { limit: 3, delayMs: 1000, backoff: 'fixed' } },
     );
     const now = runtime.now();
     await runtime.advanceTo(now);
@@ -196,7 +196,7 @@ describe('scheduler cancellation outcomes', () => {
       throw new Error('retryable failure');
     });
     await service.every('job', 100, handler, {
-      retry: { limit: 3, delay: 1000, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 1000, backoff: 'fixed' },
     });
     const due = await service.getNextRun('job');
     await runtime.advanceTo(due);

@@ -3,9 +3,9 @@ import {
   GcpPubSubBroker,
   PubSubTopicMissingError,
   PubSubDeadLetterTopicMissingError,
-  adaptPubSubModule,
 } from '../../src/index.ts';
-import type { PubSubSdkModule } from '../../src/index.ts';
+import { adaptPubSubModule } from '../../src/brokers/pubsub-broker.ts';
+import type { PubSubSdkModule } from '../../src/brokers/pubsub-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { pubSubTransport, flushCloud } from '../fixtures/cloud-transports.ts';

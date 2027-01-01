@@ -262,14 +262,14 @@ describe('DrizzleAdapter', () => {
     });
   });
 
-  describe('createDataSourceForEntity', () => {
+  describe('createDataSource', () => {
     it('throws before connect', () => {
-      expect(() => adapter.createDataSourceForEntity('user')).toThrow('not connected');
+      expect(() => adapter.createDataSource('user')).toThrow('not connected');
     });
 
     it('create then findById reads the row back', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('user');
+      const ds = adapter.createDataSource('user');
       const created = await ds.create({ id: 'u1', name: 'Alice', email: 'a@x.io' });
       expect(created.name).toBe('Alice');
       const found = await ds.findById('u1');
@@ -278,13 +278,13 @@ describe('DrizzleAdapter', () => {
 
     it('findById returns null when the row is absent', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('user');
+      const ds = adapter.createDataSource('user');
       expect(await ds.findById('nope')).toBeNull();
     });
 
     it('create without id returns the driver-generated row', async () => {
       await adapter.connect();
-      const ds = adapter.createDataSourceForEntity('user');
+      const ds = adapter.createDataSource('user');
       const created = await ds.create({ name: 'NoId' });
       expect(created.name).toBe('NoId');
     });
@@ -648,4 +648,9 @@ describe('M119e primary-key configuration', () => {
     expect(() => adapter.createDataSource('Item')).toThrow('set entities.Item.primaryKey');
     await adapter.disconnect();
   });
+});
+
+it('refuses transactionTimeout when constructing Drizzle directly', () => {
+  const options = { transactionTimeoutMs: 100, transactionTimeout: undefined };
+  expect(() => new DrizzleAdapter(options)).toThrow(/transactionTimeout.*transactionTimeoutMs/);
 });

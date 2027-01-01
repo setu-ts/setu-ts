@@ -184,7 +184,7 @@ describe('CachePlugin', () => {
   describe('buildStoreOptions', () => {
     it('passes options through to the backend', async () => {
       const plugin = CachePlugin({
-        options: { prefix: 'myapp:', defaultTtl: 300, maxSize: 500 },
+        options: { prefix: 'myapp:', defaultTtlSeconds: 300, maxSize: 500 },
       });
       const { ctx, registered } = createFakeContext();
       await plugin.register(ctx);

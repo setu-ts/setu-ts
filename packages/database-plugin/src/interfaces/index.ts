@@ -813,7 +813,7 @@ export interface DatabaseAdapterOptions {
    *
    * @since 0.1.0
    */
-  readonly transactionTimeout?: number;
+  readonly transactionTimeoutMs?: number;
 
   /**
    * Inject the application's opaque configured Drizzle database, created by

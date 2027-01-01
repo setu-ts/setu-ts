@@ -522,7 +522,7 @@ describe('DatabasePlugin integration', () => {
   });
 
   // Retro review (Part 4). `BaseRepository.findAll` re-applied where/orderBy/
-  // offset/limit that the DataSource had already applied, so `offset` ran twice
+  // offset/limit that the IDataSource had already applied, so `offset` ran twice
   // and every page after the first came back EMPTY through this exact surface.
   describe('paginated reads through the repository', () => {
     async function seeded() {

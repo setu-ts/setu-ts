@@ -52,7 +52,6 @@ export type {
 } from './formatters/error-formatter.ts';
 export { ERROR_TYPE_BASE, rfc9457Formatter } from './formatters/rfc9457-formatter.ts';
 export type { ProblemDetails } from './formatters/rfc9457-formatter.ts';
-export { rfc7807Formatter } from './formatters/rfc7807-formatter.ts';
 
 // Middleware
 export { errorHandler } from './middleware/error-handler.ts';

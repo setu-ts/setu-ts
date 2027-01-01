@@ -51,5 +51,5 @@ export const scheduler = SchedulerPlugin({
 - `drainTimeoutMs` (default 5000, `0` does not wait) is how long `app.stop()` waits for running
   jobs.
 - The 4th argument takes `data` (copied per attempt — pass plain data),
-  `retry: { limit, delay, backoff }` and, for cron, `timeZone`; `behaviors` wraps all handlers and
+  `retry: { limit, delayMs, backoff }` and, for cron, `timeZone`; `behaviors` wraps all handlers and
   `diagnostics` observes an explicit job allowlist.

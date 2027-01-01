@@ -11,7 +11,7 @@ import type { IFileSystem } from '../runtime.ts';
  * Checks if a relative path is lexically contained within a root.
  *
  * This is a simple lexical check that rejects paths containing '..' segments.
- * For symlink-safe containment, use {@linkcode assertRealPathContained}.
+ * For symlink-safe containment, use {@linkcode isRealPathContained}.
  *
  * @param relativePath - The relative path to check
  * @returns True if the path is contained, false otherwise
@@ -69,7 +69,7 @@ export function isHiddenPath(relativePath: string): boolean {
 }
 
 /**
- * Asserts that a target path is contained within a root by comparing canonical paths.
+ * Checks whether a target path is contained within a root by comparing canonical paths.
  *
  * This function uses the filesystem's realPath capability to resolve symlinks
  * and compare canonical paths, preventing symlink-based traversal attacks.
@@ -79,9 +79,9 @@ export function isHiddenPath(relativePath: string): boolean {
  * @param target - The target path to check (must be an absolute path)
  * @returns True if the target is contained within the root; false when it is
  *   outside it or either path cannot be resolved (it never throws).
- * @since 0.1.0
+ * @since 0.15.0
  */
-export async function assertRealPathContained(
+export async function isRealPathContained(
   fs: Pick<IFileSystem, 'realPath' | 'stat'>,
   root: string,
   target: string,

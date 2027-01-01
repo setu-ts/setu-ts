@@ -20,22 +20,6 @@ import {
 export { contextToTraceparent, TRACEPARENT_HEADER, TRACESTATE_HEADER };
 
 /**
- * The span identity fields accepted by {@linkcode contextToTraceparent}.
- *
- * Both `TelemetryContext` and `SpanContext` satisfy this structural contract.
- *
- * @since 0.9.0
- */
-export interface TraceparentSource {
-  /** Lowercase 32-hex-digit W3C trace identifier. */
-  readonly traceId?: string;
-  /** Lowercase 16-hex-digit W3C span identifier. */
-  readonly spanId?: string;
-  /** Lowercase two-hex-digit W3C trace flags. */
-  readonly traceFlags?: string;
-}
-
-/**
  * Parses a W3C `traceparent` value.
  *
  * @param header - Header value, or `null` when it is absent

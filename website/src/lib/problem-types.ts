@@ -163,7 +163,7 @@ const status = (code: number, title: string, meaning: string, action: string): P
   action,
 });
 
-/** The types that the RFC 7807 format makes from a status alone. */
+/** The types that the RFC 7807 format, removed in 0.15.0, made from a status alone. */
 export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
   status(
     400,

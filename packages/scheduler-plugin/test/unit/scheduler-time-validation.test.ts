@@ -46,9 +46,9 @@ describe('scheduler time validation', () => {
           await register(kind, 1);
         });
       }
-      it(`${kind} rejects retry.delay ${label} with RangeError without rendering the value`, async () => {
+      it(`${kind} rejects retry.delayMs ${label} with RangeError without rendering the value`, async () => {
         await expect(
-          register(kind, 1, { retry: { limit: 2, delay: value as never, backoff: 'fixed' } }),
+          register(kind, 1, { retry: { limit: 2, delayMs: value as never, backoff: 'fixed' } }),
         ).rejects.toBeInstanceOf(RangeError);
         expect(runtime.getPendingTimerCount()).toBe(0);
         await register(kind, 1);
@@ -78,24 +78,24 @@ describe('scheduler time validation', () => {
 
   for (const kind of ['cron', 'delay', 'every'] as const) {
     for (const delay of [-1, NaN, Infinity, -Infinity]) {
-      it(`${kind} rejects retry.delay ${String(delay)} asynchronously`, async () => {
+      it(`${kind} rejects retry.delayMs ${String(delay)} asynchronously`, async () => {
         let pending: Promise<void> | undefined;
         expect(() => {
-          pending = register(kind, 1, { retry: { limit: 2, delay, backoff: 'fixed' } });
+          pending = register(kind, 1, { retry: { limit: 2, delayMs: delay, backoff: 'fixed' } });
         }).not.toThrow();
         expect(pending).toBeInstanceOf(Promise);
         await expect(pending).rejects.toBeInstanceOf(RangeError);
         await expect(pending).rejects.toThrow(
-          "Job 'time-validation': retry.delay must be a finite number",
+          "Job 'time-validation': retry.delayMs must be a finite number",
         );
         expect(runtime.getPendingTimerCount()).toBe(0);
         await register(kind, 1);
       });
     }
     for (const delay of [0, 2_147_483_648, Number.MAX_VALUE]) {
-      it(`${kind} accepts retry.delay ${delay} without an upper cap`, async () => {
+      it(`${kind} accepts retry.delayMs ${delay} without an upper cap`, async () => {
         await expect(
-          register(kind, 1, { retry: { limit: 2, delay, backoff: 'fixed' } }),
+          register(kind, 1, { retry: { limit: 2, delayMs: delay, backoff: 'fixed' } }),
         ).resolves.toBeUndefined();
       });
     }

@@ -32,10 +32,10 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  *
  * The backoff schedule for resilience, SDK HTTP retries and reconnect jitter:
  *
- * - A `delay` of `0` is `0` at every attempt — the guard comes first, because
+ * - A `delayMs` of `0` is `0` at every attempt — the guard comes first, because
  *   `0 * 2 ** 1024` is `NaN`.
- * - The base is `delay` for `'fixed'` and `delay * 2 ** (attempt - 1)` for
- *   `'exponential'`, capped at `policy.maxDelay` or, unset, at the longest
+ * - The base is `delayMs` for `'fixed'` and `delayMs * 2 ** (attempt - 1)` for
+ *   `'exponential'`, capped at `policy.maxDelayMs` or, unset, at the longest
  *   delay a runtime timer honours (2^31 - 1 ms).
  * - Jitter defaults to `'full'` for `'exponential'` and `'none'` for
  *   `'fixed'`. `'none'` returns the capped base. `'full'` computes
@@ -48,8 +48,8 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  *
  * Inputs are used as supplied. Validate the policy and pass a positive one-based attempt.
  *
- * @param policy - The retry policy. `delay` is read always; `backoff`,
- * `jitter` and `maxDelay` are read when present, and an absent `backoff`
+ * @param policy - The retry policy. `delayMs` is read always; `backoff`,
+ * `jitter` and `maxDelayMs` are read when present, and an absent `backoff`
  * behaves like `'fixed'` (a merged policy can omit it when no plugin default
  * is configured and the caller's partial left it out)
  * @param attempt - One-based attempt number the delay precedes: the delay
@@ -60,19 +60,25 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  * @since 0.14.0
  */
 export function retryDelayFor(
-  policy: Pick<RetryPolicy, 'delay'> &
-    Partial<Pick<RetryPolicy, 'backoff' | 'jitter' | 'maxDelay'>>,
+  policy: Pick<RetryPolicy, 'delayMs'> &
+    Partial<Pick<RetryPolicy, 'backoff' | 'jitter' | 'maxDelayMs'>>,
   attempt: number,
   random: () => number = Math.random,
 ): number {
+  if ('delay' in Object(policy)) {
+    throw new TypeError("retryDelayFor: 'delay' was renamed to 'delayMs'.");
+  }
+  if ('maxDelay' in Object(policy)) {
+    throw new TypeError("retryDelayFor: 'maxDelay' was renamed to 'maxDelayMs'.");
+  }
   // A zero delay stays zero: `0 * 2 ** 1024` is `0 * Infinity`, which is NaN.
-  if (policy.delay === 0) return 0;
-  const cap = policy.maxDelay ?? MAX_TIMER_DELAY_MS;
+  if (policy.delayMs === 0) return 0;
+  const cap = policy.maxDelayMs ?? MAX_TIMER_DELAY_MS;
   const exponential = policy.backoff === 'exponential';
-  const base = Math.min(exponential ? policy.delay * 2 ** (attempt - 1) : policy.delay, cap);
+  const base = Math.min(exponential ? policy.delayMs * 2 ** (attempt - 1) : policy.delayMs, cap);
   const jitter = policy.jitter ?? (exponential ? 'full' : 'none');
   if (jitter === 'none') return base;
   // A whole number of milliseconds, at most the capped base even when the
-  // base (a fractional `maxDelay`) is not a whole number.
+  // base (a fractional `maxDelayMs`) is not a whole number.
   return Math.floor(random() * (Math.floor(base) + 1));
 }

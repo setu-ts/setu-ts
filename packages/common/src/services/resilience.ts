@@ -19,7 +19,7 @@ export type CircuitState = 'closed' | 'open' | 'half-open';
 /**
  * A call protected by the resilience patterns.
  *
- * The `signal` is aborted when the attempt is cancelled — on a `timeout`
+ * The `signal` is aborted when the attempt is cancelled — on a `timeoutMs`
  * deadline, or when the caller aborts the signal it passed to the
  * {@linkcode HardenedCall}. A call that forwards the signal to the I/O it
  * performs (`fetch(url, { signal })`, an abortable driver) is genuinely
@@ -118,31 +118,31 @@ export type BackoffStrategy = 'fixed' | 'exponential';
 
 /**
  * Count arm of {@linkcode CircuitBreakerPolicy}: the breaker trips when
- * `threshold` failures fall within the rolling `timeout` window.
+ * `threshold` failures fall within the rolling `windowMs` window.
  *
  * @since 0.14.0
  */
 export interface CircuitBreakerCountPolicy {
   /**
-   * Failures within the `timeout` window that trip the breaker open. A
+   * Failures within the `windowMs` window that trip the breaker open. A
    * positive safe integer.
    */
   readonly threshold: number;
   /**
    * Rolling failure window in milliseconds of the monotonic clock. Each
-   * failure is timestamped exactly and dropped once it is `timeout` old.
+   * failure is timestamped exactly and dropped once it is `windowMs` old.
    * Finite, greater than `0` and at most `2147483647`.
    */
-  readonly timeout: number;
+  readonly windowMs: number;
   /**
    * Cooldown in milliseconds before an open breaker moves to half-open.
    * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
    * are refused until that trial is older than this — or, when it is `0`,
-   * older than the rolling `timeout`; the next call then becomes the new
+   * older than the rolling `windowMs`; the next call then becomes the new
    * trial, and a replaced trial closes a breaker that is still half-open when it
    * succeeds and changes nothing when it fails.
    */
-  readonly resetTimeout: number;
+  readonly resetTimeoutMs: number;
   /**
    * Decides which rejections count as failures of the service. Return `true`
    * to count one and `false` to leave it out.
@@ -181,19 +181,19 @@ export interface CircuitBreakerRatePolicy {
   readonly minimumCalls: number;
   /**
    * Rolling window in milliseconds of the monotonic clock, kept as ten buckets
-   * of `timeout / 10` ms, so a call counts for between `0.9 · timeout` and
-   * `timeout` after it was recorded. Finite, `10` to `2147483647`.
+   * of `windowMs / 10` ms, so a call counts for between `0.9 · windowMs` and
+   * `windowMs` after it was recorded. Finite, `10` to `2147483647`.
    */
-  readonly timeout: number;
+  readonly windowMs: number;
   /**
    * Cooldown in milliseconds before an open breaker moves to half-open.
    * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
    * are refused until that trial is older than this — or, when it is `0`,
-   * older than the rolling `timeout`; the next call then becomes the new
+   * older than the rolling `windowMs`; the next call then becomes the new
    * trial, and a replaced trial closes a breaker that is still half-open when it
    * succeeds and changes nothing when it fails.
    */
-  readonly resetTimeout: number;
+  readonly resetTimeoutMs: number;
   /**
    * Decides which rejections count as failures of the service. Return `true`
    * to count one and `false` to leave it out.
@@ -215,9 +215,9 @@ export interface CircuitBreakerRatePolicy {
  * and the SDK client's per-origin breaker.
  *
  * Either the count arm ({@linkcode CircuitBreakerCountPolicy}, `threshold`
- * failures within `timeout`) or the rate arm
+ * failures within `windowMs`) or the rate arm
  * ({@linkcode CircuitBreakerRatePolicy}, `failureRateThreshold` percent of at
- * least `minimumCalls` calls within `timeout`). A policy holding fields of
+ * least `minimumCalls` calls within `windowMs`). A policy holding fields of
  * both arms, or of neither, is refused by `breakerPolicyRangeError`. Narrow
  * with `policy.threshold !== undefined`; `'threshold' in policy` does not
  * narrow this union.
@@ -238,8 +238,8 @@ export interface RetryPolicy {
   /** Maximum total attempts (`1` = a single attempt, no retry). */
   readonly limit: number;
   /** Base backoff delay in milliseconds. */
-  readonly delay: number;
-  /** Backoff strategy applied to `delay`. */
+  readonly delayMs: number;
+  /** Backoff strategy applied to `delayMs`. */
   readonly backoff: BackoffStrategy;
   /**
    * Jitter applied to the computed backoff: `'full'` draws a whole number of
@@ -258,7 +258,7 @@ export interface RetryPolicy {
    *
    * @since 0.14.0
    */
-  readonly maxDelay?: number;
+  readonly maxDelayMs?: number;
   /**
    * Decides whether a failed attempt is retried. A boolean or a promise of a
    * boolean is accepted. Only `true` repeats the call. Defaults to retrying
@@ -302,7 +302,7 @@ export interface BulkheadPolicy {
  * A `circuitBreaker` or `bulkhead` object overrides per call to `wrap` or
  * `policy`; a `retry`
  * object is a PARTIAL policy MERGED over the plugin's `defaultRetry` — with
- * no default configured it must carry `limit` and `delay` itself. `timeout`
+ * no default configured it must carry `limit` and `delayMs` itself. `timeoutMs`
  * is a millisecond deadline bounding each attempt.
  *
  * @since 0.1.0
@@ -317,7 +317,7 @@ export interface WrapOptions {
    * Finite, greater than `0` and at most `2147483647`; `wrap()` and `policy()`
    * refuse any other value with a `RangeError`.
    */
-  readonly timeout?: number;
+  readonly timeoutMs?: number;
   /** Bulkhead layer: `true` uses the default, a policy overrides. */
   readonly bulkhead?: boolean | BulkheadPolicy;
 }
@@ -330,13 +330,13 @@ export interface WrapOptions {
  * const resilience = ctx.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
  * const guarded = resilience.wrap((signal) => fetch(url, { signal }), {
  *   circuitBreaker: true,
- *   retry: { limit: 3, delay: 100, backoff: 'exponential' },
- *   timeout: 2000,
+ *   retry: { limit: 3, delayMs: 100, backoff: 'exponential' },
+ *   timeoutMs: 2000,
  * });
  * const rates = await guarded();
  *
  * // A call that ignores the signal is still accepted, unchanged.
- * const legacy = resilience.wrap(() => externalApi.fetchRates(), { timeout: 2000 });
+ * const legacy = resilience.wrap(() => externalApi.fetchRates(), { timeoutMs: 2000 });
  *
  * // The caller may also cancel from outside.
  * const controller = new AbortController();
@@ -355,7 +355,7 @@ export interface IResilienceService {
    * request, hoist a {@linkcode IResilienceService.policy} instead and run it
    * with `execute`.
    *
-   * Each attempt is handed an {@linkcode AbortSignal}. The `timeout` layer
+   * Each attempt is handed an {@linkcode AbortSignal}. The `timeoutMs` layer
    * aborts it with a `TimeoutError` when the deadline elapses, so a call that
    * forwards the signal to its I/O is genuinely cancelled rather than left
    * running in the background. An outer signal passed to the returned callable
@@ -381,7 +381,7 @@ export interface IResilienceService {
    *
    * @example
    * ```typescript
-   * const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+   * const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeoutMs: 2000 });
    * // per request:
    * const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
    * ```
@@ -391,7 +391,7 @@ export interface IResilienceService {
    * or bulkhead policy is invalid
    * @throws {Error} When a pattern is requested as `true` with no matching
    * `default*` policy configured on the plugin, or a retry object is given
-   * with no `defaultRetry` and without `limit` and `delay` of its own
+   * with no `defaultRetry` and without `limit` and `delayMs` of its own
    * @since 0.14.0
    */
   policy(options?: WrapOptions): IResiliencePolicy;

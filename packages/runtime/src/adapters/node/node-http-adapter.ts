@@ -21,7 +21,6 @@ import type {
   IRequest,
   IResponse,
   ResponseSnapshot,
-  RpcFetchHandler,
   ServerHandle,
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
@@ -677,15 +676,6 @@ export class NodeHttpServerHandle {
   }
 
   /**
-   * @deprecated gRPC dispatch now runs through the kernel pipeline.
-   * This method is retained for backward compatibility but no longer stores
-   * or consults an RPC handler.
-   */
-  setRpcHandler(_handler: RpcFetchHandler): void {
-    // No-op — the handler is no longer used (M70a).
-  }
-
-  /**
    * Attaches the raw `upgrade` listener to a freshly-created server.
    *
    * A no-op when no upgrade router was installed (so a plain HTTP app never
@@ -1126,10 +1116,6 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   setUpgradeRouter(router: WebSocketUpgradeRouter): void {
     this.#handle.setUpgradeRouter(router);
-  }
-
-  setRpcHandler(handler: RpcFetchHandler): void {
-    this.#handle.setRpcHandler(handler);
   }
 
   async listen(port: number, hostname?: string): Promise<ServerHandle> {

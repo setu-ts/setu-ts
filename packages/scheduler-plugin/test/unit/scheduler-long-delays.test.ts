@@ -123,7 +123,7 @@ describe('scheduler honours long waits', () => {
         times.push(runtime.now());
         if (job.attempts < 3) throw new Error('retry me');
       },
-      { retry: { limit: 3, delay: 15 * DAY_MS, backoff: 'exponential' } },
+      { retry: { limit: 3, delayMs: 15 * DAY_MS, backoff: 'exponential' } },
     );
     await runtime.advanceTo(0);
     expect(times).toEqual([0]);
@@ -153,7 +153,7 @@ describe('scheduler honours long waits', () => {
             attempts.push(job.attempts);
             if (attempts.length === 1) throw new Error('retry me');
           },
-          { retry: { limit: 3, delay: 40 * DAY_MS, backoff: 'fixed' } },
+          { retry: { limit: 3, delayMs: 40 * DAY_MS, backoff: 'fixed' } },
         );
         await runtime.advanceTo(elapsed);
         expect(attempts).toEqual([1]);

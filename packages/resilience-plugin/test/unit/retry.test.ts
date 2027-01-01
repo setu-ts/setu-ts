@@ -3,8 +3,8 @@ import type { RetryPolicy } from '@setu-ts/common';
 import { runWithRetry } from '../../src/patterns/retry.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 
-const FIXED: RetryPolicy = { limit: 3, delay: 100, backoff: 'fixed' };
-const EXP: RetryPolicy = { limit: 3, delay: 100, backoff: 'exponential' };
+const FIXED: RetryPolicy = { limit: 3, delayMs: 100, backoff: 'fixed' };
+const EXP: RetryPolicy = { limit: 3, delayMs: 100, backoff: 'exponential' };
 /**
  * The exponential policy with jitter pinned to `'none'`, for the tests that
  * assert the armed backoff by value. The default full-jitter schedule is
@@ -80,7 +80,7 @@ describe('runWithRetry', () => {
           calls++;
           return Promise.reject(new Error('once'));
         },
-        { limit: 1, delay: 50, backoff: 'fixed' },
+        { limit: 1, delayMs: 50, backoff: 'fixed' },
         runtime,
       );
     } catch (error) {
@@ -157,7 +157,7 @@ describe('runWithRetry cancellation', () => {
         calls++;
         return Promise.reject(new Error('boom'));
       },
-      { limit: 5, delay: 60_000, backoff: 'fixed' },
+      { limit: 5, delayMs: 60_000, backoff: 'fixed' },
       runtime,
       controller.signal,
     );
@@ -203,18 +203,18 @@ describe('runWithRetry cancellation', () => {
 
 describe('M131b 3.12 retry validation', () => {
   for (const policy of [
-    { limit: 0, delay: 0 },
-    { limit: NaN, delay: 0 },
-    { limit: 1.5, delay: 0 },
-    { limit: -1, delay: 0 },
-    { limit: Infinity, delay: 0 },
-    { limit: Number.MAX_SAFE_INTEGER + 1, delay: 0 },
-    { limit: 1, delay: -1 },
-    { limit: 1, delay: NaN },
-    { limit: 1, delay: Infinity },
+    { limit: 0, delayMs: 0 },
+    { limit: NaN, delayMs: 0 },
+    { limit: 1.5, delayMs: 0 },
+    { limit: -1, delayMs: 0 },
+    { limit: Infinity, delayMs: 0 },
+    { limit: Number.MAX_SAFE_INTEGER + 1, delayMs: 0 },
+    { limit: 1, delayMs: -1 },
+    { limit: 1, delayMs: NaN },
+    { limit: 1, delayMs: Infinity },
     // M131b audit F4: a runtime timer clamps anything above 2^31 - 1 ms to 1 ms.
-    { limit: 1, delay: 2_147_483_648 },
-    { limit: 1, delay: 1e308 },
+    { limit: 1, delayMs: 2_147_483_648 },
+    { limit: 1, delayMs: 1e308 },
   ]) {
     it(`refuses an invalid policy at wrap and as a default: ${JSON.stringify(policy)}`, async () => {
       const { ResilienceService } = await import('../../src/services/resilience-service.ts');
@@ -231,7 +231,7 @@ it('M131b review: an edit to the policy after wrap does not reach the call', asy
   const { ResilienceService } = await import('../../src/services/resilience-service.ts');
   const runtime = new FakeRuntime();
   for (const fromDefault of [false, true]) {
-    const policy = { limit: 2, delay: 0, backoff: 'fixed' as const };
+    const policy = { limit: 2, delayMs: 0, backoff: 'fixed' as const };
     const service = new ResilienceService(
       runtime,
       fromDefault ? { defaultRetry: policy } : undefined,
@@ -255,7 +255,7 @@ describe('M131b audit F4: timer-bounded delays', () => {
   it('accepts the longest delay a timer honours', async () => {
     const { validateRetryPolicy } = await import('../../src/patterns/retry.ts');
     expect(() =>
-      validateRetryPolicy({ limit: 2, delay: 2_147_483_647, backoff: 'fixed' }, 'test'),
+      validateRetryPolicy({ limit: 2, delayMs: 2_147_483_647, backoff: 'fixed' }, 'test'),
     ).not.toThrow();
   });
 });

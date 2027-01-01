@@ -101,7 +101,7 @@ describe('errorHandler — HTTP status hint', () => {
     // so the disclosure reaches the `detail` MEMBER rather than being dropped
     // for the status title — which is what happens when only the `default`
     // format's `details.detail` channel is written.
-    for (const format of ['rfc9457', 'rfc7807'] as const) {
+    for (const format of ['rfc9457'] as const) {
       const { ctx, responseSnapshot } = createFakeContext();
 
       await errorHandler({ format })(ctx, nextThrows(hintedError()));
@@ -127,7 +127,7 @@ describe('errorHandler — HTTP status hint', () => {
     };
     const hint: HttpStatusHint = { ...HINT, problem };
 
-    for (const format of ['rfc9457', 'rfc7807'] as const) {
+    for (const format of ['rfc9457'] as const) {
       const { ctx, responseSnapshot } = createFakeContext();
 
       await errorHandler({ format })(ctx, nextThrows(withHttpStatusHint(new Error('boom'), hint)));
@@ -235,7 +235,7 @@ describe('errorHandler — HTTP status hint', () => {
     // the `default` formatter reads `details.detail` while the Problem Details
     // formatters read a module-private symbol, so getting either half wrong
     // loses the disclosure in exactly one format.
-    for (const format of ['default', 'rfc9457', 'rfc7807'] as const) {
+    for (const format of ['default', 'rfc9457'] as const) {
       const { ctx: thrownCtx, responseSnapshot: thrownSnapshot } = createFakeContext();
       const { ctx: respondedCtx, responseSnapshot: respondedSnapshot } = createFakeContext();
 

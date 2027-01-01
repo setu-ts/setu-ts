@@ -73,7 +73,7 @@ import {
 } from '../../query/transaction-outcome.ts';
 import { endsMysqlTransaction, isValueTypeRefusal } from '../../errors/classify.ts';
 import { refusalErrorOf } from '../../errors/refusal.ts';
-import type { DataSource } from '../../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import {
   InvalidQueryError,
   UnsupportedFilterOperatorError,
@@ -463,6 +463,11 @@ export class PrismaAdapter implements IDatabaseAdapter {
     options?: DatabaseAdapterOptions | PrismaAdapterOptions,
     warn?: (message: string) => void,
   ) {
+    if (options != null && 'transactionTimeout' in Object(options)) {
+      throw new TypeError(
+        "PrismaAdapter: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
+      );
+    }
     this._warn = warn;
     const entities = (options as PrismaAdapterOptions | undefined)?.entities ?? {};
     for (const [entity, key] of Object.entries(entities)) {
@@ -557,7 +562,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
    *
    * Prisma interactive transactions have a ~5s default timeout — the bridge
    * holds the callback open for the entire Unit of Work. A custom timeout can
-   * be passed through `options.transactionTimeout`.
+   * be passed through `options.transactionTimeoutMs`.
    */
   async beginTransaction(options?: TransactionOptions): Promise<IAdapterTransaction> {
     if (!this.isReady()) {
@@ -576,7 +581,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
     const pagingNullability = this._pagingNullability;
     const conditionalPath = this._conditionalPath;
     const relationModeRefusal = this._relationModeRefusal;
-    const transactionTimeout = this._options?.transactionTimeout ?? 30_000;
+    const transactionTimeoutMs = this._options?.transactionTimeoutMs ?? 30_000;
     const entities = (this._options as PrismaAdapterOptions | undefined)?.entities;
 
     const txReady = new Deferred<PrismaClient>();
@@ -589,7 +594,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
       },
       {
         maxWait: 2000,
-        timeout: this._options?.transactionTimeout ?? 30_000,
+        timeout: this._options?.transactionTimeoutMs ?? 30_000,
         ...(isolationLevel === undefined ? {} : { isolationLevel }),
       },
     );
@@ -644,7 +649,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
             entities?.[entity]?.compositeKeyName,
             'transaction',
             conditionalPath,
-            transactionTimeout,
+            transactionTimeoutMs,
             relationModeRefusal,
             pagingNullability,
           ),
@@ -688,7 +693,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
    *
    * Builds a non-transactional data source over the main client.
    */
-  createDataSource(entity: string): DataSource {
+  createDataSource(entity: string): IDataSource {
     if (!this._client) {
       throw new Error('PrismaAdapter is not connected — call connect() first');
     }
@@ -701,24 +706,10 @@ export class PrismaAdapter implements IDatabaseAdapter {
       entities?.[entity]?.compositeKeyName,
       'root',
       this._conditionalPath,
-      this._options?.transactionTimeout ?? 30_000,
+      this._options?.transactionTimeoutMs ?? 30_000,
       this._relationModeRefusal,
       this._pagingNullability,
     );
-  }
-
-  /**
-   * Create a DataSource for the named entity using the main client.
-   *
-   * @deprecated Use {@linkcode PrismaAdapter.createDataSource} instead — it is
-   * the promoted {@linkcode IDatabaseAdapter} member, so the plugin reaches it
-   * without casting to this concrete class. Will be removed in the next major
-   * version.
-   * @param entity - Entity name
-   * @returns DataSource bound to the entity
-   */
-  createDataSourceForEntity(entity: string): DataSource {
-    return this.createDataSource(entity);
   }
 
   /**
@@ -879,8 +870,8 @@ const PRISMA_MAX_ROWS = 2_147_483_647;
 /**
  * Translate a normalized query into a Prisma `findMany` argument object.
  *
- * The ONE argument builder behind both entry points — {@linkcode DataSource.findAll}
- * and {@linkcode DataSource.findPage} — so the two cannot drift about how a
+ * The ONE argument builder behind both entry points — {@linkcode IDataSource.findAll}
+ * and {@linkcode IDataSource.findPage} — so the two cannot drift about how a
  * where clause, a sort, a limit, a skip or a projection reach the delegate.
  * `take` is set only for a positive limit (Prisma treats an absent `take` as
  * unbounded) and `skip` only for a positive offset.
@@ -1384,7 +1375,7 @@ async function findPrismaPage(paging: IPrismaPaging, query: NormalizedQuery): Pr
 }
 
 /**
- * Creates a {@linkcode DataSource} backed by a Prisma client for the given
+ * Creates a {@linkcode IDataSource} backed by a Prisma client for the given
  * entity name.
  *
  * **Convention**: entity name `'User'` → delegate accessed as `client.user`
@@ -1415,7 +1406,7 @@ export function createPrismaDataSource(
   keyColumns?: readonly string[],
   compoundKeyField?: string,
   options?: Pick<PrismaAdapterOptions, 'relationMode'>,
-): DataSource {
+): IDataSource {
   const conditionalPath = conditionalPathFor(provider);
   return createPrismaDataSourceInner(
     client,
@@ -1457,7 +1448,7 @@ function prismaDelegateKey(entity: string): string {
  * @param compoundKeyField - The compound-key field name, or `undefined` for scalar keys
  * @param scope - Whether `client` is the root client or a transaction client
  * @param conditionalPath - The conditional-write strategy chosen for the connector
- * @param transactionTimeout - The root client's short-transaction timeout
+ * @param transactionTimeoutMs - The root client's short-transaction timeout
  * @param relationModeRefusal - Why conditional writes throw `UnsupportedRelationModeError`, if they do
  * @returns A data source bound to the Prisma model
  * @internal
@@ -1470,10 +1461,10 @@ function createPrismaDataSourceInner(
   compoundKeyField?: string,
   scope: 'root' | 'transaction' = 'root',
   conditionalPath: 'single' | 'count' = conditionalPathFor(provider),
-  transactionTimeout = 30_000,
+  transactionTimeoutMs = 30_000,
   relationModeRefusal: RelationModeRefusal = undefined,
   nullability: PrismaNullability = new Map(),
-): DataSource {
+): IDataSource {
   // Resolve delegate: 'User' → client.user (the ONE rule, via
   // `prismaDelegateKey`, shared with `PrismaAdapter.entityKey`).
   const delegateKey = prismaDelegateKey(entity);
@@ -1561,7 +1552,7 @@ function createPrismaDataSourceInner(
     };
     return scope === 'transaction'
       ? await run(client)
-      : await client.$transaction(run, { maxWait: 2000, timeout: transactionTimeout });
+      : await client.$transaction(run, { maxWait: 2000, timeout: transactionTimeoutMs });
   };
 
   const target: IWriteTarget = {

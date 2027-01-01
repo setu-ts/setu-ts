@@ -46,8 +46,9 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 import { MessagingPlugin } from '../../src/index.ts';
-import { ServiceBusBroker, JsonSerializer, adaptServiceBusModule } from '../../src/index.ts';
-import type { ServiceBusSdkModule } from '../../src/index.ts';
+import { ServiceBusBroker, JsonSerializer } from '../../src/index.ts';
+import { adaptServiceBusModule } from '../../src/brokers/service-bus-broker.ts';
+import type { ServiceBusSdkModule } from '../../src/brokers/service-bus-broker.ts';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 
 const connectionString = process.env['SERVICEBUS_CONNECTION_STRING'];

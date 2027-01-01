@@ -619,20 +619,14 @@ without an event table keep the raw message path.
 
 | Export                           | Kind      |
 | -------------------------------- | --------- |
-| `buildContext`                   | function  |
-| `frameByteLength`                | function  |
-| `parseRequestedProtocols`        | function  |
-| `resolveOptions`                 | function  |
 | `selectProtocol`                 | function  |
 | `WebSocketPlugin`                | function  |
-| `HeartbeatSweeper`               | class     |
 | `Room`                           | class     |
 | `RoomRegistry`                   | class     |
 | `WebSocketConnection`            | class     |
 | `WebSocketRoomsUnavailableError` | class     |
 | `WebSocketService`               | class     |
 | `WebSocketUnavailableError`      | class     |
-| `WsRouteTable`                   | class     |
 | `CAPABILITIES`                   | const     |
 | `HeartbeatOptions`               | interface |
 | `IWebSocketConnection`           | interface |

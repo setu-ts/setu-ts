@@ -2,11 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/common';
 import {
-  adaptPubSubModule,
   GcpPubSubBroker,
   IntegrationEventRejectedError,
   MessagingPlugin,
 } from '../../src/index.ts';
+import { adaptPubSubModule } from '../../src/brokers/pubsub-broker.ts';
 import type { PubSubOptions } from '../../src/index.ts';
 import { classifyPublishFailure } from '../../src/brokers/pubsub-faults.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';

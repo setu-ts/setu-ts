@@ -237,8 +237,8 @@ describe('how long a response is stored', () => {
 
   it.each<[string, Record<string, string>, CacheMiddlewareOptions, CachePluginOptions, number]>([
     ['nothing named', {}, {}, {}, 60],
-    ["the store's default", {}, {}, { options: { defaultTtl: 20 } }, 20],
-    ['ttlSeconds', {}, { ttlSeconds: 30 }, { options: { defaultTtl: 20 } }, 30],
+    ["the store's default", {}, {}, { options: { defaultTtlSeconds: 20 } }, 20],
+    ['ttlSeconds', {}, { ttlSeconds: 30 }, { options: { defaultTtlSeconds: 20 } }, 30],
     ['a shorter max-age', { 'cache-control': 'max-age=10' }, { ttlSeconds: 30 }, {}, 10],
     ['a longer max-age', { 'cache-control': 'max-age=90' }, { ttlSeconds: 30 }, {}, 30],
     ['s-maxage first', { 'cache-control': 'max-age=5, s-maxage=15' }, {}, {}, 15],

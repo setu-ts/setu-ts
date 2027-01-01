@@ -88,7 +88,7 @@ cases<CacheStoreOptions>('the store options', (options) => CachePlugin({ options
     accept: ['empty text', 'blank text', 'text with trailing format character'],
     controls: ['', 'shop:'],
   },
-  defaultTtl: { kind: 'number', controls: [0, 60] },
+  defaultTtlSeconds: { kind: 'number', controls: [0, 60] },
   maxSize: { kind: 'number', accept: ['Infinity'], controls: [1, Infinity] },
   maxBytes: { kind: 'number', accept: ['Infinity'], controls: [1, Infinity] },
   commandTimeoutMs: {
@@ -367,4 +367,9 @@ describe('the callbacks of cacheMiddleware', () => {
       await app.stop();
     }
   });
+});
+
+it('refuses defaultTtl even when defaultTtlSeconds is set', () => {
+  const options = { defaultTtlSeconds: 60, defaultTtl: undefined };
+  expect(() => CachePlugin({ options })).toThrow(/defaultTtl.*defaultTtlSeconds/);
 });

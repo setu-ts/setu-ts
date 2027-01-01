@@ -58,4 +58,4 @@ if (principal === null) {
   needs SessionPlugin, supplies `CAPABILITIES.AUTH_EVENTS`.
 - `RefreshTokenService` requires `resolvePrincipal`. sessionStamp revokes; refreshTokenFamilyMaxAge
   sets lifetime. Production: `RedisRefreshTokenStore`.
-- Links: `signedValues`/`requireSignedUrl`; `accounts` reset/verify; tenants: `{ tenant }`.
+- Links: `signedValues`/`requireSignedUrl`; `accounts` reset/verify take `{ tenantId }`.

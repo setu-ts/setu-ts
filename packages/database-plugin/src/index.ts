@@ -163,7 +163,7 @@ export type {
 
 // The data-access port, promoted to `common` in M52c. Re-exported here so a
 // backend author can reach the whole contract from one import, and so the
-// already-exported `DataSource.findAll` parameter type is finally nameable.
+// already-exported `IDataSource.findAll` parameter type is finally nameable.
 export type {
   CursorPayload,
   CursorValue,
@@ -263,12 +263,11 @@ export type {
 // The SQL dialect a nested JSON filter path is translated for. Exported
 // because `DrizzleAdapterOptions.dialect` is typed by it: without this the
 // option's own type is unnameable by a consumer, which is the defect M52c
-// found on `NormalizedQuery` reaching a published `DataSource` signature.
+// found on `NormalizedQuery` reaching a published `IDataSource` signature.
 export type { SqlJsonDialect } from './query/json-path.ts';
 
 // Repository
 export { BaseRepository } from './repositories/base-repository.ts';
-export type { DataSource } from './repositories/base-repository.ts';
 
 // Unit of Work
 export { UnitOfWork } from './unitOfWork/unit-of-work.ts';
@@ -291,10 +290,6 @@ export { MongoAdapter } from './adapters/mongo/mongo-adapter.ts';
 // target resolution, expression builder, marshaller, and access-path resolver
 // remain internal (the `D1Target` / `MongoTarget` precedent).
 export { DynamoAdapter } from './adapters/dynamo/dynamo-adapter.ts';
-export {
-  createInjectedDynamoLoader,
-  createLazyDynamoLoader,
-} from './adapters/dynamo/dynamo-client.ts';
 export type {
   DynamoClientConfiguration,
   DynamoClientLoader,

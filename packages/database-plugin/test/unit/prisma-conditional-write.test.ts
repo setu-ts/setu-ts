@@ -22,7 +22,7 @@ describe('Prisma conditional translation', () => {
   ] as const) {
     it(`selects the conditional strategy once for ${provider}`, async () => {
       const client = createFakePrismaClient({ activeProvider: provider });
-      const adapter = new PrismaAdapter({ prismaClient: client, transactionTimeout: 4567 });
+      const adapter = new PrismaAdapter({ prismaClient: client, transactionTimeoutMs: 4567 });
       await adapter.connect();
       const source = adapter.createDataSource('User');
       await source.create({ id: 'a', name: 'old' });
@@ -288,4 +288,9 @@ describe('Prisma conditional translation', () => {
     await expect(source.updateWhere!('a', { name: 'old' }, { name: 'new' })).rejects.toBe(error);
     await expect(source.deleteWhere!('a', { name: 'old' })).rejects.toBe(error);
   });
+});
+
+it('refuses transactionTimeout when constructing Prisma directly', () => {
+  const options = { transactionTimeoutMs: 100, transactionTimeout: undefined };
+  expect(() => new PrismaAdapter(options)).toThrow(/transactionTimeout.*transactionTimeoutMs/);
 });

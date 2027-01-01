@@ -149,6 +149,14 @@ export function OnJobEvent(event: OnJobEventType, jobName?: string): SetuMethodD
   };
 }
 
+/** Refuses a retired scheduler retry key before recording the job. */
+function checkRetryDelay(options: ScheduleOptions | undefined): void {
+  const retry = options?.retry;
+  if (retry != null && 'delay' in Object(retry)) {
+    throw new TypeError("scheduler retry: 'delay' was renamed to 'delayMs'.");
+  }
+}
+
 /**
  * Registers a cron job. The decorated method name is its scheduler name.
  *
@@ -169,6 +177,7 @@ export function OnJobEvent(event: OnJobEventType, jobName?: string): SetuMethodD
  * ```
  */
 export function Cron(expression: string, options?: CronScheduleOptions): SetuMethodDecorator {
+  checkRetryDelay(options);
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, {
       kind: 'scheduler-cron',
@@ -187,6 +196,7 @@ export function Cron(expression: string, options?: CronScheduleOptions): SetuMet
  * @returns A standard method decorator
  */
 export function Every(intervalMs: number, options?: ScheduleOptions): SetuMethodDecorator {
+  checkRetryDelay(options);
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, {
       kind: 'scheduler-every',
@@ -216,6 +226,7 @@ export function Every(intervalMs: number, options?: ScheduleOptions): SetuMethod
  * @since 0.14.1
  */
 export function Delay(delayMs: number, options?: ScheduleOptions): SetuMethodDecorator {
+  checkRetryDelay(options);
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, {
       kind: 'scheduler-delay',

@@ -131,14 +131,8 @@ describe('ValidationPlugin — registration', () => {
     expect(result.success).toBe(true);
   });
 
-  it('registers with rfc7807 error format', () => {
-    const plugin = ValidationPlugin({ errorFormat: 'rfc7807' });
-    const { ctx, registeredServices } = createFakePluginContext();
-
-    plugin.register!(ctx);
-
-    const service = registeredServices.get(CAPABILITIES.VALIDATION);
-    expect(service).toBeDefined();
+  it('refuses the removed error format at construction', () => {
+    expect(() => ValidationPlugin({ errorFormat: 'rfc7807' as never })).toThrow(/rfc7807.*rfc9457/);
   });
 });
 

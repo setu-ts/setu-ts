@@ -337,15 +337,15 @@ the `'dynamodb'` arm its `DynamoAdapterOptions`, see [the DynamoDB backend](#the
 and the `'bigtable'` arm its `BigtableAdapterOptions` — see
 [the Cloud Bigtable backend](https://setu-ts.dev/docs/database-backends/#the-cloud-bigtable-backend).
 
-| `options` field      | Type                      | Default | Read by                                                                                                                                                              |
-| -------------------- | ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `logQueries`         | `boolean`                 | `false` | The database **service**, so it applies to every adapter including `'custom'` — logs entity, operation and monotonic duration.                                       |
-| `prismaClient`       | `unknown`                 | —       | Prisma. Required.                                                                                                                                                    |
-| `provider`           | `PrismaSqlProvider`       | derived | Prisma. Names the connector when it cannot be detected; see `contains` below.                                                                                        |
-| `drizzleInstance`    | `DrizzleDatabaseIdentity` | —       | Drizzle. Required; created by `createDrizzleDatabase()`.                                                                                                             |
-| `drizzleTables`      | `Record<string, unknown>` | —       | Drizzle. Required; entity name → real table definition.                                                                                                              |
-| `transactionTimeout` | `number` (ms)             | `30000` | Prisma only. Raises Prisma's ~5 s interactive-transaction default, which is too short for a full Unit of Work. Unread by Memory and Drizzle.                         |
-| `url`                | `string`                  | —       | **Deprecated and unread by Prisma** — a v7 client carries its own connection configuration; see below. The `'mongodb'` arm reads it as the driver connection string. |
+| `options` field        | Type                      | Default | Read by                                                                                                                                                              |
+| ---------------------- | ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logQueries`           | `boolean`                 | `false` | The database **service**, so it applies to every adapter including `'custom'` — logs entity, operation and monotonic duration.                                       |
+| `prismaClient`         | `unknown`                 | —       | Prisma. Required.                                                                                                                                                    |
+| `provider`             | `PrismaSqlProvider`       | derived | Prisma. Names the connector when it cannot be detected; see `contains` below.                                                                                        |
+| `drizzleInstance`      | `DrizzleDatabaseIdentity` | —       | Drizzle. Required; created by `createDrizzleDatabase()`.                                                                                                             |
+| `drizzleTables`        | `Record<string, unknown>` | —       | Drizzle. Required; entity name → real table definition.                                                                                                              |
+| `transactionTimeoutMs` | `number` (ms)             | `30000` | Prisma only. Raises Prisma's ~5 s interactive-transaction default, which is too short for a full Unit of Work. Unread by Memory and Drizzle.                         |
+| `url`                  | `string`                  | —       | **Deprecated and unread by Prisma** — a v7 client carries its own connection configuration; see below. The `'mongodb'` arm reads it as the driver connection string. |
 
 Schema migrations use the scripts `setu add database --type drizzle|prisma` adds; data migrations
 use `setu g migration` and `src/migrations/run.ts`. The schema files remain application-owned. The
@@ -747,9 +747,7 @@ The topics below each have a page of their own on the website.
 | `createDrizzleDatabase`                   | function  |
 | `createDrizzleDataSource`                 | function  |
 | `createInjectedBigtableLoader`            | function  |
-| `createInjectedDynamoLoader`              | function  |
 | `createLazyBigtableLoader`                | function  |
-| `createLazyDynamoLoader`                  | function  |
 | `createMigrationLedger`                   | function  |
 | `createPrismaDataSource`                  | function  |
 | `DatabasePlugin`                          | function  |
@@ -950,7 +948,6 @@ The topics below each have a page of their own on the website.
 | `CursorValue`                             | type      |
 | `DatabaseAdapterType`                     | type      |
 | `DatabasePluginOptions`                   | type      |
-| `DataSource`                              | type      |
 | `DrizzleTransaction`                      | type      |
 | `DrizzleTransactionBridge`                | type      |
 | `DynamoAdapterOptions`                    | type      |

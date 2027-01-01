@@ -25,7 +25,7 @@ it('recognizes shutdown rejection from Node timers and does not report a failed 
     await sleep(3000, undefined, { signal });
   });
   try {
-    await service.delay('job', 0, handler, { retry: { limit: 2, delay: 0, backoff: 'fixed' } });
+    await service.delay('job', 0, handler, { retry: { limit: 2, delayMs: 0, backoff: 'fixed' } });
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
     const signal = await started.promise;
     const at = runtime.hrtime();

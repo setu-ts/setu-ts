@@ -35,11 +35,11 @@ export type {
   DenoHost,
 } from './adapters/deno/deno-runtime.ts';
 
-export { buildNodeHost, createNodeRuntimeServices } from './adapters/node/node-runtime.ts';
-export type { NodeFsInfo, NodeHost, NodeModules } from './adapters/node/node-runtime.ts';
+export { createNodeRuntimeServices } from './adapters/node/node-runtime.ts';
+export type { NodeFsInfo, NodeHost } from './adapters/node/node-runtime.ts';
 
-export { buildBunHost, createBunRuntimeServices } from './adapters/bun/bun-runtime.ts';
-export type { BunFileInfo, BunHost, BunModules } from './adapters/bun/bun-runtime.ts';
+export { createBunRuntimeServices } from './adapters/bun/bun-runtime.ts';
+export type { BunFileInfo, BunHost } from './adapters/bun/bun-runtime.ts';
 
 export { createCloudflareRuntimeServices } from './adapters/workers/cf-runtime.ts';
 export type { CloudflareEnv, CloudflareRuntimeOptions } from './adapters/workers/cf-runtime.ts';
@@ -66,7 +66,6 @@ export type { NodeWorkerLike, NodeWorkerModules } from './adapters/node/node-wor
 export { isWebSocketUpgradeRequest } from './adapters/shared/upgrade-detection.ts';
 export {
   createWebSocketTransport,
-  normalizeFrame,
   toReadyState,
   toTransportError,
 } from './adapters/shared/web-socket-transport.ts';
@@ -78,25 +77,17 @@ export type { DenoWebSocketLike, DenoWebSocketUpgrade } from './adapters/deno/de
 
 export {
   adaptWsModule,
-  asUpgradeEmitter,
   bindWsSocketToSink,
   createUpgradeRequest,
-  createWsTransport,
   loadWsModule,
-  NodeUpgradeCoordinator,
-  rejectRawUpgrade,
-  toWsReadyState,
 } from './adapters/node/node-ws-upgrader.ts';
 export type {
   NodeIncomingMessage,
   RawUpgradeSocket,
-  UpgradeEmitter,
   WsModuleLike,
   WsServerLike,
   WsSocketLike,
 } from './adapters/node/node-ws-upgrader.ts';
-
-export { createBunWebSocketHandlers } from './adapters/bun/bun-ws-upgrader.ts';
 export type {
   BunServerWebSocket,
   BunSocketData,
@@ -124,6 +115,3 @@ export { BunHttpAdapter } from './adapters/bun/bun-http-adapter.ts';
 export type { BunServeHost, BunServer } from './adapters/bun/bun-http-adapter.ts';
 
 export { CloudflareWorkersHttpAdapter } from './adapters/workers/cf-http-adapter.ts';
-
-// RPC interceptor store
-export { RpcInterceptorStore } from './adapters/shared/rpc-interceptor-store.ts';

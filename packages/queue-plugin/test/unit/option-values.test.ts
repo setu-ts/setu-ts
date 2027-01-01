@@ -4,17 +4,19 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IIngressBehavior, IQueue, ProcessOptions } from '@setu-ts/common';
 import { refusedValues } from '../../../common/test/fixtures/odd-values.ts';
-import { MemoryQueue, QueuePlugin, RabbitMqQueue, RedisQueue } from '../../src/index.ts';
-import { SnsPublisher, SqsQueue } from '../../src/index.ts';
+import { MemoryQueue, QueuePlugin, RedisQueue } from '../../src/index.ts';
+import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
+import { SnsPublisher } from '../../src/index.ts';
+import { SqsQueue } from '../../src/adapters/sqs-queue.ts';
 import type {
   ISnsTransport,
   QueuePluginOptions,
   QueueProcessorDefinition,
-  RabbitMqQueueOptions,
   RedisQueueOptions,
   SnsPublisherOptions,
   SqsQueueOptions,
 } from '../../src/index.ts';
+import type { RabbitMqQueueOptions } from '../../src/interfaces/index.ts';
 import type { MemoryQueueOptions } from '../../src/interfaces/index.ts';
 import type { QueueAdapter } from '../../src/adapters/queue-adapter.ts';
 import { QueueService } from '../../src/services/queue-service.ts';

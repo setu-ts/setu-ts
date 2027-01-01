@@ -23,8 +23,8 @@ it('registers a valid rate default', () => {
     defaultCircuitBreaker: {
       failureRateThreshold: 65,
       minimumCalls: 7,
-      timeout: 1000,
-      resetTimeout: 500,
+      windowMs: 1000,
+      resetTimeoutMs: 500,
     },
   }).register(ctx);
   expect(registeredServices.size).toBe(1);
@@ -60,7 +60,7 @@ describe('ResiliencePlugin', () => {
 
   it('passes default policies through to the registered service', async () => {
     const plugin = ResiliencePlugin({
-      defaultRetry: { limit: 2, delay: 5, backoff: 'fixed' },
+      defaultRetry: { limit: 2, delayMs: 5, backoff: 'fixed' },
     });
     const { ctx, registeredServices } = createFakeContext();
     plugin.register(ctx);
@@ -88,9 +88,9 @@ it('refuses a defaultBulkhead with maxConcurrent below 1 at construction', () =>
 });
 
 it.each([
-  { limit: 0, delay: 0 },
-  { limit: 1, delay: -1 },
-  { limit: NaN, delay: 0 },
+  { limit: 0, delayMs: 0 },
+  { limit: 1, delayMs: -1 },
+  { limit: NaN, delayMs: 0 },
 ])('M131b 3.12 rejects invalid defaultRetry at construction: %j', (policy) => {
   const { registeredServices } = createFakeContext();
   expect(() => ResiliencePlugin({ defaultRetry: { ...policy, backoff: 'fixed' } })).toThrow(

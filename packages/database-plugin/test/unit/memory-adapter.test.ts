@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { DuplicateKeyError, httpStatusHintOf } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { EntityKey, IAdapterTransaction } from '@setu-ts/common';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { compareOrderedRows, normalizeQuery } from '../../src/query/query-builder.ts';
 import { UnsupportedRawQueryError } from '../../src/errors.ts';
 
@@ -220,7 +220,7 @@ describe('MemoryAdapter', () => {
       await adapter.connect();
       const txn = await adapter.beginTransaction();
       const adapterTxn = txn as IAdapterTransaction;
-      const ds: DataSource = adapterTxn.createDataSource('User');
+      const ds: IDataSource = adapterTxn.createDataSource('User');
       const created = await ds.create({ id: 'tx-1', name: 'TxUser' });
       const found = await ds.findById(created.id as string);
       expect(found?.name).toBe('TxUser');
@@ -232,7 +232,7 @@ describe('MemoryAdapter', () => {
       await adapter.insertEntity('User', { id: '1', name: 'Alice' });
       const txn = await adapter.beginTransaction();
       const adapterTxn = txn as IAdapterTransaction;
-      const ds: DataSource = adapterTxn.createDataSource('User');
+      const ds: IDataSource = adapterTxn.createDataSource('User');
       await ds.update('1', { name: 'Updated' });
       // Inside tx — updated
       const inside = await ds.findById('1');
@@ -249,7 +249,7 @@ describe('MemoryAdapter', () => {
       await adapter.insertEntity('User', { id: '1', name: 'Alice' });
       const txn = await adapter.beginTransaction();
       const adapterTxn = txn as IAdapterTransaction;
-      const ds: DataSource = adapterTxn.createDataSource('User');
+      const ds: IDataSource = adapterTxn.createDataSource('User');
       await ds.delete('1');
       // Inside tx — gone
       const inside = await ds.findById('1');
@@ -266,7 +266,7 @@ describe('MemoryAdapter', () => {
       await adapter.insertEntity('User', { id: '1', name: 'Alice' });
       const txn = await adapter.beginTransaction();
       const adapterTxn = txn as IAdapterTransaction;
-      const ds: DataSource = adapterTxn.createDataSource('User');
+      const ds: IDataSource = adapterTxn.createDataSource('User');
       await ds.update('1', { name: 'Committed' });
       await txn.commit();
       // After commit — persisted
@@ -279,7 +279,7 @@ describe('MemoryAdapter', () => {
       await adapter.insertEntity('User', { id: '1', name: 'Alice', role: 'admin' });
       await adapter.insertEntity('User', { id: '2', name: 'Bob', role: 'user' });
       const txn = await adapter.beginTransaction();
-      const ds: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const ds: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       const admins = await ds.findAll({
         where: { role: 'admin' },
         orderBy: {},
@@ -297,7 +297,7 @@ describe('MemoryAdapter', () => {
       await adapter.insertEntity('User', { id: '1', name: 'Alice', role: 'admin' });
       await adapter.insertEntity('User', { id: '2', name: 'Bob', role: 'user' });
       const txn = await adapter.beginTransaction();
-      const ds: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const ds: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       const matched = await ds.findAll({
         where: {},
         filter: { type: 'comparison', field: 'name', operator: 'contains', value: 'li' },
@@ -324,7 +324,7 @@ describe('MemoryAdapter', () => {
     it('overlay update rejects when the row is absent', async () => {
       await adapter.connect();
       const txn = await adapter.beginTransaction();
-      const ds: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const ds: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('record does not exist');
       await txn.rollback();
     });
@@ -332,7 +332,7 @@ describe('MemoryAdapter', () => {
     it('overlay delete returns false when the row is absent', async () => {
       await adapter.connect();
       const txn = await adapter.beginTransaction();
-      const ds: DataSource = (txn as IAdapterTransaction).createDataSource('User');
+      const ds: IDataSource = (txn as IAdapterTransaction).createDataSource('User');
       expect(await ds.delete('missing')).toBe(false);
       await txn.rollback();
     });
@@ -348,7 +348,7 @@ describe('MemoryAdapter', () => {
     });
   });
 
-  // Retro review (Part 4): `select` is now honored by the DataSource (both the
+  // Retro review (Part 4): `select` is now honored by the IDataSource (both the
   // plain and the transaction-overlay one) instead of being re-projected by
   // BaseRepository, which also re-applied `offset` and emptied every page but
   // the first.
@@ -591,7 +591,7 @@ describe('MemoryAdapter', () => {
       await ds.create({ id: '3', score: 30 });
 
       const txn = await adapter.beginTransaction();
-      const txDs: DataSource = (txn as IAdapterTransaction).createDataSource('TxItem');
+      const txDs: IDataSource = (txn as IAdapterTransaction).createDataSource('TxItem');
       await txDs.create({ id: '4', score: 40 }); // buffered, visible inside tx
 
       const p1 = await txDs.findPage!({

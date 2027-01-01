@@ -264,6 +264,10 @@ bridge takes a `databases` factory — `(tenantId) => DatabasePluginOptions`, th
 builds a connection string — and runs every tenant operation on that tenant's own connected service,
 again with no tenant column: the rows live in the tenant's own database.
 
+Opening a tenant database has no time limit of its own. Set the driver's connection timeout (for
+`pg`, `connectionTimeoutMillis`, which is off by default). A connection attempt that never answers
+keeps its slot.
+
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';

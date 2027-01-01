@@ -6,7 +6,7 @@ middleware pipeline; REST scaffolds already have it. It provides no capability.
 ## HTTP negotiation and response shaping errors
 
 `errorHandler` writes error JSON outside route response shaping. Problem type and extension fields
-are available with the `rfc9457` or `rfc7807` formatter.
+are available with the `rfc9457` formatter.
 
 ## Format thrown errors consistently
 
@@ -54,4 +54,4 @@ export function registerUserRoutes(router: IRouterApi): void {
   `tooManyRequests` and `serviceUnavailable` create other HTTP refusals.
 - `validationError` builds a 400 and stores field failures in `details.errors`;
   `internalServerError` accepts a cause.
-- `format` also accepts a formatter function or the deprecated `"rfc7807"` arm.
+- `format` also accepts a formatter function.

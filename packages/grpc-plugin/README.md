@@ -407,7 +407,6 @@ setting for a path.
 | `GrpcDescriptorError`         | An embedded descriptor set cannot be decoded or lacks its expected service                                                                                                                                                                                                                                                                                                                                                                       |
 | `GrpcExcessiveLoadError`      | The `cause` of a `ResourceExhausted` call whose stream was reset with HTTP/2 `ENHANCE_YOUR_CALM` before the response headers, by the server or by this client's own session over its memory cap (this client's behaviour excessive, such as more than 128 header fields on Node); no report or resend                                                                                                                                            |
 | `GrpcHeaderListTooLargeError` | The `cause` of a call over both the peer's advertised header-list limit and 8 KiB, or over the client's 65536-octet threshold when no header-list limit was known when the call started and the stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it); carries `size` and `limit`; no report or resend. At or under 8 KiB, exceeding an advertised limit counts against the instance and is resent once |
-| `GrpcUnavailableError`        | **Deprecated — never thrown since 0.1.0-alpha.9.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                      |
 
 ### The code a caller gets
 
@@ -507,8 +506,7 @@ The plugin registers a health indicator named `'grpc'` whose `data` reports:
 
 - `available`: whether gRPC dispatch is available — unconditionally `true` since 0.1.0-alpha.9,
   because the kernel resolves `IGrpcService` from the service registry and dispatches after the
-  middleware pipeline; the previous adapter-based seam (and the `GrpcUnavailableError` that guarded
-  it) is retired
+  middleware pipeline
 - `serviceCount`: how many application services are registered
 
 ## Development
@@ -583,7 +581,6 @@ the plugin turns it into `Unavailable` after the interceptors have run, so only 
 | `GrpcHeaderListTooLargeError` | class     |
 | `GrpcRuntimeLoadError`        | class     |
 | `GrpcService`                 | class     |
-| `GrpcUnavailableError`        | class     |
 | `CAPABILITIES`                | const     |
 | `ConnectModuleLike`           | interface |
 | `GrpcClientOptions`           | interface |
@@ -593,7 +590,6 @@ the plugin turns it into `Unavailable` after the interceptors have run, so only 
 | `GrpcServiceRegistration`     | interface |
 | `IGrpcService`                | interface |
 | `GrpcServingStatus`           | type      |
-| `RpcFetchHandler`             | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
