@@ -112,7 +112,7 @@ setu add session --remember 2592000
   sessions. It must be at least the session's own `maxAge` (7200 unless set).
 - `setu add auth` prints the
   [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
-  recipe; the CLI generates no accounts, because the directory is the application's user table.
+  recipe; the CLI does not generate the account directory those two read.
 
 ## Ready-made sign-in (`setu add auth --sign-in`)
 
@@ -136,11 +136,13 @@ It refuses, writing nothing, and names the file or the missing step, when:
 - a workspace root runs it: pass `--dir <member directory>`
 - the project targets Workers: it writes a Drizzle user table, and a Worker keeps its database in D1
 - `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
-- `setu.config.ts` already registers auth
+- `setu.config.ts` already registers auth, already has a policy for the login page, or has a shape
+  the command cannot edit
+- `src/database/schema.ts` already exports `users`
 - `src/modules/account/` or `src/database/user-table.ts` already exists
-- one of the pages and guards no longer holds what the CLI wrote: the run names them and links the
-  by-hand guide
-- the manifest already has a `user:add` entry that says something else
+- one of the pages and guards, or `src/modules/index.ts`, no longer holds what the CLI wrote: the
+  run names them and links the by-hand guide
+- the manifest cannot be edited, or already has a `user:add` entry that says something else
 
 A run that finds its own work already in place says so, writes nothing and exits 0. `--dry-run`
 lists the same files and writes none. Run the printed install command afterwards, then `db:generate`

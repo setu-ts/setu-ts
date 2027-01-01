@@ -1136,11 +1136,11 @@ receiver, or a separately mounted protocol surface) goes in \`csrf.exclude\`; ne
 route there.
 
 Routes \`setu generate module\` writes are behind sign-in: it writes a \`requireSignedIn\`
-middleware to \`src/shared/require-signed-in.ts\` — once, and never overwritten — and lists it
+middleware to \`src/shared/require-signed-in.ts\` when that file does not exist yet, and lists it
 on every route it writes, so an anonymous GET, or an unsafe request from a session that has not
 signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
-an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open and that file does not exist yet:
-run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
+an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open. To close it, run
+\`setu add auth --sign-in\` or \`setu generate module <name>\` if that file is missing, then add \`middleware: [requireSignedIn]\`
 to the products route before it serves real data. A client outside the browser with a session
 cookie signs in like the page does; a header-credential client needs a credential check added to
 \`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session). When

@@ -9082,7 +9082,7 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
     const out = h.out.join('\n');
     expect(out).toContain('would wire auth in setu.config.ts');
     expect(out).toContain(
-      'For a ready-made password sign-in, remove the auth entry from setu.config.ts',
+      'For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
     );
     expect(h.fs.projectWrites).toHaveLength(writes);
   });

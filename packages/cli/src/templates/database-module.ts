@@ -129,7 +129,7 @@ import * as schema from './schema.ts';`;
       ? `  const database = drizzle({
     connection: { connectionString: url, connectionTimeoutMillis: 5000 },
   });`
-      : '  const database = drizzle(createClient({ url }));';
+      : '  const database = drizzle(createClient({ url, timeout: 5000 }));';
   // Drizzle built the client from the URL, so this module ends it at shutdown:
   // the Node driver's pool ends with end(), the libsql client with close().
   const shutdown =

@@ -324,6 +324,7 @@ import {
 import { reindentLiteral } from '../templates/plugin-args.ts';
 import { RUNTIME_WIRING } from '../templates/rest.ts';
 import { runAddSignIn } from './add-sign-in.ts';
+import { ADD_USER_PATH } from '../templates/sign-in-files.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
@@ -1276,12 +1277,23 @@ function printNodeRedisImportNote(
  * every run names where to set it.
  *
  * @param log - Where guidance goes
+ * @param runtime - The project's runtime; on Workers the command refuses, so it is not named
  * @param signedValues - Whether this run was given `--signed-values`, so the
  *   recipe's arm carries `signedValues: {}` as well
  */
-function printAuthSignInRecipe(log: (line: string) => void, signedValues = false): void {
-  log('  For a ready-made password sign-in, remove the auth entry from setu.config.ts and run');
-  log('  setu add auth --sign-in. To write one by hand:');
+function printAuthSignInRecipe(
+  log: (line: string) => void,
+  runtime: TargetRuntime | undefined,
+  signedValues = false,
+): void {
+  if (runtime === 'cloudflare-workers') {
+    log('  To write a password sign-in:');
+  } else {
+    log(
+      '  For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
+    );
+    log('  entry from setu.config.ts. To write one by hand:');
+  }
   log(`  ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`);
   log(
     signedValues
@@ -1689,7 +1701,7 @@ function printWiringNote(
       // password-only sign-in needs the recipe, not the starter README. The arm
       // carries `signedValues: {}` when this run was given `--signed-values`.
       if (bare === 'auth-plugin' && starter.pkg === 'full-stack-starter')
-        printAuthSignInRecipe(log, signedValues);
+        printAuthSignInRecipe(log, runtime, signedValues);
       log(
         '  Once that arm is configured, registering a second instance with app.register fails' +
           ' with a duplicate plugin name.',
@@ -4801,8 +4813,13 @@ function appBackendPackages(bare: string, arm: string, dialect = 'postgresql'): 
  */
 async function databaseNamedUnderSrc(fs: IFileSystem, dir: string): Promise<boolean | undefined> {
   const { files, complete } = await readProjectSources(fs, dir);
-  const named = [...files.values()].some((source) =>
-    /\bDatabasePlugin\b/.test(referenceMask(source) ?? source),
+  const named = [...files].some(
+    ([path, source]) =>
+      // Neither generated file registers the database: one builds its options, and the
+      // user:add script opens it for itself.
+      path !== DATABASE_CLIENT_PATH &&
+      path !== ADD_USER_PATH &&
+      /\bDatabasePlugin\b/.test(referenceMask(source) ?? source),
   );
   return named || (complete ? false : undefined);
 }
@@ -8191,7 +8208,7 @@ async function addOne(
       configSource !== undefined &&
       composingStarter(configSource)?.pkg === 'full-stack-starter'
     )
-      printAuthSignInRecipe(deps.log, signedValuesUsable);
+      printAuthSignInRecipe(deps.log, runtime, signedValuesUsable);
     const backendLine = printedBackend();
     // Whether the configuration already calls the provider: an existing call turns
     // the §3.20 comparison into the report, and the printed registration is not

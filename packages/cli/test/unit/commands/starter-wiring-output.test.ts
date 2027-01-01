@@ -472,7 +472,7 @@ it('keeps the ready-made sign-in line and the by-hand recipe after writing the a
   expect(h.fs.read(CONFIG_PATH)).toContain('auth: { jwt: {}, rbac: { roles: {} } },');
   const out = h.out.join('\n');
   expect(out).toContain(
-    'For a ready-made password sign-in, remove the auth entry from setu.config.ts',
+    'For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
   );
   expect(out).toContain(`  ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`);
   expect(out).toContain(

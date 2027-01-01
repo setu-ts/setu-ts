@@ -41,7 +41,8 @@ export const deletePolicy: PagePolicy = {
 ```
 
 `requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
-With the template's placeholder sign-in it refuses everyone.
+The placeholder sign-in and the ready-made one give nobody a role, so until you add roles it refuses
+everyone.
 
 To take deleting out, edit `<name>.$id._index.tsx`: remove the delete form, the `action`, and the
 `useActionData` result with its alert, then the imports and variables the linter reports as unused.
@@ -431,5 +432,5 @@ first visit's cookie and CSRF token, and `signedInSession()`, the signed-in sess
 path. The route id of a page at `app/routes/_app/orders._index.tsx` is `routes/_app/orders._index`.
 
 The sign-in step those tests use lives in `test/support/sign-in.ts`, which belongs to the
-application: `setu` writes it once and never overwrites it. When the application replaces the
-template's placeholder sign-in, change `signIn` there to sign in the way the application does.
+application: `setu g module` writes it once and never overwrites it. `setu add auth --sign-in`
+replaces an unedited one. If you write another sign-in, change `signIn` there to match.

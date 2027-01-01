@@ -342,9 +342,6 @@ export const FRAGMENT_GLOBALS = new Set([
   'newUser',
   'drizzleDatabase',
   'drizzleTables',
-  // docs/auth-sign-in.md: the address normalizer the ready-made sign-in writes
-  // at src/modules/account/email.ts (must match APP_DECLARATIONS keys).
-  'normalizeEmail',
   // A type a README names in a cast without importing it.
   'IDurableObjectNamespace',
 ]);
@@ -622,9 +619,6 @@ const APP_DECLARATIONS: Readonly<Record<string, string>> = {
     'declare const drizzleDb: { transaction<T>(work: (transaction: { select(query?: unknown): { from(table: unknown): { innerJoin(table: unknown, on: unknown): Promise<unknown[]> } } }) => Promise<T>): Promise<T>; select(query?: unknown): { from(table: unknown): { innerJoin(table: unknown, on: unknown): Promise<unknown[]> } } }',
   drizzleDatabase: 'declare const drizzleDatabase: DrizzleDatabaseIdentity',
   drizzleTables: 'declare const drizzleTables: Record<string, unknown>',
-  // docs/auth-sign-in.md: the address normalizer the ready-made sign-in writes
-  // at src/modules/account/email.ts, exactly as that template renders it.
-  normalizeEmail: 'declare function normalizeEmail(value: string): string | undefined',
   newUser: 'declare const newUser: Partial<User>',
 };
 
@@ -973,6 +967,12 @@ export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string)
     'export declare const endPool: () => Promise<void>;\n';
   await mkdir(`${scratchDir}/src`, { recursive: true });
   await writeFile(`${scratchDir}/src/database.ts`, databaseModule);
+  // docs/auth-sign-in.md: the registration example sits beside the address
+  // normalizer the ready-made sign-in writes at src/modules/account/email.ts.
+  await writeFile(
+    `${scratchDir}/email.ts`,
+    'export declare function normalizeEmail(value: string): string | undefined;\n',
+  );
   // The auth-plugin README's full-stack sign-in recipe imports its module's
   // token from a page through the template's `~kernel/*` alias (a page may
   // import only `src/modules/<m>/*.token.ts` by value, setu.E017) and the

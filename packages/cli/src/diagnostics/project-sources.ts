@@ -10,6 +10,7 @@ import {
   type ConfigParseBudget,
 } from './config-ast.ts';
 import type { Finding } from './diagnose.ts';
+import { ADD_USER_PATH } from '../templates/sign-in-files.ts';
 import { referenceMask } from './reference-mask.ts';
 
 /** Files read in one check: far more than a project keeps under `src/`. */
@@ -97,7 +98,9 @@ export function registeredInAnotherFile(finding: Finding, sources: ProjectSource
   // A call whose result is thrown away in the configuration is wrong wherever else it is called.
   if (finding.kind !== 'plugin-unregistered' || finding.line !== undefined) return false;
   const imported = new RegExp(`from\\s*['"]@setu-ts/${finding.pkg}['"]`);
-  return [...sources.files.values()].some((source) => {
+  return [...sources.files].some(([path, source]) => {
+    // The generated user:add script opens the database for itself and registers nothing.
+    if (path === ADD_USER_PATH) return false;
     if (!source.includes(finding.symbol) || !imported.test(source)) return false;
     const code = referenceMask(source) ?? '';
     const alias = new RegExp(`\\b${finding.symbol}\\s+as\\s+([\\w$]+)`).exec(code)?.[1];

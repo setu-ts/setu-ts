@@ -158,7 +158,8 @@ import { createRuntimeServices } from '@setu-ts/runtime';
 
 declare const users: {
   findByEmail(email: string): Promise<{ id: string; passwordHash: string } | null>;
-  savePasswordHash(id: string, passwordHash: string): Promise<void>;
+  // Saves the new hash only while the stored one is still `from`.
+  replacePasswordHash(id: string, from: string, to: string): Promise<void>;
 };
 
 const hasher = new PasswordHasher(createRuntimeServices());
@@ -172,7 +173,8 @@ AuthPlugin({
       if (user === null || !ok) return null;
       // A hash of another algorithm or a lower cost is replaced now.
       if (hasher.needsRehash(user.passwordHash)) {
-        await users.savePasswordHash(user.id, await hasher.hash(password));
+        const fresh = await hasher.hash(password);
+        await users.replacePasswordHash(user.id, user.passwordHash, fresh);
       }
       return { id: user.id };
     },
@@ -312,10 +314,10 @@ The generated `auth` arm sets `signIn.sessionStamp` from the stored password has
 `src/modules/account/session-stamp.ts`. Deleting a user or changing a password ends that user's
 sessions.
 
-- It costs one database read for each request that carries a session.
-- While the database does not answer, a signed-in request answers 503 and keeps its session. The
-  login form itself answers 500 then: any fault in a page action reaches the page's error boundary
-  ([Pages](./pages.md)).
+- It costs one database read for each request of a signed-in user.
+- While the database does not answer, a page or route that needs a user answers 503, and any other
+  shows the visitor as signed out. The session is kept. The login form itself answers 500 then: any
+  fault in a page action reaches the page's error boundary ([Pages](./pages.md)).
 - Signing in with a stored hash of another algorithm or a lower cost writes a fresh one. That ends
   the user's other sessions once; the session this sign-in creates stays.
 - On a password change page, sign the user in again afterwards, or their own session ends too. The
@@ -324,7 +326,8 @@ sessions.
 
 #### Add a field to the user table
 
-Add the column to `src/database/user-table.ts`, then run `db:generate` and `db:migrate`:
+Add one line to the table in `src/database/user-table.ts`, then run `db:generate` and `db:migrate`.
+On SQLite the line is the same; keep the rest of your file as it is:
 
 ```typescript
 import { pgTable, text, timestamp } from 'drizzle-orm/pg-core';
@@ -355,6 +358,7 @@ import { PasswordHasher } from '@setu-ts/auth-plugin';
 import { CAPABILITIES, DuplicateKeyError } from '@setu-ts/common';
 import type { IRequestContext } from '@setu-ts/common';
 import { createRuntimeServices } from '@setu-ts/runtime';
+import { normalizeEmail } from './email.ts';
 
 /** One hasher for the process: building it reads no secret and opens nothing. */
 const hasher = new PasswordHasher(createRuntimeServices());
@@ -393,9 +397,10 @@ index on `email` decides the answer: `DuplicateKeyError` means the address is al
 
 #### Apply the changes by hand
 
-When the command refuses because you edited one of its files, make the same changes yourself. Change
-all seven files, or a signed-in user still looks signed out on the home page and every `/api` route
-a generated module writes answers 401:
+When the command refuses, wire a sign-in yourself. These steps check the password against your own
+user directory; they add no users table, `user:add` script or `sessionStamp`. Change all seven
+files, or a signed-in user still looks signed out on the home page and every `/api` route a
+generated module writes answers 401:
 
 1. `setu.config.ts` — the `auth` arm below and the `pagePolicies` entry below.
 2. `app/routes/_auth/login.tsx` — call the account service with the email and password.

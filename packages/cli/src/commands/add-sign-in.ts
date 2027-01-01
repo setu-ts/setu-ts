@@ -56,6 +56,8 @@ import {
   type AstNode,
 } from '../diagnostics/ast.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
+import { schemaTableNames } from '../diagnostics/drizzle-tables.ts';
+import { readProjectSources } from '../diagnostics/project-sources.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import { MODULES_DIR, scanModules } from '../utils/module-scanner.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
@@ -332,6 +334,19 @@ export async function runAddSignIn(
     if (![contents, laidOut[index]!.contents].some((old) => sameButFormatted(text, old))) {
       edited.push(path);
     }
+  }
+
+  // A table already exported as `users` would hide the one this command adds.
+  const tables = await schemaTableNames(
+    await readProjectSources(deps.fs, dir),
+    createConfigParseBudget(),
+  );
+  if (tables.known && tables.names.includes('users')) {
+    deps.error(
+      `${DATABASE_SCHEMA_PATH} already exports users, the name the sign-in table takes, so ` +
+        `nothing was written. Rename yours, or write sign-in by hand: ${GUIDE_LINK}`,
+    );
+    return EXIT_ERROR;
   }
 
   // The configuration edits, attempted on the text as it stands: a shape the
@@ -664,7 +679,8 @@ function reportGuidance(deps: AddCommandDependencies, install: string | undefine
  * @param literal - The entry, laid out for the arm indent the generated
  *   configuration uses
  * @returns The edited source, or `undefined` when the arm or its policies are
- *   not one object literal, or already name the login page
+ *   not one object literal, already name the login page, or the application is
+ *   not in a constant named `app`
  */
 async function withPagePoliciesEntry(
   source: string,
@@ -675,12 +691,15 @@ async function withPagePoliciesEntry(
   const parsed = parseFile(parser, source, false, path);
   if (parsed === undefined) return undefined;
   const arms: AstNode[] = [];
+  // The auth arm this command writes reads the constant `app`.
+  let appDeclared = false;
   visitNodes(parsed.program, (node) => {
+    if (node.type === 'VariableDeclarator' && identifierName(node.id) === 'app') appDeclared = true;
     if (node.type === 'ObjectProperty' && identifierName(node.key) === 'reactRouter') {
       arms.push(node);
     }
   });
-  if (arms.length !== 1) return undefined;
+  if (arms.length !== 1 || !appDeclared) return undefined;
   const value = arms[0]!.value;
   if (!isNode(value) || value.type !== 'ObjectExpression') return undefined;
   const existing = nodeList(value.properties).filter(
@@ -714,12 +733,16 @@ function indentLines(text: string, by: number): string {
 function withProperty(source: string, object: AstNode, property: string): string {
   // `end` is past the closing brace.
   const close = Number(object.end) - 1;
-  const head = source.slice(0, close).trimEnd();
-  const comma = head.endsWith(',') || head.endsWith('{') ? '' : ',';
+  const last = nodeList(object.properties).at(-1);
+  const trailing = (object.extra as { readonly trailingComma?: number } | undefined)?.trailingComma;
+  // The comma goes right after the last property, because a comment may follow it.
+  const end = Number(last?.end ?? close);
+  const comma = last === undefined || trailing !== undefined ? '' : ',';
+  const head = `${source.slice(0, end)}${comma}${source.slice(end, close)}`.trimEnd();
   const lineStart = head.lastIndexOf('\n', Number(object.start)) + 1;
   const indent = /^ */.exec(source.slice(lineStart))![0].length;
   return (
-    `${head}${comma}\n${' '.repeat(indent + 2)}${indentLines(property, indent + 2)},\n` +
+    `${head}\n${' '.repeat(indent + 2)}${indentLines(property, indent + 2)},\n` +
     `${' '.repeat(indent)}${source.slice(close)}`
   );
 }

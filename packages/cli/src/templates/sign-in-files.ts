@@ -237,11 +237,15 @@ export function accountService(ctx: IRequestContext): AccountService {
       const matches = await hasher.verify(user?.passwordHash, password);
       if (!matches || user === null || address === undefined) return false;
       // A hash of another algorithm or a lower cost is replaced now, while
-      // the password is here. A store that fails does not stop the sign-in:
-      // the next successful one renews the hash.
+      // the password is here, unless the password changed in the meantime. A
+      // store that fails does not stop the sign-in: the next one renews the hash.
       if (hasher.needsRehash(user.passwordHash)) {
         try {
-          await users.update(user.id, { passwordHash: await hasher.hash(password) });
+          await users.updateWhere?.(
+            user.id,
+            { passwordHash: user.passwordHash },
+            { passwordHash: await hasher.hash(password) },
+          );
         } catch {
           // The stored hash stays the older one; nothing about this sign-in changes.
         }
@@ -285,8 +289,8 @@ interface UserRow {
  * @param services - The application's services (\`app.services\`)
  * @param principal - The principal the request resolved
  * @returns The stored password hash, or null when there is no such user
- * @throws The database's own error: a throw answers 503 and keeps the
- *   session, while null would end it
+ * @throws The database's own error: a throw keeps the session, and a route
+ *   that needs a user answers 503, while null would end the session
  */
 export async function sessionStamp(
   services: IServiceRegistry,
@@ -965,7 +969,7 @@ export const AUTH_ARM_LITERAL: string = `{
           signIn: {
             providers: [],
             // A deleted user or a changed password ends that user's sessions. It costs
-            // one read for each request that carries a session. Delete this setting and
+            // one read for each request of a signed-in user. Delete this setting and
             // its import to switch it off.
             sessionStamp: (principal) => sessionStamp(app.services, principal),
           },

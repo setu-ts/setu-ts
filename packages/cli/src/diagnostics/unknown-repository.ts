@@ -31,6 +31,7 @@ import { collectPatternNames } from './import-bindings.ts';
 import type { ProjectSources } from './project-sources.ts';
 import { referenceMask } from './reference-mask.ts';
 import { DATABASE_CLIENT_PATH } from '../templates/database-module.ts';
+import { ADD_USER_PATH } from '../templates/sign-in-files.ts';
 
 /** The member a Drizzle repository is asked by. */
 const REPOSITORY_MEMBER = 'getRepository';
@@ -164,8 +165,9 @@ export async function unknownRepositoryFindings(
   // A source file that sets up a database itself may have repositories of its own.
   for (const [path, source] of sources.files)
     if (
-      // The generated client module holds the map this check reads.
-      !(tables.kind === 'schema' && path === DATABASE_CLIENT_PATH) &&
+      // The generated client module holds the map this check reads, and the generated
+      // user:add script opens that same database.
+      !(tables.kind === 'schema' && (path === DATABASE_CLIENT_PATH || path === ADD_USER_PATH)) &&
       SETS_UP_DATABASE.test(referenceMask(source) ?? source)
     )
       return [];

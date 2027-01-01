@@ -445,7 +445,7 @@ describe('setu add auth --sign-in', () => {
     expect(config).not.toContain('pagePolicies');
     expect(config).not.toContain('providers: []');
     expect(h.out.text()).toContain(
-      'For a ready-made password sign-in, remove the auth entry from setu.config.ts',
+      'For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
     );
     expect(h.out.text()).toContain(siteUrl('docs/auth-sign-in/#in-the-full-stack-template'));
     expect(h.out.text()).toContain(
@@ -690,6 +690,7 @@ describe('setu add auth --sign-in', () => {
     expect(support).toContain(ASSERT_TEST_DATABASE);
     // The row is written by the one function the user:add script calls too:
     // the support file boots no application of its own.
+    expect(support).toContain('  assertTestDatabase();');
     expect(support.indexOf('  assertTestDatabase();')).toBeLessThan(
       support.indexOf('addUserRow(EMAIL'),
     );
@@ -828,13 +829,23 @@ describe('setu add auth --sign-in', () => {
     expect(fs.read(`${member}/setu.config.ts`)).toContain('sessionStamp: (principal) =>');
   });
 
-  it('rule 5: an interrupt during the write ends with the interrupted status and writes nothing new', async () => {
+  it('rule 5: an interrupt during the write ends with the interrupted status and puts every file back', async () => {
     const h = await accepted();
     const controller = new AbortController();
-    controller.abort('SIGINT');
+    const before = WATCHED.map((path) => (h.has(path) ? h.read(path) : undefined));
     const writesBefore = h.fs.projectWrites.length;
     const code = await runCli(['add', 'auth', '--sign-in'], {
-      fs: h.fs,
+      // The signal arrives once the run has written its first files.
+      fs: new Proxy(h.fs, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            if (target.projectWrites.length >= writesBefore + 3) controller.abort('SIGINT');
+            return Reflect.apply(value, target, args) as unknown;
+          };
+        },
+      }),
       cwd: '/work/svc',
       now: () => 0,
       log: h.out.sink,
@@ -842,8 +853,84 @@ describe('setu add auth --sign-in', () => {
       interrupt: controller.signal,
     });
     expect(code).toBe(130);
-    expect(h.fs.projectWrites.length - writesBefore).toBe(0);
-    expect(h.has(USER_TABLE_PATH)).toBe(false);
+    expect(h.fs.projectWrites.length).toBeGreaterThan(writesBefore);
+    expect(WATCHED.map((path) => (h.has(path) ? h.read(path) : undefined))).toEqual(before);
+  });
+
+  it('an unknown table name is still reported after the sign-in, whose own script opens the database', async () => {
+    const h = await accepted();
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    await h.write(
+      'src/orders.ts',
+      `import { CAPABILITIES, type IRequestContext } from '@setu-ts/common';
+
+export const orders = (ctx: IRequestContext) =>
+  ctx.services.get(CAPABILITIES.DATABASE).getRepository('ordres');
+`,
+    );
+    await h.run(['check', '--strict']);
+    expect(h.out.text() + h.err.text()).toContain('setu.W013');
+  });
+
+  it('on Workers, a plain add auth does not name the command that refuses there', async () => {
+    const h = await project('--template', 'full-stack', '--runtime', 'cloudflare-workers');
+    expect(await h.run(['add', 'auth']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain('To write a password sign-in:');
+    expect(h.out.text()).not.toContain('--sign-in');
+  });
+
+  it('a later add database does not take the generated files for a second registration', async () => {
+    const h = await accepted();
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(h.out.text()).not.toContain('already names DatabasePlugin');
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(h.out.text()).not.toContain('already names DatabasePlugin');
+  });
+
+  it.each([
+    ['its own', "export const users = pgTable('users', { id: text('id').primaryKey() });\n", ''],
+    [
+      'a re-exported file',
+      "export * from './people.ts';\n",
+      "export const users = pgTable('users', { id: text('id').primaryKey() });\n",
+    ],
+  ])('a schema that already exports users through %s table refuses', async (_, schema, people) => {
+    const h = await accepted();
+    const head = "import { pgTable, text } from 'drizzle-orm/pg-core';\n";
+    await h.write(DATABASE_SCHEMA_PATH, `${people === '' ? head : ''}${schema}`);
+    if (people !== '') await h.write('src/database/people.ts', `${head}${people}`);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain('already exports users');
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it('a policy followed by a comment keeps a configuration that parses', async () => {
+    const h = await accepted();
+    const config = h.read('setu.config.ts');
+    await h.write(
+      'setu.config.ts',
+      config.replace(
+        'reactRouter: {',
+        "reactRouter: {\n          pagePolicies: {\n            'routes/_app/staff': { middleware: [] } // staff only\n          },",
+      ),
+    );
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    const edited = h.read('setu.config.ts');
+    expect(edited).toContain('// staff only');
+    expect(edited).toContain(LOGIN_PAGE_POLICY_KEY);
+    const parsed = ts.transpileModule(edited, { reportDiagnostics: true });
+    expect(parsed.diagnostics).toEqual([]);
+  });
+
+  it('an application in a constant of another name refuses, because the setting reads app', async () => {
+    const h = await accepted();
+    const config = h.read('setu.config.ts');
+    await h.write('setu.config.ts', config.replace(/\bapp\b(?=( =|\.|;| \}))/g, 'application'));
+    expect(h.read('setu.config.ts')).toContain('const application');
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain('  setu.config.ts');
   });
 
   it('rule 17: the output names every file, the steps, and what the application adds itself', async () => {
@@ -1035,10 +1122,12 @@ describe('the rendered sign-in service against a fake database and the real Pass
       const user = { id: 'u1', email: 'user@example.com', passwordHash: old };
       const repository = {
         findOne: vi.fn(() => Promise.resolve(user)),
-        update: vi.fn((_id: string, _change: { readonly passwordHash: string }) => {
-          events.push('update');
-          return Promise.resolve(user);
-        }),
+        updateWhere: vi.fn(
+          (_id: string, _where: unknown, _change: { readonly passwordHash: string }) => {
+            events.push('update');
+            return Promise.resolve(user);
+          },
+        ),
       };
       const session = {
         signIn: vi.fn(() => {
@@ -1049,8 +1138,10 @@ describe('the rendered sign-in service against a fake database and the real Pass
       };
       const ctx = fakeContext({ getRepository: () => repository }, session);
       expect(await accountService(ctx).signIn('USER@example.com ', 'right-password')).toBe(true);
-      expect(repository.update).toHaveBeenCalledTimes(1);
-      expect(String(repository.update.mock.calls[0]?.[1].passwordHash)).toContain('scrypt$');
+      expect(repository.updateWhere).toHaveBeenCalledTimes(1);
+      // Only while the stored hash is the one this sign-in checked.
+      expect(repository.updateWhere.mock.calls[0]?.[1]).toEqual({ passwordHash: old });
+      expect(String(repository.updateWhere.mock.calls[0]?.[2].passwordHash)).toContain('scrypt$');
       expect(events).toEqual(['update', 'session']);
       expect(session.signIn).toHaveBeenCalledWith(
         ctx,
@@ -1061,7 +1152,7 @@ describe('the rendered sign-in service against a fake database and the real Pass
       // A store that fails the renewal leaves the sign-in alone.
       const failing = {
         findOne: vi.fn(() => Promise.resolve(user)),
-        update: vi.fn(() => Promise.reject(new Error('write refused'))),
+        updateWhere: vi.fn(() => Promise.reject(new Error('write refused'))),
       };
       const keptSession = { signIn: vi.fn(() => Promise.resolve()), signOut: vi.fn() };
       const kept = fakeContext({ getRepository: () => failing }, keptSession);
