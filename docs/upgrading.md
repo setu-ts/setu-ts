@@ -40,6 +40,10 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 - Use the plugin factory and its documented options to configure adapters and clients, and the
   public service API to run operations. See the [changelog](../CHANGELOG.md).
+- Replace `fullJitterDelay(attempt, initialMs, maxMs)` with `retryDelayFor` from
+  `@setu-ts/common/retry-delay`. It counts attempts from 1:
+  `retryDelayFor({ delayMs: initialMs, maxDelayMs: maxMs, backoff: 'exponential' }, attempt + 1)`.
+- The other names have no replacement.
 
 ### Remove the `setRpcHandler` interceptor
 
