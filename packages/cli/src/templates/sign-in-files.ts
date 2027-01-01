@@ -13,10 +13,12 @@
  */
 
 import type { GeneratedFile } from '../utils/file-writer.ts';
+import type { TargetRuntime } from '../constants.ts';
 import { deriveNames } from '../utils/names.ts';
 import { MODULE_SERVICE_ARTIFACTS, renderFunctionalModuleIndex } from '../seams/modules.ts';
 import { ASSERT_TEST_DATABASE } from '../schematics/test-harness.ts';
 import type { DatabaseDialect } from './database-module.ts';
+import { nodeDotenvFlags } from './env-file.ts';
 
 /** The users table's path, relative to the project root. */
 export const USER_TABLE_PATH = 'src/database/user-table.ts';
@@ -27,11 +29,23 @@ export const USER_TABLE_EXPORT = "export * from './user-table.ts';";
 /** The account module's directory, relative to the project root. */
 export const ACCOUNT_MODULE_DIR = 'src/modules/account';
 
+/** The user-add script module's path, relative to the project root.
+ *
+ * @since 0.15.0
+ */
+export const ADD_USER_PATH: string = `${ACCOUNT_MODULE_DIR}/add-user.ts`;
+
+/** The name the manifest records the user-add script under.
+ *
+ * @since 0.15.0
+ */
+export const ADD_USER_SCRIPT_NAME: string = 'user:add';
+
 /** The session-stamp module's path, relative to the project root. */
-export const SESSION_STAMP_PATH = `${ACCOUNT_MODULE_DIR}/session-stamp.ts`;
+export const SESSION_STAMP_PATH: string = `${ACCOUNT_MODULE_DIR}/session-stamp.ts`;
 
 /** The account module's token path, relative to the project root. */
-export const ACCOUNT_TOKEN_PATH = `${ACCOUNT_MODULE_DIR}/account.token.ts`;
+export const ACCOUNT_TOKEN_PATH: string = `${ACCOUNT_MODULE_DIR}/account.token.ts`;
 
 /** The login page's path, relative to the project root. */
 export const LOGIN_ROUTE_PATH = 'app/routes/_auth/login.tsx';
@@ -300,6 +314,211 @@ export function accountModuleIndexFile(): GeneratedFile {
     contents: renderFunctionalModuleIndex(names, {
       [MODULE_SERVICE_ARTIFACTS]: [names.kebab],
     }),
+  };
+}
+
+/**
+ * The command the manifest records the user-add script under. It loads the
+ * dotenv files the way the `start:dev` script does, so a variable the shell set
+ * wins. The Deno task asks for the environment, its own files and what the
+ * database driver needs: the network, or a native library for SQLite.
+ *
+ * @param runtime - The project's runtime
+ * @param dialect - The dialect the generated client module speaks
+ * @param envFiles - The dotenv files the configuration loads, strongest first
+ * @returns The command line
+ * @since 0.15.0
+ */
+export function userAddScriptCommand(
+  runtime: TargetRuntime,
+  dialect: DatabaseDialect,
+  envFiles: readonly string[],
+): string {
+  if (runtime !== 'deno' && runtime !== 'bun') {
+    return `tsx ${nodeDotenvFlags(envFiles)}${ADD_USER_PATH}`;
+  }
+  // A later flag wins, and Bun loads `.env` by itself.
+  const env =
+    runtime === 'bun' && envFiles.length === 1 && envFiles[0] === '.env'
+      ? ''
+      : envFiles
+          .toReversed()
+          .map((file) => `--env-file=${file} `)
+          .join('');
+  if (runtime === 'bun') return `bun ${env}${ADD_USER_PATH}`;
+  const database = dialect === 'sqlite' ? '--allow-ffi' : '--allow-net';
+  return `deno run --allow-env --allow-read --allow-sys ${database} ${env}${ADD_USER_PATH}`;
+}
+
+/**
+ * The module behind the `user:add` script, and the row writer the generated
+ * tests share with it.
+ *
+ * @param runtime - The project's runtime, for the check that the file is run
+ *   and not imported
+ * @returns The generated `src/modules/account/add-user.ts`
+ * @since 0.15.0
+ */
+export function addUserModuleFile(runtime: TargetRuntime): GeneratedFile {
+  const onDeno = runtime === 'deno';
+  // Node has `import.meta.main` from 24.2 and generated projects run on 22. Node
+  // resolves links in `import.meta.url` and not in `argv`, hence realpathSync.
+  const guard = onDeno
+    ? 'import.meta.main'
+    : "import.meta.url === pathToFileURL(realpathSync(process.argv[1] ?? '.')).href";
+  return {
+    path: ADD_USER_PATH,
+    contents: `/**
+ * user:add <email>: creates a user who can sign in.
+ *
+ * The password is asked for without showing it, or read from standard input. It is
+ * never an argument, because a shell keeps those in its history.
+ */
+${onDeno ? '' : "import { realpathSync } from 'node:fs';\n"}import process from 'node:process';
+import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
+import { text } from 'node:stream/consumers';
+${onDeno ? '' : "import { pathToFileURL } from 'node:url';\n"}import { PasswordHasher } from '@setu-ts/auth-plugin';
+import { CAPABILITIES, describeError, DuplicateKeyError, isConnectionFault } from '@setu-ts/common';
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
+import { databaseOptions } from '../../database/client.ts';
+import { normalizeEmail } from './email.ts';
+
+/** What the script reads from and prints to. */
+export interface AddUserIo {
+  /** The arguments after the script's name. */
+  readonly argv: readonly string[];
+  /** Whether a person types the password; they are asked for it twice. */
+  readonly terminal: boolean;
+  /** Reads the password. Undefined when the person cancels. */
+  readonly readPassword: (question: string) => Promise<string | undefined>;
+  readonly write: (line: string) => void;
+  readonly writeError: (line: string) => void;
+}
+
+/**
+ * Stores a user. The unique constraint on the email decides whether it is taken.
+ *
+ * @param email - The address, already through normalizeEmail
+ * @param passwordHash - The hash from PasswordHasher
+ * @throws {DuplicateKeyError} When a user with this email exists
+ */
+export async function addUserRow(email: string, passwordHash: string): Promise<void> {
+  const app = createApplication({
+    plugins: [RuntimePlugin(), DatabasePlugin({ type: 'drizzle', options: databaseOptions() })],
+  });
+  await app.start();
+  try {
+    const users = app.services.get(CAPABILITIES.DATABASE).getRepository('users');
+    await users.create({ email, passwordHash });
+  } finally {
+    await app.stop();
+  }
+}
+
+/**
+ * Runs the script.
+ *
+ * @returns The exit code: 0 added, 1 refused, 2 wrong use, 130 cancelled
+ */
+export async function addUser(io: AddUserIo): Promise<number> {
+  const [argument, ...rest] = io.argv;
+  if (argument === undefined || argument.startsWith('-') || rest.length > 0) {
+    io.writeError('Usage: user:add <email>. The password is asked for afterwards.');
+    if (rest.length > 0) {
+      io.writeError('If you typed a password here, it may now be in your shell history.');
+    }
+    return 2;
+  }
+  const email = normalizeEmail(argument);
+  if (email === undefined) {
+    io.writeError('The email must have 1 to 254 characters and no control characters.');
+    return 1;
+  }
+
+  const password = await io.readPassword('Password: ');
+  const repeated = password && io.terminal ? await io.readPassword('Repeat password: ') : password;
+  if (password === undefined || repeated === undefined) {
+    io.writeError('Cancelled. Nobody was added.');
+    return 130;
+  }
+  if (repeated !== password) {
+    io.writeError('The two passwords are not the same. Nobody was added.');
+    return 1;
+  }
+  // Add your own password rules here.
+  if (password === '') {
+    io.writeError('The password is empty. Nobody was added.');
+    return 1;
+  }
+
+  try {
+    await addUserRow(email, await new PasswordHasher(createRuntimeServices()).hash(password));
+  } catch (error) {
+    io.writeError(failureLine(email, error));
+    return 1;
+  }
+  io.write(\`Added \${email}.\`);
+  return 0;
+}
+
+/** Says in one line why the user was not stored, and what to do. */
+function failureLine(email: string, error: unknown): string {
+  if (error instanceof DuplicateKeyError) return \`\${email} already exists.\`;
+  if (isConnectionFault(error)) {
+    return 'The database does not answer. Check that it runs and that DATABASE_URL is right.';
+  }
+  const reason = describeError(error);
+  // 42P01 is PostgreSQL's code for a missing table; the words are SQLite's.
+  if (/42P01|no such table/.test(reason)) {
+    return 'The users table does not exist. Run db:migrate first.';
+  }
+  return \`Nobody was added: \${reason}\`;
+}
+
+/** Asks in the terminal without showing what is typed. Ctrl-C and Ctrl-D cancel. */
+function askHidden(question: string): Promise<string | undefined> {
+  // readline repeats every key on its output, so that output drops everything.
+  const nowhere = new Writable({ write: (_chunk, _encoding, done) => done() });
+  const reader = createInterface({
+    input: process.stdin,
+    output: nowhere,
+    terminal: true,
+    historySize: 0,
+  });
+  process.stdout.write(question);
+  return new Promise((resolve) => {
+    // Closing gives the terminal back. After an answer, this resolve does nothing.
+    reader.once('close', () => {
+      process.stdout.write('\\n');
+      resolve(undefined);
+    });
+    reader.question('', (answer) => {
+      resolve(answer);
+      reader.close();
+    });
+  });
+}
+
+/** Reads all of standard input, without one final line break. */
+async function readPiped(): Promise<string> {
+  return (await text(process.stdin)).replace(/\\r?\\n$/, '');
+}
+
+// Only when this file is run, not when a test imports it.
+if (${guard}) {
+  const terminal = process.stdin.isTTY === true;
+  process.exitCode = await addUser({
+    argv: process.argv.slice(2),
+    terminal,
+    readPassword: terminal ? askHidden : readPiped,
+    write: (line) => process.stdout.write(\`\${line}\\n\`),
+    writeError: (line) => process.stderr.write(\`\${line}\\n\`),
+  });
+}
+`,
   };
 }
 
@@ -689,36 +908,24 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { PasswordHasher } from '@setu-ts/auth-plugin';
-import { CAPABILITIES, DuplicateKeyError } from '@setu-ts/common';
-import { DatabasePlugin } from '@setu-ts/database-plugin';
-import { createApplication } from '@setu-ts/kernel';
-import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
-import { databaseOptions } from '../../src/database/client.ts';
+import { DuplicateKeyError } from '@setu-ts/common';
+import { createRuntimeServices } from '@setu-ts/runtime';
+import { addUserRow } from '../../src/modules/account/add-user.ts';
 
 /** The one user these tests sign in as. Its row stays in the test database. */
 const EMAIL = 'e2e@example.test';
 const PASSWORD = 'e2e-password';
 
 ${ASSERT_TEST_DATABASE}
-/** Adds the fixed test user when it is missing, and closes the database again. */
+/** Adds the fixed test user when it is missing, through the user:add row writer. */
 async function ensureTestUser(): Promise<void> {
   assertTestDatabase();
-  const app = createApplication({
-    plugins: [RuntimePlugin(), DatabasePlugin({ type: 'drizzle', options: databaseOptions() })],
-  });
-  await app.start();
   try {
-    const users = app.services.get(CAPABILITIES.DATABASE).getRepository('users');
-    // A user who exists keeps the stored hash: a new one would end the sessions
-    // of a test file that runs at the same time.
-    if ((await users.findOne({ where: { email: EMAIL } })) !== null) return;
-    const passwordHash = await new PasswordHasher(createRuntimeServices()).hash(PASSWORD);
-    await users.create({ email: EMAIL, passwordHash });
+    await addUserRow(EMAIL, await new PasswordHasher(createRuntimeServices()).hash(PASSWORD));
   } catch (error) {
-    // Another test file added the user in the meantime.
+    // Another test file added the user in the meantime. The stored hash stays:
+    // replacing it would end the sessions a test file running at the same time holds.
     if (!(error instanceof DuplicateKeyError)) throw error;
-  } finally {
-    await app.stop();
   }
 }
 
@@ -754,7 +961,7 @@ export async function signIn(
  * depth the arm-insertion helper re-indents from. `app` is the constant the
  * callback's own call fills, so the reader runs later, per request.
  */
-export const AUTH_ARM_LITERAL = `{
+export const AUTH_ARM_LITERAL: string = `{
           signIn: {
             providers: [],
             // A deleted user or a changed password ends that user's sessions. It costs
@@ -768,7 +975,7 @@ export const AUTH_ARM_LITERAL = `{
  * The `pagePolicies` entry the command writes into the starter's
  * `reactRouter` arm: 20 sign-in posts per 15 minutes for each caller.
  */
-export const LOGIN_PAGE_POLICY_LITERAL = `'${LOGIN_PAGE_POLICY_KEY}': {
+export const LOGIN_PAGE_POLICY_LITERAL: string = `'${LOGIN_PAGE_POLICY_KEY}': {
   on: 'action',
   middleware: [rateLimitMiddleware({ policyName: 'login', windowMs: 15 * 60_000, max: 20 })],
 }`;

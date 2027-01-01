@@ -42,6 +42,7 @@ import {
   accountServiceFile,
   accountSessionStampFile,
   accountTokenFile,
+  addUserModuleFile,
   indexRouteFile,
   loginRouteFile,
   logoutRouteFile,
@@ -182,6 +183,7 @@ function renderedFiles(dialect: 'postgresql' | 'sqlite'): readonly {
     accountServiceFile(),
     accountSessionStampFile(),
     accountModuleIndexFile(),
+    addUserModuleFile('node'),
     loginRouteFile(),
     logoutRouteFile(),
     indexRouteFile(),
@@ -680,16 +682,22 @@ describe('setu add auth --sign-in', () => {
     expect(indexRouteFile().contents).toContain('userContext');
   });
 
-  it('rule 16: the test sign-in adds one fixed user through the project client, after the address check', () => {
+  it('rule 16: the test sign-in adds its fixed user through the shared row writer, after the address check', () => {
     const support = signInSupportFile().contents;
     expect(support).toContain(ASSERT_TEST_DATABASE);
+    // The row is written by the one function the user:add script calls too:
+    // the support file boots no application of its own.
     expect(support.indexOf('  assertTestDatabase();')).toBeLessThan(
-      support.indexOf('options: databaseOptions()'),
+      support.indexOf('addUserRow(EMAIL'),
     );
+    expect(support).toContain("from '../../src/modules/account/add-user.ts'");
+    expect(support).not.toContain('createApplication');
+    expect(support).not.toContain('databaseOptions()');
     expect(support).toContain('Its row stays in the test database');
     expect(support).toContain('instanceof DuplicateKeyError');
     expect(support).not.toContain('.update(');
-    expect(support).toMatch(/finally \{\s+await app\.stop\(\);/);
+    // The close on every path lives in the shared writer.
+    expect(addUserModuleFile('node').contents).toMatch(/finally \{\s+await app\.stop\(\);/);
   });
 
   it('rule 2: refuses a workspace root, an unreadable configuration, and an oversized one', async () => {
@@ -889,7 +897,7 @@ describe('setu add auth --sign-in', () => {
   it('renders every file for both dialects, and each one parses', () => {
     for (const dialect of ['postgresql', 'sqlite'] as const) {
       const files = renderedFiles(dialect);
-      expect(files.length).toBe(12);
+      expect(files.length).toBe(13);
       for (const file of files) {
         expect(file.contents.length, file.path).toBeGreaterThan(0);
         expect(parseDiagnostic(file.contents, file.path), file.path).toBeUndefined();

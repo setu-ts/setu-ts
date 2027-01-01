@@ -74,6 +74,7 @@ import { FULL_STACK_APP_FILES } from '../templates/full-stack-app-files.ts';
 import { renderRequireSignedIn, renderSignInSupport } from '../schematics/module-full-stack.ts';
 import {
   ACCOUNT_MODULE_DIR,
+  ADD_USER_SCRIPT_NAME,
   AUTH_ARM_LITERAL,
   INDEX_ROUTE_PATH,
   LOGIN_PAGE_POLICY_KEY,
@@ -91,12 +92,14 @@ import {
   accountServiceFile,
   accountSessionStampFile,
   accountTokenFile,
+  addUserModuleFile,
   indexRouteFile,
   loginRouteFile,
   logoutRouteFile,
   requireSignedInFile,
   requireUserServerFile,
   signInSupportFile,
+  userAddScriptCommand,
   userTableFile,
 } from '../templates/sign-in-files.ts';
 import { renderFunctionalModuleBarrel } from '../seams/modules.ts';
@@ -105,6 +108,8 @@ import { withRefreshedBriefs } from '../agents/refresh.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { planWorkspacePeers, withPeerDependencies } from '../utils/peer-dependencies.ts';
 import { readProjectText } from '../utils/env-planning.ts';
+import { readJsonManifest } from '../utils/manifest-reader.ts';
+import { envFileDeclaration } from '../diagnostics/env-declaration.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import {
   configOverCap,
@@ -334,6 +339,15 @@ export async function runAddSignIn(
   // template refusal above ends the run unless the configuration composes
   // the full-stack starter, so it is a string here.
   const source = config!;
+  // The dotenv files the `user:add` script loads: the ones the configuration
+  // declares, or the scaffold's default when that cannot be read.
+  const declaration = await envFileDeclaration(source, configPath);
+  const envPaths =
+    declaration.kind === 'paths'
+      ? declaration.paths
+      : declaration.kind === 'unreadable'
+        ? ['.env']
+        : [];
   const authEdited = withStarterOption(source, 'auth', AUTH_ARM_LITERAL, [
     { symbols: ['sessionStamp'], from: `./${SESSION_STAMP_PATH}` },
   ]);
@@ -363,6 +377,43 @@ export async function runAddSignIn(
   // The refusal above ends the run, so below this line the configuration was
   // editable.
   const editedConfig = configContents!;
+
+  // The `user:add` entry must say what this command writes: one that says
+  // anything else is the developer's, and is named instead of replaced. This
+  // is decided here, before anything is written.
+  const wantedScript = userAddScriptCommand(runtime, chosenDialect, envPaths);
+  const manifestFiles = runtime === 'deno' ? ['deno.json', 'deno.jsonc'] : ['package.json'];
+  const scriptKey = runtime === 'deno' ? ('tasks' as const) : ('scripts' as const);
+  let scriptFile: string | undefined;
+  let scriptRefusal: string | undefined;
+  for (const file of manifestFiles) {
+    const manifest = await readJsonManifest(deps.fs, joinPath(dir, file));
+    if (manifest.kind === 'unreadable') {
+      scriptRefusal =
+        `Cannot read ${escapeName(file)}: ${manifest.reason}. ` +
+        'Make it readable, then run this again.';
+      break;
+    }
+    if (manifest.kind === 'missing') continue;
+    scriptFile ??= file;
+    const entries = (manifest.value as Record<string, unknown> | null)?.[scriptKey];
+    const command =
+      entries !== null && typeof entries === 'object' && !Array.isArray(entries)
+        ? (entries as Record<string, unknown>)[ADD_USER_SCRIPT_NAME]
+        : undefined;
+    if (typeof command === 'string' && command !== wantedScript) {
+      scriptRefusal =
+        `${escapeName(file)} already has a ${ADD_USER_SCRIPT_NAME} ` +
+        `${runtime === 'deno' ? 'task' : 'script'} that says something else, so nothing was ` +
+        'written. Compare it with what this command writes, then run this again.';
+    }
+    break;
+  }
+  if (scriptRefusal !== undefined) {
+    deps.error(scriptRefusal);
+    return EXIT_ERROR;
+  }
+  scriptFile ??= manifestFiles[0]!;
 
   // The manifest pins: the added package, and every package the written
   // files import, on Node, Bun and Deno alike.
@@ -415,6 +466,19 @@ export async function runAddSignIn(
     );
     if (mergedPeers.added.length > 0 || mergedPeers.moved.length > 0) {
       updated = mergedPeers.contents;
+    }
+    // The `user:add` entry rides the same rewrite: one write per manifest,
+    // whatever changed. The check above already compared the existing entry.
+    if (target.file === scriptFile) {
+      const withScript = withUserAddEntry(updated ?? source, scriptKey, wantedScript);
+      if (withScript === null) {
+        deps.error(
+          `${escapeName(target.file)} has a ${scriptKey} section this command cannot edit, ` +
+            'so nothing was written.',
+        );
+        return EXIT_ERROR;
+      }
+      if (withScript !== undefined) updated = withScript;
     }
     if (updated === undefined) continue;
     pinned = true;
@@ -492,6 +556,7 @@ export async function runAddSignIn(
     accountServiceFile(),
     accountSessionStampFile(),
     accountModuleIndexFile(),
+    addUserModuleFile(runtime),
     {
       path: barrelRelPath,
       managed: true,
@@ -657,4 +722,39 @@ function withProperty(source: string, object: AstNode, property: string): string
     `${head}${comma}\n${' '.repeat(indent + 2)}${indentLines(property, indent + 2)},\n` +
     `${' '.repeat(indent)}${source.slice(close)}`
   );
+}
+
+/**
+ * Adds the `user:add` entry to the manifest's command map, keeping every
+ * existing entry and its order.
+ *
+ * @param source - The manifest text
+ * @param key - The section the entries live under: `scripts` or `tasks`
+ * @param command - The command line the entry records
+ * @returns The rewritten manifest, `undefined` when the entry already says the
+ *   wanted command, or `null` when the manifest is not a plain JSON object
+ *   this command can edit
+ */
+function withUserAddEntry(
+  source: string,
+  key: 'scripts' | 'tasks',
+  command: string,
+): string | null | undefined {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(source) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const section = parsed[key];
+  if (
+    section !== undefined &&
+    (section === null || typeof section !== 'object' || Array.isArray(section))
+  ) {
+    return null;
+  }
+  const entries = { ...((section ?? {}) as Record<string, unknown>) };
+  if (entries[ADD_USER_SCRIPT_NAME] === command) return undefined;
+  entries[ADD_USER_SCRIPT_NAME] = command;
+  return `${JSON.stringify({ ...parsed, [key]: entries }, null, 2)}\n`;
 }
