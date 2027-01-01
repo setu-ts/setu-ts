@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createToken } from '@setu-ts/common';
 
 import { Inject, Injectable, Optional } from '../../src/decorators/injection.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
@@ -95,6 +96,30 @@ describe('@Inject', () => {
       ) {}
     }
     expect([...metadataStore.ctorOptional(Required)]).toEqual([]);
+  });
+
+  it('refuses a class passed as a token, naming the class and the remedy', () => {
+    class SomeClass {}
+    expect(() => Inject(SomeClass as never)).toThrow(
+      'received the class SomeClass; pass a string or a token from createToken()',
+    );
+    expect(() => Optional(SomeClass as never)).toThrow(
+      'received the class SomeClass; pass a string or a token from createToken()',
+    );
+  });
+
+  it('accepts a string token and a token from createToken()', () => {
+    const token = createToken<string>('value');
+    @Inject('database', token, Optional('cache'))
+    class Consumer {
+      constructor(
+        readonly db: unknown,
+        readonly value: unknown,
+        readonly cache: unknown,
+      ) {}
+    }
+    expect(metadataStore.getService(Consumer)?.inject).toEqual(['database', token, 'cache']);
+    expect([...metadataStore.ctorOptional(Consumer)]).toEqual([2]);
   });
 
   it('the topmost @Inject wins when a class carries two', () => {

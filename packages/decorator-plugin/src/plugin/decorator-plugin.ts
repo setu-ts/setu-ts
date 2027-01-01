@@ -398,6 +398,28 @@ function effectiveOptional(
   return optional;
 }
 
+/** Whether the class text shows no constructor, so that the base class's one runs. */
+function inheritsConstructor(target: Constructor): boolean {
+  const source = Function.prototype.toString.call(target);
+  return target.length === 0 && source.startsWith('class') && !/\bconstructor\b/.test(source);
+}
+
+/**
+ * Warns when a class without `@Inject` inherits a constructor that takes
+ * parameters: nothing supplies them. Not a refusal, because the base class may
+ * accept `undefined`.
+ */
+function warnInheritedConstructor(ctx: IPluginContext, target: Constructor): void {
+  if (ctx.logger === undefined || metadataStore.getService(target)?.inject !== undefined) return;
+  const owner = constructorChain(target).find((link) => !inheritsConstructor(link));
+  if (owner === undefined || owner === target || owner.length === 0) return;
+  ctx.logger.warn('Inherited constructor takes parameters that will be undefined', {
+    class: className(target),
+    constructorOf: className(owner),
+    hint: 'Add @Inject(...) to the class.',
+  });
+}
+
 function assertConstructorTokens(target: Constructor, inject: ServiceMetadata['inject']): void {
   const named = inject?.length ?? 0;
   // An inherited list belongs to the constructor of the class that declares it.
@@ -703,7 +725,16 @@ function resolveClassInstance(
       );
     }
     if (!ctx.services.has(dependency)) {
-      if (optional.has(index)) return undefined;
+      if (optional.has(index)) {
+        if (listed?.has(dependency)) {
+          ctx.logger?.warn('Optional dependency is listed later and will be undefined', {
+            class: className(target),
+            dependency,
+            hint: 'List the service before the class, or register DiPlugin.',
+          });
+        }
+        return undefined;
+      }
       explainRegistryDependency(ctx, listed, target, token, dependency);
     }
     return ctx.services.get<object>(dependency);
@@ -836,6 +867,12 @@ function unsupportedReturnKind(value: unknown): string | undefined {
   if (value instanceof ArrayBuffer) return 'ArrayBuffer';
   if (value instanceof Blob) return 'Blob';
   if (value instanceof ReadableStream) return 'ReadableStream';
+  if (
+    typeof (value as { pipe?: unknown }).pipe === 'function' &&
+    ('_readableState' in value || typeof (value as { on?: unknown }).on === 'function')
+  ) {
+    return 'Node stream';
+  }
   return undefined;
 }
 
@@ -889,6 +926,11 @@ function createHandler(
       );
     }
     if (render === undefined) {
+      // The method already answered through `ctx.response`: keep that answer. The
+      // public response type does not declare `ended`.
+      if (result === undefined && (ctx.response as { readonly ended?: unknown }).ended === true) {
+        return { __handlerResult: true };
+      }
       // Nothing to serialize: an empty body, without a JSON media type. A
       // declared response still goes through `json()`, which checks it.
       if (result === undefined && !declaresResponse) return ctx.response.send();
@@ -1702,6 +1744,54 @@ function warnControllersWithoutMetadata(
   }
 }
 
+/**
+ * Warns once per decorated method of a listed controller that has guards,
+ * params, a schema, an HTTP code, response headers, a redirect, or OpenAPI
+ * data but no route binding: without a verb, none of it registers a route.
+ * Methods with an ingress decorator, methods whose merged record inherits a
+ * binding from a base class, and the class-position record are not warned.
+ */
+function warnDecoratedMethodsWithoutVerb(
+  ctx: IPluginContext,
+  controllers: readonly Constructor[],
+): void {
+  if (ctx.logger === undefined) {
+    return;
+  }
+  for (const target of controllers) {
+    if (!metadataStore.hasController(target)) {
+      continue;
+    }
+    const ingressHandlers = new Set(
+      metadataStore
+        .getIngress(target)
+        .filter((entry) => 'handler' in entry)
+        .map((entry) => entry.handler),
+    );
+    for (const [handler, meta] of metadataStore.getMethods(target)) {
+      if (
+        handler === CLASS_POSITION_KEY ||
+        meta.bindings.length > 0 ||
+        ingressHandlers.has(handler) ||
+        (meta.guards.length === 0 &&
+          meta.params.length === 0 &&
+          meta.schema === undefined &&
+          meta.httpCode === undefined &&
+          meta.responseHeaders === undefined &&
+          meta.redirect === undefined &&
+          meta.openapi === undefined)
+      ) {
+        continue;
+      }
+      ctx.logger.warn('Decorated method has no HTTP verb and registers no route', {
+        controller: className(target),
+        handler,
+        hint: 'Add @Get(), @Post() or another verb, or remove the decorators.',
+      });
+    }
+  }
+}
+
 /** Warns when declared handlers have no matching registration list. */
 function warnCrossFamilyMisregistration(
   ctx: IPluginContext,
@@ -1799,6 +1889,44 @@ function warnUnresolvableParameters(
 }
 
 /**
+ * Warns once for each `Param('<name>')` source whose name is in none of the
+ * method's full paths: it is always `undefined`. Methods with a `*` path are not
+ * checked, because a wildcard has a name of its own.
+ */
+function warnPathParametersNotInPath(
+  ctx: IPluginContext,
+  target: Constructor,
+  routes: readonly RouteMetadata[],
+  prefix: string,
+): void {
+  if (ctx.logger === undefined) return;
+  const seen = new Set<string>();
+  for (const route of routes) {
+    if (seen.has(route.handler)) continue;
+    seen.add(route.handler);
+    const paths = routes
+      .filter((other) => other.handler === route.handler)
+      .map((other) => joinPaths(prefix, other.path));
+    if (paths.some((path) => path.includes('*'))) continue;
+    const names = new Set(
+      paths
+        .flatMap((path) => path.split('/'))
+        .filter((segment) => segment.startsWith(':'))
+        .map((segment) => segment.slice(1).replace(/\?$/, '')),
+    );
+    for (const param of route.params) {
+      if (param.type !== 'param' || param.name === undefined || names.has(param.name)) continue;
+      ctx.logger.warn('Path parameter is not in the route path and will be undefined', {
+        controller: className(target),
+        handler: route.handler,
+        parameter: param.name,
+        path: paths.join(', '),
+      });
+    }
+  }
+}
+
+/**
  * Registers all routes for a controller: instantiates it, then for each
  * route metadata entry builds a {@linkcode RouteDefinition} (merging class-
  * and method-level middleware/schema) and registers it on the router.
@@ -1865,6 +1993,7 @@ function registerController(
   }
   if (resolveInstance === undefined) bindIfDecoratedInstance(instance, target, resolver);
   const routes = metadataStore.getRoutesFor(target);
+  warnPathParametersNotInPath(ctx, target, routes, ctrlMeta.path);
   const bindings = new Set<string>();
   const repeatedBindings = new Set<string>();
   for (const route of routes) {
@@ -2181,6 +2310,9 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
         ...(opts.services ?? []),
         ...discoveredServices,
       ]);
+      warnDecoratedMethodsWithoutVerb(ctx, controllers);
+      for (const target of new Set([...controllers, ...services]))
+        warnInheritedConstructor(ctx, target);
       const policies = dedup(opts.policies ?? []);
       warnCrossFamilyMisregistration(ctx, controllers, services, policies, ingress);
 

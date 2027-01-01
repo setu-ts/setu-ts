@@ -159,6 +159,49 @@ describe('two templates differing only in parameter names share one path item', 
   });
 });
 
+describe('an optional last parameter documents without the marker', () => {
+  it('documents /users/:id? as /users/{id} with a required parameter', () => {
+    const doc = generate([route('GET', '/users/:id?')]);
+    expect(pathsOf(doc)).toEqual(['/users/{id}']);
+    const full = doc.paths['/users/{id}'] as unknown as {
+      get?: { parameters?: readonly Record<string, unknown>[] };
+    };
+    expect(full.get?.parameters).toEqual([
+      {
+        name: 'id',
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+        description: 'Optional: the route also answers without it.',
+      },
+    ]);
+  });
+
+  it('shares one documented path with the required form and names both routes', () => {
+    const warnings: string[] = [];
+    const doc = generate([route('GET', '/users/:id?'), route('GET', '/users/:id')], {
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(pathsOf(doc)).toEqual(['/users/{id}']);
+    expect(Object.keys(operationsOf(doc, '/users/{id}'))).toEqual(['get']);
+    expect(operationsOf(doc, '/users/{id}').get?.operationId).toBe('get-users-by-id');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('left out');
+    expect(warnings[0]).toContain('/users/:id?');
+    expect(warnings[0]).toContain('/users/:id');
+  });
+
+  it('documents a parameter without the marker with no optional description', () => {
+    const doc = generate([route('GET', '/users/:id')]);
+    const full = doc.paths['/users/{id}'] as unknown as {
+      get?: { parameters?: readonly Record<string, unknown>[] };
+    };
+    expect(full.get?.parameters).toEqual([
+      { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+    ]);
+  });
+});
+
 describe('the merge holds in named and version documents', () => {
   const appWith = (routes: readonly RouteInfo[]): IApplication =>
     ({ router: { listRoutes: () => routes } }) as unknown as IApplication;

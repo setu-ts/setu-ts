@@ -141,6 +141,24 @@ export function parseSync(
   }
 }
 
+const MAX_MESSAGE_LENGTH = 500;
+
+/**
+ * A message longer than {@linkcode MAX_MESSAGE_LENGTH} characters, cut to its
+ * first {@linkcode MAX_MESSAGE_LENGTH} characters and marked with `…`. A cut
+ * never splits a surrogate pair: a high surrogate at the cut backs off by one.
+ *
+ * @param message - The validator's message
+ * @returns The message, cut when it is longer than the bound
+ */
+function boundMessage(message: string): string {
+  if (message.length <= MAX_MESSAGE_LENGTH) return message;
+  let end = MAX_MESSAGE_LENGTH;
+  const last = message.charCodeAt(MAX_MESSAGE_LENGTH - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end = MAX_MESSAGE_LENGTH - 1;
+  return `${message.slice(0, end)}…`;
+}
+
 /**
  * Map one validator issue onto the framework-standard {@link ValidationIssue}
  * shape. Shared by `validate` and `validateAsync`.
@@ -152,7 +170,7 @@ export function parseSync(
 export function toValidationIssue(issue: SafeParseIssue): ValidationIssue {
   return {
     path: issue.path?.join('.') ?? '',
-    message: issue.message,
+    message: boundMessage(issue.message),
     ...(issue.code !== undefined && { code: issue.code }),
   };
 }

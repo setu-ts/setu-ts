@@ -23,6 +23,11 @@ export interface ValidationFinding {
   readonly kind: 'missing' | 'cycle' | 'captive';
   readonly token: ContainerToken;
   readonly path: readonly ContainerToken[];
+  /**
+   * Display labels parallel to `path`, naming a `useClass` provider's class
+   * beside its token. Present only on cycle findings.
+   */
+  readonly labels?: readonly string[];
 }
 
 /**
@@ -49,7 +54,7 @@ export class ContainerValidationError extends Error {
       findings
         .map(
           (f) =>
-            `${f.kind}: ${f.path.map(tokenName).join(' → ')}${f.kind === 'missing' ? ' (No provider registered)' : ''}${f.kind === 'captive' ? '; use @Params(Service(...)) for request services' : ''}`,
+            `${f.kind}: ${(f.labels ?? f.path.map(tokenName)).join(' → ')}${f.kind === 'missing' ? ' (No provider registered)' : ''}${f.kind === 'captive' ? '; use @Params(Service(...)) for request services' : ''}${f.kind === 'cycle' ? '. Break the circle: move the shared part into a third provider.' : ''}`,
         )
         .join('\n'),
     );

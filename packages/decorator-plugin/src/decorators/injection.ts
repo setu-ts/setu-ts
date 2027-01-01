@@ -29,13 +29,16 @@ export interface InjectableOptions {
   readonly token?: string;
 }
 
+/** A `createToken()` token. A class has a `name` too, so its `prototype` is refused. */
+type TypedToken = InjectionToken<unknown> & { readonly prototype?: never };
+
 /**
  * A constructor dependency: a string token, a token from `createToken()`, or a token wrapped by
  * {@linkcode Optional}.
  *
  * @since 0.2.0
  */
-export type InjectToken = string | InjectionToken<unknown> | OptionalToken;
+export type InjectToken = string | TypedToken | OptionalToken;
 
 /**
  * A token marked optional by {@linkcode Optional}.
@@ -148,17 +151,20 @@ export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
  * ```
  * @since 0.2.0
  */
-export function Optional(token: string | InjectionToken<unknown>): OptionalToken {
+export function Optional(token: string | TypedToken): OptionalToken {
   return { token: checkedToken('token', token), optional: true };
 }
 
-function checkedToken(
-  label: string,
-  token: string | InjectionToken<unknown>,
-): string | InjectionToken<unknown> {
+function checkedToken(label: string, token: unknown): string | InjectionToken<unknown> {
+  if (typeof token === 'function') {
+    throw new TypeError(
+      `${label}: received the class ${token.name === '' ? '(anonymous)' : token.name}; ` +
+        'pass a string or a token from createToken()',
+    );
+  }
   if (typeof token === 'object' && token !== null && 'name' in token) {
     checks.required.text(`${label}.name`, token.name);
-    return token;
+    return token as InjectionToken<unknown>;
   }
   return checks.required.text(label, token);
 }

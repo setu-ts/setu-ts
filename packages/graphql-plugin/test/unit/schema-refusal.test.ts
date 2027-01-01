@@ -42,9 +42,12 @@ async function refusalSchema(): Promise<{
     type Query {
       a(n: Int): String
       d(d: D): String
+      ds(d: D!): String
       g(g: D): String
       c(c: Color): String
       w(w: W): String
+      double(n: Int!): String
+      defaulted(n: Int! = 1): String
       boom: String!
       deep: Deep
     }
@@ -196,6 +199,108 @@ describe('a value the schema refuses', () => {
     expect(outcome.result.errors?.[0]?.extensions).toEqual({ code: 'BAD_USER_INPUT' });
   });
 
+  it('explains a null argument for a non-null argument, and writes no internal log', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({
+      query: 'query($n: Int = 1) { double(n: $n) }',
+      variables: { n: null },
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.result.data).toEqual({ double: null });
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Argument "n" of non-null type "Int!" must not be null.',
+        locations: [{ line: 1, column: 32 }],
+        path: ['double'],
+        extensions: { code: 'BAD_USER_INPUT' },
+      },
+    ]);
+    expect(logs).toEqual([]);
+  });
+
+  it('explains a null argument when the argument has its own default', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({
+      query: 'query($n: Int) { defaulted(n: $n) }',
+      variables: { n: null },
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.result.data).toEqual({ defaulted: null });
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Argument "n" of non-null type "Int!" must not be null.',
+        locations: [{ line: 1, column: 31 }],
+        path: ['defaulted'],
+        extensions: { code: 'BAD_USER_INPUT' },
+      },
+    ]);
+    expect(logs).toEqual([]);
+  });
+
+  it('explains a null @include argument below the root, and writes no internal log', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const deep = (
+      built.schema.getQueryType() as unknown as {
+        getFields: () => Record<string, { resolve: unknown }>;
+      }
+    ).getFields().deep;
+    deep.resolve = () => ({});
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({
+      query: 'query($b: Boolean = true) { deep { leaf @include(if: $b) } }',
+      variables: { b: null },
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.result.data).toEqual({ deep: null });
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Argument "if" of non-null type "Boolean!" must not be null.',
+        locations: [{ line: 1, column: 54 }],
+        path: ['deep'],
+        extensions: { code: 'BAD_USER_INPUT' },
+      },
+    ]);
+    expect(logs).toEqual([]);
+  });
+
   it('strips a scalar parseValue plain Error from the message', async () => {
     const built = await refusalSchema();
     if (!built) return;
@@ -291,6 +396,35 @@ describe('a value the schema refuses', () => {
       }
       expect(chain).toContain(thrown);
     }
+  });
+
+  it('shows no secret a scalar threw for a non-null argument, and logs it', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const scalar = built.schema.getType('D') as {
+      parseLiteral?: () => unknown;
+    };
+    scalar.parseLiteral = () => {
+      throw new Error('scalar secret');
+    };
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({ query: '{ ds(d: "z") }' });
+
+    expect(outcome.status).toBe(400);
+    expect(outcome.result.errors?.[0]?.message).toBe('Expected value of type "D!", found "z"');
+    expect(outcome.result.errors?.[0]?.extensions).toEqual({ code: 'GRAPHQL_VALIDATION_FAILED' });
+    expect(JSON.stringify(outcome.result)).not.toContain('scalar secret');
+    expect(logs).toEqual(['Internal GraphQL error']);
   });
 
   it('keeps a scalar GraphQLError message whole', async () => {
@@ -663,6 +797,110 @@ describe('errors from application code stay masked', () => {
         extensions: { code: 'INTERNAL_SERVER_ERROR' },
       });
     }
+  });
+
+  it('masks a resolver Error whose message looks like an argument refusal', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const field = (
+      built.schema.getQueryType() as unknown as {
+        getFields: () => Record<string, { resolve: unknown }>;
+      }
+    ).getFields().a;
+    field.resolve = () => {
+      throw new Error('Argument "x" secret');
+    };
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({ query: '{ a }' });
+
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Internal server error',
+        path: ['a'],
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+    ]);
+    expect(JSON.stringify(outcome.result)).not.toContain('secret');
+    expect(logs).toEqual(['Internal GraphQL error']);
+  });
+
+  it('masks a resolver GraphQLError without nodes whose message looks like an argument refusal', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const field = (
+      built.schema.getQueryType() as unknown as {
+        getFields: () => Record<string, { resolve: unknown }>;
+      }
+    ).getFields().a;
+    field.resolve = () => {
+      throw new built.graphql.GraphQLError('Argument "x" secret');
+    };
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({ query: '{ a }' });
+
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Internal server error',
+        path: ['a'],
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+    ]);
+    expect(JSON.stringify(outcome.result)).not.toContain('secret');
+    expect(logs).toEqual(['Internal GraphQL error']);
+  });
+
+  it('masks a non-null field that returns null', async () => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const field = (
+      built.schema.getQueryType() as unknown as {
+        getFields: () => Record<string, { resolve: unknown }>;
+      }
+    ).getFields().boom;
+    field.resolve = () => null;
+    const logs: string[] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (message) => logs.push(message) },
+    });
+
+    const outcome = await service.execute({ query: '{ boom }' });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.result.data).toBeNull();
+    expect(outcome.result.errors).toEqual([
+      {
+        message: 'Internal server error',
+        path: ['boom'],
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+    ]);
+    expect(logs).toEqual(['Internal GraphQL error']);
   });
 
   it('masks a buildContext throw on the WebSocket transport', async () => {

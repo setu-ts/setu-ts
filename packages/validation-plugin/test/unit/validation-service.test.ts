@@ -360,3 +360,55 @@ describe('ValidationService — asynchronous rules', () => {
     expect(result).toEqual({ success: true, value: 'ok:x' });
   });
 });
+
+describe('ValidationService — issue messages are bounded', () => {
+  const service = new ValidationService(defaultFormatter);
+
+  it('cuts the message listing 2000 unknown keys to 500 characters plus an ellipsis', () => {
+    const body: Record<string, string> = { name: 'Alice' };
+    for (let i = 0; i < 2000; i++) body[`k${i}`] = 'v';
+    const full = `Unrecognized keys: ${Array.from({ length: 2000 }, (_, i) => `"k${i}"`).join(', ')}`;
+    const result = service.validate(z.strictObject({ name: z.string() }), body);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toHaveLength(1);
+      expect(result.error[0]!.message).toBe(`${full.slice(0, 500)}…`);
+      expect(result.error[0]!.message.length).toBe(501);
+    }
+  });
+
+  it('keeps a message of exactly 500 characters unchanged', () => {
+    const message = 'x'.repeat(500);
+    const schema = createFakeSchema({
+      success: false,
+      issues: [{ path: ['name'], message, code: 'custom' }],
+    });
+    const result = service.validate(schema, {});
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toEqual([{ path: 'name', message, code: 'custom' }]);
+    }
+  });
+
+  it('keeps a normal message unchanged', () => {
+    const schema = createFakeSchema({
+      success: false,
+      issues: [{ path: ['name'], message: 'Required', code: 'invalid_type' }],
+    });
+    const result = service.validate(schema, {});
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error).toEqual([{ path: 'name', message: 'Required', code: 'invalid_type' }]);
+    }
+  });
+
+  it('does not cut inside a surrogate pair at the bound', () => {
+    const message = `${'a'.repeat(499)}😀${'b'.repeat(10)}`;
+    const schema = createFakeSchema({ success: false, issues: [{ message }] });
+    const result = service.validate(schema, {});
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error[0]!.message).toBe(`${'a'.repeat(499)}…`);
+    }
+  });
+});
