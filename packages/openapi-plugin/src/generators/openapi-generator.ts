@@ -221,6 +221,11 @@ function pathItemShape(path: string): string {
     .join('/');
 }
 
+/** How many segments of a route pattern are `:name` parameters. */
+function namedParts(path: string): number {
+  return path.split('/').filter((segment) => segment.startsWith(':')).length;
+}
+
 /**
  * Renames a merged operation's path parameters to the first template's names,
  * by position: the k-th path parameter takes the k-th name and keeps its own
@@ -1295,6 +1300,18 @@ export class OpenApiGenerator {
       // The first route of each documented path, by the path without its
       // parameter names: OpenAPI forbids two paths that differ only in those.
       const pathOwners = new Map<string, { readonly path: string; readonly registered: string }>();
+      // Two patterns can be documented as the same path: `/files/*` and
+      // `/files/:wildcard`, or a literal `/p/{x}` and `/p/:x`. The router
+      // answers with the one that has more `:name` parts, so that one is shown.
+      const answering = new Map<string, string>();
+      for (const route of routes) {
+        if (this.#isExcluded(route)) continue;
+        const key = `${route.method} ${this.#convertPath(route.path)}`;
+        const shown = answering.get(key);
+        if (shown === undefined || namedParts(route.path) > namedParts(shown)) {
+          answering.set(key, route.path);
+        }
+      }
       for (const route of routes) {
         // Excluded paths are dropped for every method registered on them. The
         // plugin's own `/docs` and `/openapi.json` arrive here pre-excluded, so
@@ -1328,6 +1345,15 @@ export class OpenApiGenerator {
             }
           }
           const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
+          const shown = answering.get(`${route.method} ${openApiPath}`);
+          if (shown !== undefined && namedParts(shown) > namedParts(route.path)) {
+            this.#warn(
+              `${method.toUpperCase()} of the path ${JSON.stringify(openApiPath)} is documented by ` +
+                `the route ${JSON.stringify(shown)}, which answers it, so the ` +
+                `${method.toUpperCase()} operation of ${JSON.stringify(route.path)} is left out.`,
+            );
+            continue;
+          }
           // Another pattern can already be documented here: one that joined this
           // path, or `/files/:wildcard` beside `/files/*`. The first one stays.
           if (item[method] !== undefined) {

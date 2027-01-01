@@ -108,7 +108,7 @@ describe('two templates differing only in parameter names share one path item', 
 
   it.each([
     [['GET /users/:id', 'POST /users/:userId', 'POST /users/:id'], '/users/{id}', 'post'],
-    [['GET /files/*', 'GET /files/:wildcard'], '/files/{wildcard}', 'get'],
+    [['GET /files/:wildcard', 'GET /files/*'], '/files/{wildcard}', 'get'],
   ] as const)('keeps the first operation of %j', (routes, path, method) => {
     const warnings: string[] = [];
     const list = routes.map((entry) => {
@@ -121,6 +121,22 @@ describe('two templates differing only in parameter names share one path item', 
     expect(operationsOf(doc, path)[method]).toEqual(operationsOf(first, path)[method]);
     expect(warnings.at(-1)).toContain('is left out');
     expect(warnings.at(-1)).toContain(routes.at(-1)!.split(' ')[1]);
+  });
+
+  it.each([
+    ['/files/*', '/files/:wildcard', '/files/{wildcard}'],
+    ['/p/{x}', '/p/:x', '/p/{x}'],
+  ])('documents the route that answers: %s before %s', (left, answering, path) => {
+    const warnings: string[] = [];
+    const doc = generate([route('GET', left), route('GET', answering)], {
+      onWarning: (message) => warnings.push(message),
+    });
+    const alone = generate([route('GET', answering)]);
+    expect(pathsOf(doc)).toEqual([path]);
+    expect(operationsOf(doc, path).get).toEqual(operationsOf(alone, path).get);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`GET operation of "${left}" is left out`);
+    expect(warnings[0]).toContain(`the route "${answering}", which answers it`);
   });
 
   it('takes the template of whichever route registered first', () => {

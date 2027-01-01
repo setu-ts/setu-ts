@@ -577,7 +577,8 @@ publish or format it has nowhere to go.
   the same rule.
 - Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
 - A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
-  sends nothing.
+  sends nothing. A comma inside a joined value looks like a separator, so let the name repeat
+  (`explode: true`) for such values.
 - `$ref`s to shared parameters, request bodies and responses are read.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
