@@ -182,6 +182,10 @@ cannot open `/graphql/ws` with the user's cookies (`403`), while the app's own p
 clients connect as before. List a separate front-end origin in
 `WebSocketPlugin({ allowedOrigins })`.
 
+The GraphQL WebSocket route itself does not require Redis. If the application configures a Redis
+backplane or Redis Streams broker, startup still needs that transport to connect; for a local test,
+configure the in-process transport instead.
+
 The SSE route takes the same requests as the HTTP one: a `POST` body must be `application/json`
 (else a buffered `415`), and a mutation over `GET` is a buffered `405` with `Allow: POST`. Both are
 answered before any stream opens; GraphQL request errors (parse, validation) still arrive inside the

@@ -12,6 +12,8 @@ import { watchConsulService } from './consul-watch.ts';
 import { instanceUrl } from '../url/instance-url.ts';
 import { headerSafeToken } from '../http/header-token.ts';
 
+const CONSUL_AGENT_TIMEOUT_MS = 2000;
+
 /** One entry of `GET /v1/health/service/:service`. */
 interface ConsulHealthEntry {
   readonly Node?: { readonly Address?: string };
@@ -181,10 +183,12 @@ export class ConsulProvider implements DiscoveryProvider {
       const response = await withDeadline(
         (signal) => this.#http.request(`${this.#base}/v1/status/leader`, { signal }),
         {
-          timeoutMs: 2000,
+          timeoutMs: CONSUL_AGENT_TIMEOUT_MS,
           timing: resolveProbeTiming(this.#runtime),
           onTimeout: () =>
-            new Error('The Consul agent did not answer the reachability probe within 2000 ms'),
+            new Error(
+              `The Consul agent did not answer the reachability probe within ${CONSUL_AGENT_TIMEOUT_MS} ms`,
+            ),
         },
       );
       return response.ok;
@@ -246,14 +250,10 @@ export class ConsulProvider implements DiscoveryProvider {
       };
     }
 
-    const response = await this.#http.request(`${this.#base}/v1/agent/service/register`, {
-      method: 'PUT',
+    await this.#writeRegistration('register', 'registration', {
       headers: { ...this.headers(), 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!response.ok) {
-      throw new Error(`Consul registration failed with HTTP ${response.status}`);
-    }
   }
 
   /**
@@ -263,12 +263,28 @@ export class ConsulProvider implements DiscoveryProvider {
    */
   async deregisterSelf(registration: SelfRegistration): Promise<void> {
     const id = encodeURIComponent(this.selfId(registration));
-    const response = await this.#http.request(`${this.#base}/v1/agent/service/deregister/${id}`, {
-      method: 'PUT',
+    await this.#writeRegistration(`deregister/${id}`, 'deregistration', {
       headers: this.headers(),
     });
+  }
+
+  async #writeRegistration(path: string, action: string, init: RequestInit): Promise<void> {
+    const response = await withDeadline(
+      (signal) =>
+        this.#http.request(`${this.#base}/v1/agent/service/${path}`, {
+          ...init,
+          method: 'PUT',
+          signal,
+        }),
+      {
+        timeoutMs: CONSUL_AGENT_TIMEOUT_MS,
+        timing: resolveProbeTiming(this.#runtime),
+        onTimeout: () =>
+          new Error(`Consul ${action} did not finish within ${CONSUL_AGENT_TIMEOUT_MS} ms`),
+      },
+    );
     if (!response.ok) {
-      throw new Error(`Consul deregistration failed with HTTP ${response.status}`);
+      throw new Error(`Consul ${action} failed with HTTP ${response.status}`);
     }
   }
 

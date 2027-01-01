@@ -1339,7 +1339,7 @@ export class RedisQueue implements QueueAdapter {
       // The id completes the record key, so an id that carries a `:` can make
       // the key land inside another name's key space. Such a read is refused
       // here, without asking Redis.
-      if (id.includes(':')) return null;
+      if (typeof id !== 'string' || id.includes(':')) return null;
       const flat = (await evaluate.call(
         client,
         GET_RECORD_SCRIPT,

@@ -20,7 +20,10 @@ pnpm add @setu-ts/agent-runs-plugin @setu-ts/database-plugin @setu-ts/idempotenc
 
 This complete route composition accepts a model chosen by the application. Replace the memory
 database with a persistent database and provision the four run entities before production use.
-Authenticate and resolve the tenant before these routes; identity comes from the server context.
+Authenticate and resolve the tenant before these routes; identity comes from the server context. The
+example disables scheduled idempotency purging. In production, register `SchedulerPlugin()` and omit
+`purge: { schedule: false }`, or call `purgeTransactional()` on `IIdempotencyService`
+(`CAPABILITIES.IDEMPOTENCY`) periodically from one maintenance runner.
 
 ```ts
 import { createApplication } from '@setu-ts/kernel';

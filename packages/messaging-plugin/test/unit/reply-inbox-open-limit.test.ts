@@ -237,7 +237,7 @@ describe('a reply inbox whose open never settles', () => {
   );
 });
 
-it('carries no status hint when Service Bus refuses the subscription', async () => {
+it('reports gateway timeout when Service Bus refuses the subscription', async () => {
   const clock = clockRuntime();
   const { transport } = serviceBusTransport();
   vi.mocked(transport.createSubscription).mockRejectedValueOnce(new Error('Manage required'));
@@ -246,7 +246,7 @@ it('carries no status hint when Service Bus refuses the subscription', async () 
   try {
     const error = await broker.request('price', {}).catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
-    expect(httpStatusHintOf(error)).toBeUndefined();
+    expect(httpStatusHintOf(error)?.status).toBe(504);
     expect(transport.send).not.toHaveBeenCalled();
   } finally {
     await clock.finish(broker.disconnect());

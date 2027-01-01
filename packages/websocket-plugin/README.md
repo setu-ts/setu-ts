@@ -376,6 +376,9 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   handled, then after `onClose`. While `onOpen` runs, such messages stay in memory and
   `maxConnections` does not limit them: give a slow `onOpen` a time limit, or lower
   `maxMessageBytes`.
+- **Asynchronous message handlers can overlap.** The dispatcher does not wait for one message's
+  handler to finish before starting the next. If replies must finish in order, serialize the work
+  for each connection in your handler.
 - **A failed `onOpen` closes the connection** with `1011`, after the error reached `onError` or the
   log. To keep the connection open, catch the error inside `onOpen`.
 - **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
@@ -455,6 +458,10 @@ createApplication({
 `transport: 'memory'` — a real bus, but a _single-process_ one. Registering it bare silences the
 startup notice described below without fanning anything out. Use `'redis'`, or `'messaging'` to
 reuse whichever broker `MessagingPlugin` already registered.
+
+With a configured Redis backplane, startup waits for the transport to connect and subscribe; it does
+not fall back to local rooms if Redis is unavailable. For a single-process test or local development
+without Redis, omit the backplane or explicitly use `transport: 'memory'`.
 
 Rooms now fan out across every replica sharing that transport, including
 `RoomBroadcastOptions.except` — connection ids are UUIDs, so the exclusion is honored cluster-wide.

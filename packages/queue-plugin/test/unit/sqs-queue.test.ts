@@ -43,6 +43,27 @@ describe('the queues SqsQueue refuses at construction', () => {
   });
 
   it.each([
+    'https://sqs/1/work/',
+    'https://user:password@sqs/1/work',
+    'HTTPS://SQS:443/1/work',
+    'https://sqs/1/work?client=report',
+  ])('refuses two names on the same queue even when the second URL is %s', (url) => {
+    expect(build({ mail: 'https://sqs/1/work', report: url })).toThrow('the same queue URL');
+  });
+
+  it('detects FIFO from the queue name rather than the URL suffix', () => {
+    expect(build({ mail: 'https://sqs/1/mail.fifo/?client=mail' })).toThrow('is a FIFO queue');
+    expect(build({ mail: 'https://sqs/1/mail?client=mail.fifo' })).not.toThrow();
+  });
+
+  it('accepts distinct queues and distinct hostnames', () => {
+    expect(build({ mail: 'https://sqs/1/mail', report: 'https://sqs/1/report' })).not.toThrow();
+    expect(
+      build({ mail: 'http://localhost/1/mail', report: 'http://127.0.0.1/1/mail' }),
+    ).not.toThrow();
+  });
+
+  it.each([
     ['queues', { mail: 'https://sqs/1/mail.fifo' }, undefined],
     ['deadLetterQueues', { mail: 'https://sqs/1/mail' }, { mail: 'https://sqs/1/dead.fifo' }],
   ])('a FIFO queue in %s', (option, queues, dead) => {
@@ -57,7 +78,7 @@ describe('the queues SqsQueue refuses at construction', () => {
     const messages = [
       build({ a: url, b: url }),
       build({ a: `${url}.fifo` }),
-      build({ a: 'https://sqs/1/a' }, { a: `${url}?key=planted-secret.fifo` }),
+      build({ a: 'https://sqs/1/a' }, { a: `${url}.fifo?key=planted-secret` }),
     ].map((make) => {
       try {
         make();
