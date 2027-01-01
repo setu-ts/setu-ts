@@ -1244,7 +1244,7 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
   return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
     const server = await startTestServer();
     // The records this test creates; the clean-up below deletes them.
-    const created: { readonly id: string; readonly cookie: string }[] = [];
+    const created: { readonly id: string; readonly session: PageSession }[] = [];
     try {
       const session = await signedInSession(server.baseUrl);
       const headers = {
@@ -1264,7 +1264,7 @@ ${t.uniqueLine}${t.dataLine}${t.editLine}${beforeRead}      const page = await f
       );
       await createdResponse.text();
 ${pageDataRead('loaded')}      const record = ${finderOf('loaded', t.display)};
-      if (record !== undefined) created.push({ id: record.id, cookie: session.cookie });
+      if (record !== undefined) created.push({ id: record.id, session });
       ${eq('createdResponse.status', '303')}
       ${eq("createdResponse.headers.get('location')", `'/${names.kebab}'`)}
       if (record === undefined) throw new Error('The created record is missing from the list.');
@@ -1300,7 +1300,7 @@ ${t.unique ? '' : '      known.add(record.id);\n'}      const detail = await fet
       });
       ${eq('reread.status', '200')}
       ${eq(`(await reread.text()).includes(${t.editedDisplay})`, 'true')}
-      const missing = await fetch(server.baseUrl + '/${names.kebab}/no-such-record', {
+      const missing = await fetch(server.baseUrl + '/${names.kebab}/' + crypto.randomUUID(), {
         headers: { cookie: session.cookie },
       });
       ${eq('missing.status', '404')}
@@ -1331,17 +1331,15 @@ ${afterUnsigned}      // React Router targets the index route's <Form> through .
       });
       await data.text();
 ${pageDataRead('dataLoaded')}      const dataRecord = ${finderOf('dataLoaded', t.dataDisplay)};
-      if (dataRecord !== undefined) created.push({ id: dataRecord.id, cookie: session.cookie });
+      if (dataRecord !== undefined) created.push({ id: dataRecord.id, session });
       ${eq('data.status < 400', 'true')}
       ${eq('dataRecord !== undefined', 'true')}
     } finally {
       // A failed clean-up is printed, not thrown: it must not hide the test's own error.
-      for (const { id, cookie } of created) {
+      for (const { id, session } of created) {
         try {
-          const path = '/${names.kebab}/' + id;
-          const recordPage = await fetch(server.baseUrl + path, { headers: { cookie } });
-          const html = await recordPage.text();
-          const deleted = await submitForm(server.baseUrl, path, html, {}, { cookie });
+          const path = '/${names.kebab}/' + id + '?index';
+          const deleted = await postForm(server.baseUrl, path, {}, session);
           await deleted.text();
           if (deleted.status !== 303) {
             console.error('Could not delete the test record ' + id + ': ' + deleted.status);
@@ -1673,7 +1671,7 @@ describe('${names.kebab} module', () => {
   return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 import { anonymousSession, signedInSession } from '../../../test/support/session.ts';
-${page ? "import { pageData, submitForm } from '../../../test/support/pages.ts';\n" : ''}
+${page ? "import { pageData, type PageSession, postForm, submitForm } from '../../../test/support/pages.ts';\n" : ''}
 describe('${names.kebab} e2e', () => {
 ${[...(page ? [pageCase(names, eq, fields)] : []), ...(api ? [apiCase(base, eq, fields)] : [])].join('')}});
 `;

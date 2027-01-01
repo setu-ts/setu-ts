@@ -1534,6 +1534,8 @@ await app.stop();
             if (target === 'deno') {
               const formatted = await denoRun(project, ['fmt', '--check']);
               expect(formatted.code, formatted.output).toBe(0);
+              const linted = await denoRun(project, ['lint']);
+              expect(linted.code, linted.output).toBe(0);
             }
             const install = await runIn(
               project,

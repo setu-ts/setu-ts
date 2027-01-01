@@ -43,7 +43,8 @@ export const deletePolicy: PagePolicy = {
 `requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
 With the template's placeholder sign-in it refuses everyone.
 
-To take deleting out, remove the delete form and the delete action from `<name>.$id._index.tsx`.
+To take deleting out, edit `<name>.$id._index.tsx`: remove the delete form, the `action`, and the
+`useActionData` result with its alert.
 
 ## Forms: an action and `pageAction`
 

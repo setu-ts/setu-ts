@@ -684,7 +684,7 @@ describe('generated page test', () => {
     const files = generateFullStackModule(deriveNames('articles'), { runtime: 'node', page: true });
     const test = byPath(files, 'src/modules/articles/articles.e2e.test.ts');
     expect(test).toContain(
-      "import { pageData, submitForm } from '../../../test/support/pages.ts';",
+      "import { pageData, type PageSession, postForm, submitForm } from '../../../test/support/pages.ts';",
     );
     expect(test).toContain('const page = await fetch(server.baseUrl');
     expect(test).toContain(
@@ -695,20 +695,19 @@ describe('generated page test', () => {
       `/data-list="articles"[^>]*>([\\s\\S]*?)<\\/table>/.exec(html)?.[1] ?? ''`,
     );
     expect(test).toContain("list.includes('>' + unique + '</a>')");
-    expect(test).not.toContain('postForm(');
+    // Only the clean-up posts past the form; what the test checks goes through it.
+    expect(test.split('postForm(')).toHaveLength(2);
     expect(test).not.toContain("(await read.text()).includes('Example')");
     // The record is opened by the id the value lookup found, and every record
-    // is deleted through its delete form, even when an assertion fails.
+    // is deleted through its page's action, even when an assertion fails.
     expect(test).toContain(
       'const record = loaded.items.find((item) => String(item.name) === unique);',
     );
     expect(test).toContain('const detail = await fetch(server.baseUrl');
     expect(test).toContain("'/articles/' + record.id + '/edit'");
     expect(test).toContain('missing.status, 404');
-    expect(test).toContain('for (const { id, cookie } of created)');
-    expect(test).toContain(
-      'const deleted = await submitForm(server.baseUrl, path, html, {}, { cookie });',
-    );
+    expect(test).toContain('for (const { id, session } of created)');
+    expect(test).toContain('const deleted = await postForm(server.baseUrl, path, {}, session);');
   });
 
   it('checks the refusal inside role="alert", not anywhere in the page', () => {

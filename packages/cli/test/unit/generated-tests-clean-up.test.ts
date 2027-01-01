@@ -24,7 +24,8 @@ function fieldsOf(spec: string): readonly Field[] {
 interface Answers {
   readonly create?: number;
   readonly read?: number;
-  readonly delete?: number;
+  /** `'throws'` rejects the DELETE request itself. */
+  readonly delete?: number | 'throws';
 }
 
 /** A module's API over a `Map`; a status in `answers` replaces that call's own answer. */
@@ -42,6 +43,7 @@ function memoryApi(answers: Answers) {
       return { status: 201, body: record };
     }
     if (method === 'DELETE') {
+      if (answers.delete === 'throws') throw new Error('connection refused');
       if (answers.delete !== undefined) return { status: answers.delete, body: {} };
       return { status: records.delete(id) ? 204 : 404, body: null };
     }
@@ -59,14 +61,17 @@ async function runCase(
   title: string,
   api: ReturnType<typeof memoryApi>,
 ): Promise<unknown> {
-  vi.stubGlobal('fetch', (url: string, init: RequestInit = {}) => {
-    const { status, body } = api.call(init.method ?? 'GET', new URL(url).pathname, init.body);
-    return Promise.resolve(new Response(body === null ? null : JSON.stringify(body), { status }));
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    const { status, body } = await api.call(init.method ?? 'GET', new URL(url).pathname, init.body);
+    return new Response(body === null ? null : JSON.stringify(body), { status });
   });
-  vi.stubGlobal('injectRequest', (request: { method: string; url: string; body?: unknown }) => {
-    const { status, body } = api.call(request.method, request.url, request.body);
-    return Promise.resolve({ statusCode: status, json: () => body });
-  });
+  vi.stubGlobal(
+    'injectRequest',
+    async (request: { method: string; url: string; body?: unknown }) => {
+      const { status, body } = await api.call(request.method, request.url, request.body);
+      return { statusCode: status, json: () => body };
+    },
+  );
   const { code } = await transform(
     `import assert from 'node:assert';
 const cases = {};
@@ -139,6 +144,18 @@ describe('generated tests clean up what they create', () => {
       expect(String(error)).toContain('503');
       expect(printed).toHaveBeenCalledTimes(1);
       expect(printed.mock.calls[0]?.[0]).toBe('Could not delete the test record record-1: 500');
+    },
+  );
+
+  it.each(TESTS)(
+    '%s prints a delete that never answered and keeps its own error',
+    async (_l, title, source) => {
+      const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const error = await runCase(source, title, memoryApi({ read: 503, delete: 'throws' }));
+      expect(String(error)).toContain('503');
+      expect(printed).toHaveBeenCalledTimes(1);
+      expect(printed.mock.calls[0]?.[0]).toBe('Could not delete the test record record-1.');
+      expect(String(printed.mock.calls[0]?.[1])).toContain('connection refused');
     },
   );
 

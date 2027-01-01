@@ -132,7 +132,6 @@ export function recordPage(names: DerivedNames, fields?: readonly Field[]): stri
   const formAction = own.local('formAction', 'pageFormAction');
   const recordId = own.local('id', 'recordId');
   const csrfToken = own.local('csrfToken', 'pageCsrfToken');
-  const windowGlobal = own.global('window');
   // The shorthand form is what both formatters collapse `key: key` to.
   const recordBinding = record === 'record' ? 'record' : `record: ${record}`;
   const csrfBinding = csrfToken === 'csrfToken' ? 'csrfToken' : `csrfToken: ${csrfToken}`;
@@ -166,7 +165,7 @@ ${loadSignature(AppLoadContext)} {
   if (${record} === undefined) {
     throw ${NOT_FOUND};
   }
-  return { ${recordBinding}, ${csrfBinding}: getCsrfToken(context) };
+  return { ${recordBinding}, csrfToken: getCsrfToken(context) };
 }
 
 /**
@@ -214,7 +213,7 @@ ${rows}
         <${Form}
           method='post'
           onSubmit={(event) => {
-            if (!${windowGlobal}.confirm('Delete this record?')) event.preventDefault();
+            if (!globalThis.confirm('Delete this record?')) event.preventDefault();
           }}
         >
           <input type='hidden' name='_csrf' value={${csrfToken}} />
@@ -289,7 +288,7 @@ ${loadSignature(AppLoadContext)} {
   if (${record} === undefined) {
     throw ${NOT_FOUND};
   }
-  return { ${recordBinding}, ${csrfBinding}: getCsrfToken(context) };
+  return { ${recordBinding}, csrfToken: getCsrfToken(context) };
 }
 
 /**

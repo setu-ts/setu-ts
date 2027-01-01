@@ -76,8 +76,8 @@ export interface SchematicOptions {
    */
   readonly modules?: readonly string[];
   /**
-   * `setu g module --page`: also write the module's React Router page. Read only
-   * by the module schematic in a full-stack project; refused elsewhere.
+   * `setu g module --page`: also write the module's list, record and edit
+   * pages. Read only by the module schematic in a full-stack project; refused elsewhere.
    */
   readonly page?: boolean;
   /** With `--page`, also generate the module's API controller. */

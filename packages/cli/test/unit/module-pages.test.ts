@@ -18,6 +18,7 @@ import { runCli } from '../../src/cli.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { assertDistinctIdentifiers } from '../../src/utils/template-identifiers.ts';
 import { deriveNames } from '../../src/utils/names.ts';
+import { modulePageAddresses, pageOccupies } from '../../src/utils/react-router-routes.ts';
 import { parseFields, type Field } from '../../src/utils/fields.ts';
 import type { CommandRunner } from '../../src/utils/run-command.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
@@ -269,10 +270,10 @@ describe('rule 7 — every loader and action is guarded, tokenized and CSRF-fed'
 });
 
 describe('rule 8 — everything works without JavaScript, and with it deleting asks first', () => {
-  it('8 posts plain forms and asks window.confirm before a delete, only when JavaScript runs', () => {
+  it('8 posts plain forms and asks globalThis.confirm before a delete, only when JavaScript runs', () => {
     const page = recordPageOf('articles');
     expect(page).toContain(
-      "<Form\n          method='post'\n          onSubmit={(event) => {\n            if (!window.confirm('Delete this record?')) event.preventDefault();\n          }}\n        >",
+      "<Form\n          method='post'\n          onSubmit={(event) => {\n            if (!globalThis.confirm('Delete this record?')) event.preventDefault();\n          }}\n        >",
     );
     expect(page).toContain(`disabled={submitting}`);
     expect(page).not.toContain('<script');
@@ -300,7 +301,18 @@ describe('rule 9 — every action names its pagePolicies key', () => {
 describe('rule 10 — generated names never collide', () => {
   const FIELD_SPEC = 'error:string,result:number?,item:boolean,record:string?';
 
-  it.each([['request'], ['link'], ['form'], ['table'], ['data'], ['x'], ['v2']] as const)(
+  it.each([
+    ['request'],
+    ['link'],
+    ['form'],
+    ['table'],
+    ['data'],
+    ['x'],
+    ['v2'],
+    ['csrf-token'],
+    ['record'],
+    ['values'],
+  ] as const)(
     '10 renders a %s module whose three pages never collide and compile',
     async (name) => {
       const files = assertDistinctIdentifiers(pagesOf(name, fieldsOf(FIELD_SPEC)));
@@ -430,6 +442,18 @@ describe('rule 11 — an existing page at any of the three addresses refuses bef
     expect(h.fs.has('/app/app/routes/_app/orders.$id.edit.tsx')).toBe(true);
   });
 
+  it('11 compares segment shapes: a splat, a fixed page and another depth occupy nothing', () => {
+    const shapes = modulePageAddresses('orders');
+    const occupied = (path: string): readonly string[] =>
+      shapes.filter((shape) => pageOccupies(path, shape));
+    expect(occupied('orders/')).toEqual(['/orders']);
+    expect(occupied('/orders/:ref')).toEqual(['/orders/:id']);
+    expect(occupied('/orders/:ref/edit')).toEqual(['/orders/:id/edit']);
+    for (const path of ['/', '/orders/*', '/orders/new', '/orders/:id/history', '/other/:id']) {
+      expect(occupied(path), path).toEqual([]);
+    }
+  });
+
   it('11 keeps the list refusal working when only the record pages are free', async () => {
     const h = harness([at('/orders', 'app/routes/_app/orders.tsx')]);
     expect(await h.run(['g', 'module', 'orders', '--page'])).toBe(1);
@@ -549,7 +573,9 @@ describe('the generated page test (pageCase)', () => {
     expect(pushed[0]!).toBeLessThan(test.indexOf('createdResponse.status'));
     expect(pushed[1]!).toBeLessThan(test.indexOf('data.status < 400'));
     const cleanUp = test.slice(test.indexOf('    } finally {'));
-    expect(cleanUp).toContain('submitForm(server.baseUrl, path, html, {}, { cookie })');
+    // Posted to the record's own action: a form in the project's layout is never submitted.
+    expect(cleanUp).toContain("'/articles/' + id + '?index'");
+    expect(cleanUp).toContain('postForm(server.baseUrl, path, {}, session)');
     expect(cleanUp).toContain("console.error('Could not delete the test record '");
     expect(cleanUp.indexOf('console.error')).toBeLessThan(cleanUp.indexOf('server.stop()'));
     // Never the last row: no positional lookup anywhere.

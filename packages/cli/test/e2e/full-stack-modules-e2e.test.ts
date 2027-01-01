@@ -16,7 +16,6 @@ import { runCli } from '../../src/cli.ts';
 import { createCommandRunner } from '../../src/utils/run-command.ts';
 import { npmInstall, npmRun, startOverlay, withNodeServer } from '../fixtures/node-project.ts';
 
-/** Cookie header from a response's Set-Cookie lines. */
 /** The CSRF token of the first form in a page, or an empty string. */
 function csrfTokenIn(html: string): string {
   return new RegExp('name="_csrf"\\s+value="([^"]+)"').exec(html)?.[1] ?? '';
@@ -27,6 +26,7 @@ function recordLinkedAs(html: string, module: string, text: string): string {
   return new RegExp(`href="/${module}/([^"]+)"[^>]*>${text}</a>`).exec(html)?.[1] ?? '';
 }
 
+/** Cookie header from a response's Set-Cookie lines. */
 function cookiesOf(response: Response): string {
   return response.headers
     .getSetCookie()
@@ -151,6 +151,7 @@ it(
       );
       const e2e = await npmRun(project, 'test:e2e');
       expect(e2e.code, e2e.output).toBe(0);
+      expect(e2e.output).not.toContain('Could not delete the test record');
       process.stdout.write(
         `Generated e2e tests:\n${e2e.output
           .split('\n')

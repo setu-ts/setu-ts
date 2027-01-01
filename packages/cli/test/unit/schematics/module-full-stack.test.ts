@@ -470,7 +470,7 @@ describe('generateModule in a full-stack project', () => {
         expect(test).toContain(fragment);
       expect(test).toContain("createdResponse.headers.get('location'), '/articles'");
       expect(test).toContain(
-        "import { pageData, submitForm } from '../../../test/support/pages.ts';",
+        "import { pageData, type PageSession, postForm, submitForm } from '../../../test/support/pages.ts';",
       );
       expect(test).toContain("submitForm(\n        server.baseUrl,\n        '/articles?index',");
       expect(test).toContain("'routes/_app/articles._index',\n        session,");

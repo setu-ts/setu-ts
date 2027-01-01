@@ -1120,8 +1120,8 @@ the form, and the header's Sign out opens \`app/routes/_app/logout.tsx\`, whose 
 \`app/\` imports kernel code only through \`~kernel/*\`, and only types, \`*.token.ts\` modules and
 data modules under \`src/shared/\`: \`setu check\` refuses any other value import (setu.E017), except in
 React Router .server modules, so no server code reaches the browser bundle. Keep a token file to its token. Add a module with
-\`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (a page whose
-action writes through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
+\`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (list, record and edit
+pages whose actions write through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
 
 ## Calling the API
 

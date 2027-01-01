@@ -299,7 +299,7 @@ function printSchematics(
   log('  --adopt-controllers The first module only: move src/controllers/ and src/services/');
   log('                      into it, rewriting imports and keeping their URLs');
   log(
-    '  --page             g module in a full-stack project: page with loader and action; add --api',
+    '  --page             g module in a full-stack project: list, record and edit pages; add --api',
   );
   log('  --api              With --page, also write /api routes for callers outside the app');
   log(
@@ -854,10 +854,13 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     // A page-only module writes no kernel route, so it has nothing to shadow.
     const writesController = schematicName !== 'module' || !page || api;
     if (!pages.ok) {
-      if (writesController)
-        deps.error(
-          `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${base} and ${base}/:id against app/routes.ts and app/routes/ by hand.`,
-        );
+      const addresses = [
+        ...(writesController ? [base, `${base}/:id`] : []),
+        ...(page ? modulePageAddresses(names.kebab) : []),
+      ];
+      deps.error(
+        `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${addresses.join(', ')} against app/routes.ts and app/routes/ by hand.`,
+      );
     } else {
       const shadowed = writesController
         ? pages.paths.find((path) => kernelShadows(base, path))
@@ -887,7 +890,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         .find((entry) => entry !== undefined);
       if (occupied !== undefined) {
         deps.error(
-          `Cannot generate module "${names.kebab}" with --page: the page ${occupied.found} already exists (${escapeName(pages.files.get(occupied.found)!)}).`,
+          `Cannot generate module "${names.kebab}" with --page: the page ${escapeName(occupied.found)} already exists (${escapeName(pages.files.get(occupied.found)!)}).`,
         );
         deps.error('Choose another module name, or generate the module without --page.');
         return EXIT_ERROR;
