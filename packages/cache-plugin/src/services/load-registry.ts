@@ -53,6 +53,8 @@ export interface LoadFrame {
 /** Serializes the writes of loads started for the same set of callers. */
 interface LoadWrites {
   readonly key: string;
+  /** The timers that bound the wait for an earlier write. */
+  readonly waiting: LoadWaiting;
   pending?: Promise<unknown> | undefined;
 }
 
@@ -320,7 +322,7 @@ export async function shareLoad<T>(
   const group: SharedLoad = existing ?? {
     answers: new Map(),
     owners: new Set(),
-    writes: { key },
+    writes: { key, waiting },
   };
   const owner = Symbol();
   const start = (): void => {
@@ -441,7 +443,8 @@ function startWhenQuiet(
 
 /**
  * Stores a loaded value in order with other writes for the same waiting callers.
- * A successful write ends the rights of older loads that have yet to write.
+ * A successful write ends the rights of older loads that have yet to write. An earlier write that
+ * does not settle within `joinTimeoutMs` is no longer waited for, so it cannot block the key.
  *
  * @param store - The store object
  * @param ticket - The load's ticket
@@ -459,7 +462,7 @@ export async function writeLoadedValue(
   }
   const previous = load.pending;
   const pending = (async () => {
-    if (previous !== undefined) await previous.catch(() => {});
+    if (previous !== undefined) await settledInTime(previous, load.waiting);
     if (!ticket.current || !(await write())) return false;
     for (const older of workOf(store).tickets.get(load.key) ?? []) {
       if (older === ticket) break;
@@ -475,6 +478,21 @@ export async function writeLoadedValue(
   } finally {
     if (load.pending === pending) load.pending = undefined;
   }
+}
+
+/** Waits until `work` settles, at most `joinTimeoutMs` where the runtime has timers. */
+async function settledInTime(
+  work: Promise<unknown>,
+  { setTimer, clearTimer, joinTimeoutMs }: LoadWaiting,
+): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimer?.(resolve, joinTimeoutMs);
+    const done = (): void => {
+      if (timer !== undefined) clearTimer?.(timer);
+      resolve();
+    };
+    work.then(done, done);
+  });
 }
 
 /**

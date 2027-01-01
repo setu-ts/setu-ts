@@ -1466,6 +1466,9 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — `setu credentials` refuses a symlinked member and a pasted text of several
   lines. `setu adopt` skips a link that points to itself and names the member's secrets in a file
   for the deploy.
+- **cli** (#PENDING) — Git ignores `k8s/secrets/` also in a workspace whose own `.gitignore` lists
+  only `/.env`.
+- **common, config-plugin** (#PENDING) — A `.env` value may be in backticks, as in Node.
 - **cloudflare-plugin** (#PENDING) — An oversized KV key or queue message answers 400. The time
   limit of a request over the Workers broker includes opening the inbox.
 - **common** (#PENDING) — `ITenantRepository.create` and `update` accept a generated input

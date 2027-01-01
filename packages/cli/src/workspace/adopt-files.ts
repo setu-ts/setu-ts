@@ -13,6 +13,7 @@ import { DISCOVERY_MODULE, renderDiscoveryModule } from './discovery-module.ts';
 import { workspaceK8sFiles } from './k8s.ts';
 import { MEMBERS_DIR, type WorkspaceManifest } from './manifest.ts';
 import { memberTransportModule } from './rewire.ts';
+import { operatorSecretsIgnore } from './operator-secrets.ts';
 import { workspaceRootFiles } from './root-files.ts';
 import { workspaceProfile } from './runtime-profile.ts';
 import { secretValuesPath } from './secrets.ts';
@@ -63,6 +64,10 @@ async function operatorSecretsFile(input: ConversionInput): Promise<readonly Gen
       managed: true,
       secret: true,
     },
+    // Without a root `.gitignore`, the conversion writes one that covers the folder.
+    ...((await readExistingText(input.fs, joinPath(input.project, '.gitignore'))) === undefined
+      ? []
+      : await operatorSecretsIgnore(input.fs, input.project)),
   ];
 }
 

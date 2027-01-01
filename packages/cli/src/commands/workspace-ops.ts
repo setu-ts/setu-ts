@@ -605,6 +605,12 @@ async function collectSecrets(
       problems.push(`${valuesPath}: ${messageOf(cause)}`);
       continue;
     }
+    const cut = namesCutAtHash(valuesText ?? '');
+    if (cut.length > 0) {
+      deps.log(
+        `${valuesPath}: ${cut.join(', ')} ${cut.length === 1 ? 'ends' : 'end'} at the first #. Quote the value if the # belongs to it.`,
+      );
+    }
     const missing = missingSecretNames(declared, values);
     if (missing.length > 0) {
       problems.push(
@@ -646,6 +652,12 @@ async function collectSecrets(
   deps.error('Deploy refused; nothing was built or applied:');
   for (const problem of problems) deps.error(`  ${problem}`);
   return undefined;
+}
+
+/** The variables whose unquoted value has a `#` directly after `=` or a character, not a space. */
+function namesCutAtHash(text: string): readonly string[] {
+  const line = /^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)[ \t]*=(?![ \t]*["'`])(?:[^#\n]*[^\s#])?#/gm;
+  return [...text.matchAll(line)].map((match) => match[1]!);
 }
 
 /** The kube context deploy uses, and the kind cluster behind it when there is one. */

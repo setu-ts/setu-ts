@@ -26,6 +26,13 @@ describe('parseEnv', () => {
     });
   });
 
+  it('keeps a value in backticks as written, as Node does', () => {
+    expect(parseEnv('VALUE=`a#b \'c\' "d" \\n` # comment')).toEqual({ VALUE: 'a#b \'c\' "d" \\n' });
+    expect(() => parseEnv('VALUE=`secret')).toThrow(
+      'Unterminated backtick-quoted value at line 1.',
+    );
+  });
+
   it('parses supported and unknown double-quoted escapes', () => {
     const content = String.raw`VALUE="quote: \" slash: \\ newline:\n return:\r tab:\t unknown:\x"`;
     expect(parseEnv(content)).toEqual({

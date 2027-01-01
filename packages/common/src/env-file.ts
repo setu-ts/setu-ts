@@ -14,7 +14,8 @@
  * Parses dotenv-formatted content into string key-value pairs.
  *
  * Blank lines and comments are ignored. Entries may use an optional `export`
- * prefix and quoted or unquoted values. In an unquoted value the first `#`
+ * prefix and values that are unquoted or in double quotes, single quotes or
+ * backticks. In an unquoted value the first `#`
  * starts a comment, as in Node's `--env-file`: quote a value that contains one.
  * Duplicate keys use the last value in the file.
  *
@@ -68,8 +69,8 @@ function parseValue(raw: string, lineNumber: number): string {
   if (value.startsWith('"')) {
     return parseDoubleQuoted(value, lineNumber);
   }
-  if (value.startsWith("'")) {
-    return parseSingleQuoted(value, lineNumber);
+  if (value.startsWith("'") || value.startsWith('`')) {
+    return parseLiteral(value, lineNumber);
   }
   return parseUnquoted(value);
 }
@@ -111,10 +112,12 @@ function parseDoubleQuoted(value: string, lineNumber: number): string {
   throw new Error(`Unterminated double-quoted value at line ${lineNumber}.`);
 }
 
-function parseSingleQuoted(value: string, lineNumber: number): string {
-  const closingQuote = value.indexOf("'", 1);
+/** A value in single quotes or backticks, kept as written. */
+function parseLiteral(value: string, lineNumber: number): string {
+  const closingQuote = value.indexOf(value[0]!, 1);
   if (closingQuote === -1) {
-    throw new Error(`Unterminated single-quoted value at line ${lineNumber}.`);
+    const kind = value.startsWith("'") ? 'single' : 'backtick';
+    throw new Error(`Unterminated ${kind}-quoted value at line ${lineNumber}.`);
   }
   assertValidQuotedSuffix(value.slice(closingQuote + 1), lineNumber);
   return value.slice(1, closingQuote);

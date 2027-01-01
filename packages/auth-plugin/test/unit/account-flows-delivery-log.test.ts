@@ -135,6 +135,28 @@ describe('the detached reset delivery log', () => {
     });
   });
 
+  it('hides a URL-encoded address, and the part of an address that a long error ends with', async () => {
+    const text = async (message: string): Promise<string> => {
+      const logger = recordingLogger();
+      const flows = build(
+        failingMailer(() => new Error(message)),
+        directory(ALICE),
+        logger,
+      );
+      await flows.requestPasswordReset(ALICE.email);
+      await flows.drain();
+      return (logger.lines[0]!.metadata as { error: string }).error;
+    };
+    expect(await text(`POST /v3/${encodeURIComponent(ALICE.email)}/messages`)).toBe(
+      'Error: POST /v3/<hidden>/messages',
+    );
+    // Every cut position inside the address.
+    for (let start = 8150; start < 8192; start++) {
+      const shown = await text('x'.repeat(start) + ALICE.email + 'y'.repeat(100));
+      expect(shown).toMatch(/^Error: x+(?:<hid?d?e?n?>?|<h?)?… \[truncated\]$/);
+    }
+  });
+
   it('hides the address and the token that the mail service repeats in its error', async () => {
     const logger = recordingLogger();
     let token = '';

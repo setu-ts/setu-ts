@@ -43,8 +43,8 @@ Give each entry its own token, or share the same provider entry across modules.
 
 **Who:** anyone with an unquoted `#` in a value of a `.env` file or of `k8s/secrets/<member>/.env`.
 
-Put the value in quotes: `DB_PASSWORD="abc#def"`. Then run `setu workspace deploy` again. Nothing
-warns you about a shortened value.
+Put the value in quotes: `DB_PASSWORD="abc#def"`. Then run `setu workspace deploy` again, which
+names the values a `#` shortens. An app reading its own `.env` does not warn.
 
 ### Pass printable `contentType` values to `storage-plugin`
 

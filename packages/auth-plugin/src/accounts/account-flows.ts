@@ -553,20 +553,33 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
 
 /**
  * Replaces every occurrence of the given values in a text, whatever their letter case. Of an
- * address, the form with its domain in Punycode too, which is the one a mailer sends.
+ * address, the form with its domain in Punycode too, which is the one a mailer sends. Each form is
+ * also found URL-encoded. A text that was cut loses its end, which may hold a part of a value.
  */
 function withoutValues(text: string, values: readonly string[]): string {
   let shown = text;
   // The longest first: a link may contain the address and the token.
   const hidden = values
     .flatMap((given) => [given, asciiAddress(given)])
+    .flatMap((form) => [form, encodeForUrl(form)])
     .sort((a, b) => b.length - a.length);
   for (const value of hidden) {
     if (value === '') continue;
     const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');
   }
-  return shown;
+  const cut = '… [truncated]';
+  if (!shown.endsWith(cut)) return shown;
+  return shown.slice(0, -(cut.length + (hidden[0]?.length ?? 0))) + cut;
+}
+
+/** The value as `encodeURIComponent` writes it; `''` when it cannot be encoded. */
+function encodeForUrl(value: string): string {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return '';
+  }
 }
 
 /** The address with its domain in Punycode; `''` for a value that is no address. */

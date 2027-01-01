@@ -718,6 +718,22 @@ describe('setu workspace deploy', () => {
     expect(lines).toContain('kubectl --context prod apply -f -');
   });
 
+  it('names the secrets that an unquoted # cuts, without their values', async () => {
+    const h = harness({
+      files: {
+        '/ws/k8s/secrets/portal/.env':
+          `TRUSTED_PROXIES= # none\nSESSION_SECRET="${SECRET}"\n` +
+          'EMPTY=#hunter2\nexport SHORT=ab#hunter3\nNOTE=ab # said\nQUOTED="a#b"\nTICK=`a#b`\n',
+      },
+    });
+    expect(await h.run(['deploy'])).toBe(0);
+    const said = h.out.filter((line) => line.includes('first #'));
+    expect(said).toEqual([
+      'k8s/secrets/portal/.env: EMPTY, SHORT end at the first #. Quote the value if the # belongs to it.',
+    ]);
+    expect(h.out.join('\n')).not.toContain('hunter');
+  });
+
   it('honours --context, --namespace and --timeout everywhere', async () => {
     const h = harness();
     expect(

@@ -282,6 +282,21 @@ describe('setu adopt after a run that was killed', () => {
     expect(secrets).toContain('\n# SESSION_SECRET=\n# TRUSTED_PROXIES=\n');
     // A deploy counts an entry without a value as given, so there must be none.
     expect(parseEnv(secrets)).toEqual({});
+    expect(fs.has(`${ROOT}/k8s/secrets/.gitignore`)).toBe(false);
+  });
+
+  it('keeps the secrets folder out of Git when the project ignores only its own /.env', async () => {
+    const seed = await project();
+    delete seed[`${ROOT}/.env.example`];
+    delete seed[`${ROOT}/.gitignore`];
+    const fs = createFakeFs({
+      ...seed,
+      [`${ROOT}/.env.example`]: 'SESSION_SECRET=\n',
+      [`${ROOT}/.gitignore`]: '/.env\n',
+    });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    expect(fs.read(`${ROOT}/.gitignore`)).toBe('/.env\n');
+    expect(fs.read(`${ROOT}/k8s/secrets/.gitignore`)).toContain('\n*\n');
   });
 
   it('writes no operator secrets file when the example declares no empty names', async () => {

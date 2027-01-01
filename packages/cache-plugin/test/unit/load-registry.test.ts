@@ -9,6 +9,7 @@ import {
   openTicketCount,
   releaseTicket,
   shareLoad,
+  writeLoadedValue,
   startRefresh,
   takeTicket,
 } from '../../src/services/load-registry.ts';
@@ -185,6 +186,33 @@ describe('shareLoad', () => {
     await expect(
       shareLoad(store, 'key', () => Promise.resolve('fresh'), timers.waiting),
     ).resolves.toEqual({ ok: true, value: 'fresh', joined: false });
+  });
+
+  it('stops waiting for an earlier write that never settles', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const written: number[] = [];
+    const load = (value: number, write: () => Promise<boolean>) =>
+      shareLoad(
+        store,
+        'k',
+        async (ticket) => {
+          await writeLoadedValue(store, ticket, write);
+          return value;
+        },
+        timers.waiting,
+      );
+    const first = load(1, () => new Promise(() => {}));
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = load(2, () => Promise.resolve(written.push(2) > 0));
+    timers.fire();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(written).toEqual([]);
+    timers.fire();
+    expect(await second).toMatchObject({ ok: true, value: 2 });
+    expect(await first).toMatchObject({ ok: true, value: 2 });
+    expect(written).toEqual([2]);
+    expect(timers.open()).toBe(0);
   });
 
   it('answers a caller at once when its own load fails, and the others with the newer one', async () => {

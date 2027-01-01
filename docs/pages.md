@@ -153,6 +153,9 @@ export const invitePolicy: PagePolicy = {
 };
 ```
 
+Replace the template's placeholder sign-in first: it accepts any address, and each address gets its
+own allowance.
+
 Register it in `setu.config.ts` under the starter's `reactRouter.pagePolicies`, keyed by the page's
 route id (for `app/routes/_app/invite._index.tsx`, `'routes/_app/invite._index'`), as the
 [Uploads](#uploads) policy is. The form names its intent in a hidden field beside the CSRF token:
