@@ -282,7 +282,7 @@ export async function runWithRetry<T>(
 
       // The wait comes from the one shared schedule rule (`retryDelayFor`),
       // so the client and the resilience plugin jitter and cap identically:
-      // `delay * 2^(attempt - 1)` for exponential, capped at `maxDelayMs` (or
+      // `delayMs * 2^(attempt - 1)` for exponential, capped at `maxDelayMs` (or
       // the timer maximum), with full jitter by default on exponential.
       //
       // A `Retry-After` value replaces the computed backoff.

@@ -56,7 +56,7 @@ describe('barrel-exports | present exports', () => {
     expect(typeof barrel.createDenoRuntimeServices).toBe('function');
   });
 
-  it('buildNodeHost is exported', () => {
+  it('buildNodeHost is not exported', () => {
     expect('buildNodeHost' in barrel).toBe(false);
   });
 

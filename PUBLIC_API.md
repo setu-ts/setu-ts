@@ -3751,12 +3751,13 @@ an out-of-range decimal `N` is preserved on read as its string rather than degra
 refused by name past 100 items, or on two operations for one item key — and reads inside a
 transaction see committed state (no read-your-own-writes), documented rather than emulated.
 
-`IDynamoClient` and `DynamoSdkModule` describe the DynamoDB SDK and client shapes. The adapter
-selects the client internally. The command and attribute shapes the client's members reference —
-`DynamoAttributeValue`, `DynamoEntityMapping`, `DynamoIndexMapping`, `DynamoDateEncoding`, and the
-`Dynamo*CommandInput`/`Output`/`Transact*` closure — are exported alongside them so the seam's
-return types stay nameable from the package entry. The internal target resolution, expression
-builder, marshaller and access-path resolver are not exported.
+`IDynamoClient` and `DynamoSdkModule` describe the DynamoDB SDK and client shapes. An application
+can inject a client as `options.client`; without one the adapter loads the SDK. The command and
+attribute shapes the client's members reference — `DynamoAttributeValue`, `DynamoEntityMapping`,
+`DynamoIndexMapping`, `DynamoDateEncoding`, and the `Dynamo*CommandInput`/`Output`/`Transact*`
+closure — are exported alongside them so the seam's return types stay nameable from the package
+entry. The internal target resolution, expression builder, marshaller and access-path resolver are
+not exported.
 
 ### Cosmos DB backend (`'cosmos'` arm)
 
@@ -10830,27 +10831,26 @@ optional trailing `options?: { abortSignal?: AbortSignal }`;
 `receive(queueUrl, max, visibilitySeconds, waitTimeSeconds?, options?)` gains the wait and the same
 signal options. The SQS SDK client config accepts `maxAttempts?: number`, and its `send` accepts
 signal options. The SDK probe explicitly selects its own `maxAttempts: 1` client, independently of
-the requested attribute names, and forwards `abortSignal` to the SDK request.
-`SqsQueue.isHealthy(probeTimeoutMs?: number)` uses a 2000 ms default when called directly;
-`QueueService` supplies `health.probeTimeoutMs`. The method exists when `getQueueAttributes` exists
-and reads every distinct configured source URL with `['QueueArn']`, in parallel under individual
+the requested attribute names, and forwards `abortSignal` to the SDK request. The SQS readiness
+probe is bounded by `health.probeTimeoutMs` (default 2000 ms). With `getQueueAttributes` it reads
+every distinct configured source URL with `['QueueArn']`, in parallel under individual
 `min(1500, floor(0.75 * health.probeTimeoutMs))` ms bounds: 1500 ms with the default outer 2000 ms,
 750 ms when configured to 1000 ms. With a 1 ms outer bound, the rounded budget is 0 and the probe
 reads false without issuing a request. Expiry aborts a request and reads false before the outer
 timeout. Missing queue, network fault or HTTP 5xx reads false; another response below 500 proves
 reachability. It never rejects. Without the attribute method, an injected `isHealthy` is used if
-available; otherwise reachability is unknown. `ISnsTransport.publish(topicArn, body, options?)` and
-The SNS SDK client's send forward the abort signal. `sqs:GetQueueAttributes` is needed to detect
-missing queues; a 403 still proves reachability, so readiness can pass without that permission.
-Redrive-policy reads retain their permission requirements.
+available; otherwise reachability is unknown. `ISnsTransport.publish(topicArn, body, options?)`
+forwards the abort signal to the SDK. `sqs:GetQueueAttributes` is needed to detect missing queues; a
+403 still proves reachability, so readiness can pass without that permission. Redrive-policy reads
+retain their permission requirements.
 
 `pollIntervalMs` (default 1000) is how often an empty queue is polled. While a name's last reserve
 returned a job, the next reserve starts as soon as a slot is free; `concurrency` (default 1) and a
 `limiter` apply unchanged.
 
-`SqsQueue` throws at construction when two names in `queues` have the same URL, and when a `queues`
-or `deadLetterQueues` URL ends in `.fifo`; `SnsPublisher` throws for a `.fifo` topic ARN. A job a
-shutdown stops is sent again to its own queue with a `setu-spent-attempts` attribute and the
+The `'sqs'` adapter throws at construction when two names in `queues` have the same URL, and when a
+`queues` or `deadLetterQueues` URL ends in `.fifo`; `SnsPublisher` throws for a `.fifo` topic ARN. A
+job a shutdown stops is sent again to its own queue with a `setu-spent-attempts` attribute and the
 original deleted, so the interrupted delivery does not count; this needs `sqs:SendMessage` on that
 queue and, from an injected transport, `SqsReceivedMessage.messageAttributes`. Without either, or
 after more than 1000 spent attempts, the delivery counts and one warning says so. A redrive policy
@@ -11714,7 +11714,7 @@ app.register({
       {
         retry: {
           limit: 3,
-          delay: 10000,
+          delayMs: 10000,
           backoff: 'exponential',
         },
       },
@@ -19348,12 +19348,11 @@ Contract notes:
 
 <!-- version:history -->
 
-- **The Bun and Deno host defaults are backed by real APIs (retro review, Part 2).**
-  `buildBunHost()` builds the default `BunHost` from `node:fs` (sync), `node:os`, and `node:process`
-  — which Bun implements — NOT from members of the `Bun` global: Bun's file API is `Bun.file()` /
-  `Bun.write()`, and it has no
-  `readFile`/`stat`/`readdir`/`mkdir`/`rm`/`realPath`/`hostname`/`exit`. Only `Bun.version` is read
-  from the global. On the Deno side, `DenoHost.readDir()` is named and shaped after the real
+- **The Bun and Deno host defaults are backed by real APIs (retro review, Part 2).** The default
+  `BunHost` is built from `node:fs` (sync), `node:os`, and `node:process` — which Bun implements —
+  NOT from members of the `Bun` global: Bun's file API is `Bun.file()` / `Bun.write()`, and it has
+  no `readFile`/`stat`/`readdir`/`mkdir`/`rm`/`realPath`/`hostname`/`exit`. Only `Bun.version` is
+  read from the global. On the Deno side, `DenoHost.readDir()` is named and shaped after the real
   `Deno.readDir` — an **`AsyncIterable`**, consumed with `for await`. Both defaults are exercised
   against their real APIs by the test suite, not only through injected fakes.
 - **`IRuntimeServices.env` is a snapshot on Deno and Workers**, taken when the services were created
@@ -19380,6 +19379,26 @@ Contract notes:
   implementations; consumers must degrade gracefully when it is absent (see `WebSocketPlugin`, which
   reports `available: false` and fails `route()` with a typed error). All four first-party adapters
   implement it.
+- **Socket peer.** `IRequest.ip?: string` is the socket peer on Node, Deno and Bun; the client
+  behind a proxy is `CLIENT_IP_STATE_KEY`. IPv4-mapped peers are normalized to dotted IPv4. Workers,
+  plain `adapter.fetch()` and the local diagnostics listener supply no peer. `NodeServeHost.serve`'s
+  fetch environment adds `incoming?: { socket?: { remoteAddress?: string | undefined } }` (matching
+  Node's native member). `DenoServeHost.serve`'s callback accepts optional
+  `info?: { remoteAddr?: { hostname?: string } }`. `BunServer` adds optional
+  `requestIP?(request: Request): { address: string } | null`. Older injected hosts that supply none
+  of these still compile and produce no peer.
+- The `RuntimePlugin` is **mandatory** in every application. It registers at
+  `PLUGIN_PRIORITY.HIGHEST` so its services are available to all other plugins during registration.
+- Each adapter factory accepts an injectable `*Host` interface (the documented extension point for
+  custom runtimes). The default host binds to the real runtime global via a single sanctioned `as`
+  cast; no other casts are used.
+- `detectRuntime()` accepts an injectable `globals` parameter (default `globalThis`) so all
+  detection branches are testable without real runtimes.
+- **`createRuntimeServices(options?)` builds services without an application.** Use it when the
+  runtime is needed before any plugin exists — reading the environment to decide which plugins to
+  register, which is what `createFullStackAppFromConfig` does. `RuntimePlugin.register` calls this
+  same function, so detection, the platform → adapter lookup, and the
+  `No runtime adapter factory for platform: <p>` error exist once rather than twice.
 
   ```typescript
   import { createRuntimeServices } from '@setu-ts/runtime';

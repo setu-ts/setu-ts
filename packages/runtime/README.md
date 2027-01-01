@@ -486,8 +486,7 @@ stale cache refreshes. The platform caps that extra time at 30 seconds, the same
 s warning for a `cancel()` that does not settle, so on Workers that warning may not fire first.
 
 A failed stream is logged once by the kernel, `Response stream failed`, through the application's
-logger. On Node a refused upgrade is written by `writeRawUpgradeResponse` (internal); the exported
-`rejectRawUpgrade(socket, status)` still answers the fixed refusals, with the reason phrase from a
+logger. On Node a refused upgrade is written by the adapter itself, with the reason phrase from a
 status table and an empty one for a status the table does not name.
 
 On Deno, `request.signal` aborts after every successful response (Deno's legacy behaviour), and the

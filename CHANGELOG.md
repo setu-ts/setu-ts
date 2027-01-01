@@ -17,13 +17,33 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#use-delayms-defaultttlseconds-and-transactiontimeoutms)).
 - **BREAKING — common** (#PENDING) — `isRealPathContained` replaces `assertRealPathContained`.
   ([upgrade step](docs/upgrading.md#use-isrealpathcontained)).
-- **BREAKING — queue-plugin, messaging-plugin, realtime-backplane-plugin, database-plugin,
-  storage-plugin, runtime, websocket-plugin, di-plugin, mail-plugin, graphql-plugin, common**
-  (#PENDING) — Package indexes no longer export internal adapters, loaders and helpers. Configure
-  adapters through `QueuePlugin` and the other plugin factories.
+- **BREAKING — queue-plugin** (#PENDING) — No longer exported: `RabbitMqQueue`,
+  `RabbitMqQueueOptions`, `SqsQueue`, `SqsSdkModule`, `SnsSdkModule`, `adaptSqsModule`,
+  `loadSqsModule`, `adaptSnsModule` and `loadSnsModule`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — messaging-plugin, realtime-backplane-plugin** (#PENDING) — No longer exported:
+  `loadPubSubModule`, `adaptServiceBusModule`, `loadServiceBusModule`, `ServiceBusSdkModule`,
+  `adaptRedisModule` and `loadRedisModule`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — runtime** (#PENDING) — No longer exported: `NodeUpgradeCoordinator`,
+  `createWsTransport`, `createBunWebSocketHandlers`, `asUpgradeEmitter`, `rejectRawUpgrade`,
+  `toWsReadyState`, `normalizeFrame`, `buildNodeHost`, `buildBunHost`, `NodeModules`, `BunModules`
+  and `UpgradeEmitter`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — websocket-plugin, graphql-plugin** (#PENDING) — No longer exported:
+  `HeartbeatSweeper`, `WsRouteTable`, `resolveOptions`, `buildContext`, `frameByteLength`,
+  `parseRequestedProtocols`, `ApqResolver`, `createDepthLimitRule` and `encodeSseEvent`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — mail-plugin, storage-plugin** (#PENDING) — No longer exported: `toSesInput`,
+  `toSendGridBody`, `toNodemailerMessage`, `adaptSesModule`, `loadSesModule`, `validateSesClient`
+  and `canSign`
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — database-plugin, di-plugin, common** (#PENDING) — No longer exported:
+  `createLazyDynamoLoader`, `createInjectedDynamoLoader`, `CircularDetector`, `ProviderRegistry` and
+  `fullJitterDelay`
   ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
 - **BREAKING — common, grpc-plugin, runtime** (#PENDING) — The deprecated `setRpcHandler` adapter
-  seam and gRPC fetch handler are removed.
+  seam is removed, with `RpcFetchHandler`, `RpcInterceptorStore` and `GrpcUnavailableError`.
   ([upgrade step](docs/upgrading.md#remove-the-setrpchandler-interceptor)).
 - **BREAKING — storage-plugin, messaging-plugin, database-plugin, common** (#PENDING) — Deprecated
   `IAwsS3Client`, `MessagingNotSupportedError`, `DataSource`, `createDataSourceForEntity`,
@@ -1490,8 +1510,8 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
   returns `null` for it.
 - **resilience-plugin, sdk** (#673) — While a half-open trial runs, other calls are refused until it
-  is older than `resetTimeout` (`timeout` when that is 0); then the next call becomes the new trial.
-  A replaced trial that succeeds closes a breaker that is still half-open.
+  is older than `resetTimeoutMs` (`windowMs` when that is 0); then the next call becomes the new
+  trial. A replaced trial that succeeds closes a breaker that is still half-open.
 - **resilience-plugin** (#673) — A queued bulkhead call that is admitted continues after its
   response, through the runtime's `waitUntil`.
 - **resilience-plugin** (#673) — Off Cloudflare Workers, a bulkhead never runs more calls than

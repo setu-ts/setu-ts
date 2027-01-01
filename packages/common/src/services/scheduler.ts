@@ -78,7 +78,7 @@ export interface ScheduleOptions<T = unknown> {
  * plus the time zone the expression is read in.
  *
  * Only cron jobs take a zone. A fixed interval (`every`) and a one-shot
- * delay (`delayMs`) measure elapsed time, which no zone changes, so their
+ * delay (`delay`) measure elapsed time, which no zone changes, so their
  * options type has no `timeZone` field.
  *
  * @typeParam T - The shape of the job payload
@@ -193,7 +193,7 @@ export interface IScheduler {
    * keys (M70l X10-2). **Breaking vs 0.1.0-alpha.8**: the released
    * contract stated the interval "restarts from now"; the fire may now
    * come sooner than one full interval after resume (never later). For
-   * `delayMs` jobs the full original `delayMs` is re-armed from `now()`.
+   * `delay` jobs the full original `delayMs` is re-armed from `now()`.
    *
    * Idempotent — calling resume on a running job is a no-op.
    *

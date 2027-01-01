@@ -34,7 +34,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  *
  * - A `delayMs` of `0` is `0` at every attempt — the guard comes first, because
  *   `0 * 2 ** 1024` is `NaN`.
- * - The base is `delayMs` for `'fixed'` and `delay * 2 ** (attempt - 1)` for
+ * - The base is `delayMs` for `'fixed'` and `delayMs * 2 ** (attempt - 1)` for
  *   `'exponential'`, capped at `policy.maxDelayMs` or, unset, at the longest
  *   delay a runtime timer honours (2^31 - 1 ms).
  * - Jitter defaults to `'full'` for `'exponential'` and `'none'` for

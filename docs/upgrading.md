@@ -36,7 +36,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ### Configure queue adapters through `QueuePlugin` and other plugin factories
 
-**Who:** Apps importing helpers removed from the package indexes.
+**Who:** Apps importing a name that the changelog lists as no longer exported.
 
 - Use the plugin factory and its documented options to configure adapters and clients, and the
   public service API to run operations. See the [changelog](../CHANGELOG.md).
@@ -46,7 +46,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 **Who:** Custom runtime adapters and gRPC integrations using the old interceptor.
 
 - Remove the adapter hook and let the kernel dispatch gRPC. Code calling `createFetchHandler`
-  directly can use `GrpcService.claims` and `handleRequest`. See the [changelog](../CHANGELOG.md).
+  directly can use `GrpcService.claims` and `handleRequest`. Delete catches for
+  `GrpcUnavailableError`, which was never thrown. See the [changelog](../CHANGELOG.md).
 
 ### Replace `DataSource` and other deprecated names
 
@@ -332,8 +333,7 @@ above 599.
 
 - Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
   with `rfc9457` its `type` is then `about:blank`.
-- With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
-  code `BAD_REQUEST`, not `BAD_USER_INPUT`.
+- In GraphQL, a resolver's error has the code `BAD_REQUEST`, not `BAD_USER_INPUT`.
 - `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.
 - `respondWithError` with a status below 400 answers `500` when `errorHandler` is registered.
 
@@ -2506,7 +2506,7 @@ the server may have done the work. For a call that is safe to run twice, name ev
 const codes = [Code.Unavailable, Code.Internal];
 const retry = {
   limit: 3,
-  delay: 100,
+  delayMs: 100,
   retryOn: (error: unknown) => codes.includes(ConnectError.from(error).code),
 };
 ```

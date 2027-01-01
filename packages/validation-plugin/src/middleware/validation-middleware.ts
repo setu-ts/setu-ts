@@ -441,7 +441,7 @@ export function buildValidationMiddleware<S>(
   // as `application/problem+json` (RFC 9457 §3), not the `application/json`
   // that `response.json()` sets. Keyed off the RESOLVED formatter rather than
   // the format string, so passing a reference (`errorFormat: rfc9457Formatter`)
-  // agrees with passing the alias (`errorFormat: 'rfc9457'`). The deprecated
+  // agrees with passing the alias (`errorFormat: 'rfc9457'`).
   const isProblemJson = PROBLEM_DETAILS_FORMATTERS.has(formatter);
   // The schema shape is read ONCE, when the middleware is built, never per
   // request: which fields take a list, which names the header fields use, and

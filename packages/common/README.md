@@ -434,9 +434,9 @@ navigation check use `{ explicit: true }`, which requires an exact range with po
 Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendEvent` and
 `NO_ACKNOWLEDGEMENT`.
 
-Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
-uses a capped jitter delay. The `@setu-ts/common/trace-headers` subpath provides the W3C trace and
-baggage wire codec. Use an allowlist for baggage before forwarding it.
+Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`. The
+`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
+allowlist for baggage before forwarding it.
 
 ## Exports
 

@@ -56,7 +56,7 @@ export function validateRetryPolicy(policy: ResolvedRetryPolicy, label: string):
     policy.delayMs > MAX_TIMER_DELAY_MS
   ) {
     throw new RangeError(
-      `${label}: delay must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
+      `${label}: delayMs must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
     );
   }
   if (
