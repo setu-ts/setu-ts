@@ -946,6 +946,7 @@ function printTransactionalNote(state: TransactionalState, log: (line: string) =
       : `  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: ${TRANSACTIONAL_STORE_OPTION}`,
   );
   log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
+  log(TRANSACTIONAL_STORE_ENTITY_NOTE);
 }
 
 /**
@@ -1801,7 +1802,10 @@ function registrationImports(call: string, bare: string): readonly string[] {
     // The transactional idempotency call reads a store factory the developer
     // imports by hand: name it beside the plugin's own import.
     ...(call.includes('createDatabaseIdempotencyStore(')
-      ? ["  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it."]
+      ? [
+          "  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it.",
+          TRANSACTIONAL_STORE_ENTITY_NOTE,
+        ]
       : []),
   ];
 }
@@ -3860,6 +3864,16 @@ const WEBSOCKET_CONNECTION_CALL =
 const TRANSACTIONAL_STORE_OPTION =
   'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }';
 
+/**
+ * The note every transactional-store output carries: the store reads the
+ * default `Idempotency` entity, so the application does not start until its
+ * table exists. Printed, never written: the table belongs to the project.
+ */
+const TRANSACTIONAL_STORE_ENTITY_NOTE =
+  '  The transactional store uses the default `Idempotency` entity: create its table before starting, per the Tier-C idempotency store schema: ' +
+  siteUrl('docs/database-stores/#tier-c-idempotency-store') +
+  '.';
+
 /** The transactional idempotency registration, as one whole call. */
 const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
 
@@ -4585,8 +4599,15 @@ async function askOpenChoices(
     packages.includes('session-plugin') && flags.remember === undefined && !workers
       ? await rememberOfferings(deps, dir)
       : [];
+  // The memory vector store's length is a number rather than a value from
+  // the table, so it is asked beside the table's own questions, like the
+  // remember lifetime. Only the memory adapter takes it: whether an
+  // `--adapter` answer names qdrant or pgvector is judged after the
+  // questions below, and Workers takes no dimensions at all.
+  const askDimensions =
+    packages.includes('vector-store-plugin') && flags.dimensions === undefined && !workers;
   // Nothing to ask: skip the dry run, which would plan every package twice.
-  if (open.length === 0 && rememberValues.length === 0) return flags;
+  if (open.length === 0 && rememberValues.length === 0 && !askDimensions) return flags;
   // A plain flag is stored as the boolean the command reads, so the dry run
   // judges the answer the command would really see; a value list keeps the value.
   const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
@@ -4688,6 +4709,20 @@ async function askOpenChoices(
     if (answer.kind === 'cancelled') return undefined;
     // `unset` leaves the flag off: `--yes` takes the same default.
     if (answer.kind === 'answer' && answer.value !== 'unset') flags.remember = answer.value;
+  }
+  if (askDimensions && (flags.adapter === undefined || flags.adapter === 'memory')) {
+    const answer = await ask.select(
+      "Choose the vector length for vector-store-plugin (your embedding model's length)",
+      [
+        { value: 'skip', label: 'skip (print the registration instead)' },
+        { value: '384', label: '384' },
+        { value: '768', label: '768' },
+        { value: '1536', label: '1536' },
+      ],
+    );
+    if (answer.kind === 'cancelled') return undefined;
+    // `skip` leaves the flag off: the memory store is then printed, not wired.
+    if (answer.kind === 'answer' && answer.value !== 'skip') flags.dimensions = answer.value;
   }
   return flags;
 }
@@ -7157,7 +7192,7 @@ async function addOne(
     } else {
       deps.log(`left ${VECTOR_STORE_MODULE_PATH} unchanged: already present.`);
     }
-    const { variable, localDefault } = VECTOR_STORE_CONNECTION[backendArm];
+    const { variable, localDefault, testDefault } = VECTOR_STORE_CONNECTION[backendArm];
     const env = await planVariable(
       edits,
       {
@@ -7171,6 +7206,22 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    // Tests read only `.env.test`: without a test address they fall back to
+    // the local default and write into the development database.
+    if (
+      runtime !== 'cloudflare-workers' &&
+      (await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile: env.envFile,
+        names: [],
+        values: { [variable]: testDefault },
+        secret: deps.secret ?? generateSecret,
+        edits,
+      })) === undefined
+    )
+      return EXIT_ERROR;
     if (env.envFile !== undefined && env.lacksValue)
       deps.log(lacksValueNotice(variable, env.envFile));
     if (env.envFile === undefined) unwritten.push(variable);
@@ -8048,6 +8099,7 @@ async function addOne(
           ),
         );
       }
+      if (transactionalWrite) deps.log(TRANSACTIONAL_STORE_ENTITY_NOTE);
     } else if (
       backendLine !== undefined &&
       wiredArm === undefined &&
@@ -8205,6 +8257,10 @@ async function addOne(
         '  Prisma on MySQL runs through the mariadb adapter, which has no OpenTelemetry instrumentation, so it stays uninstrumented.',
       );
     }
+    if (bare === 'telemetry-plugin')
+      deps.log(
+        "  As written it has no exporter, so it records nothing (noop mode): pass exporter: 'otlp' with the OpenTelemetry SDK peers to send spans.",
+      );
     if (bare === 'cloudflare-plugin') {
       if (configWired) {
         deps.log(

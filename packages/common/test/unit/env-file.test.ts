@@ -12,11 +12,11 @@ describe('parseEnv', () => {
     expect(parseEnv('EMPTY=\nVALUE=a=b=c   ')).toEqual({ EMPTY: '', VALUE: 'a=b=c' });
   });
 
-  it('strips whitespace-delimited inline comments but preserves embedded hashes', () => {
+  it('cuts an unquoted value at the first hash, as Node does', () => {
     expect(parseEnv('A=value # comment\nB=value\t# comment\nC=abc#def')).toEqual({
       A: 'value',
       B: 'value',
-      C: 'abc#def',
+      C: 'abc',
     });
   });
 

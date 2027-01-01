@@ -19,6 +19,7 @@ const database = (name) => ({
 });
 export const createTestHarness = () => ({
   listen: () => Promise.resolve({ url: new URL('http://127.0.0.1:1') }),
+  debug: () => (calls.push(['debug']), Promise.resolve()),
   getWorker: () => ({
     getEnv: () => Promise.resolve({ DB: database('DB'), OTHER: database('OTHER') }),
   }),
@@ -26,7 +27,18 @@ export const createTestHarness = () => ({
 });
 `;
 
-async function start(files: Readonly<Record<string, string>>) {
+/** A harness whose Worker fails to start, recording that its log was asked for. */
+const WRANGLER_FAILING = `
+export const calls = [];
+export const createTestHarness = () => ({
+  listen: () => Promise.reject(new Error('application failed to start')),
+  debug: () => (calls.push(['debug']), Promise.resolve()),
+  getWorker: () => ({ getEnv: () => Promise.resolve({}) }),
+  close: () => (calls.push(['closed']), Promise.resolve()),
+});
+`;
+
+async function start(files: Readonly<Record<string, string>>, wrangler = WRANGLER) {
   const root = await tempDir({ prefix: 'workers-test-server-' });
   const server = ts.transpileModule(renderTestServer('cloudflare-workers'), {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
@@ -34,7 +46,7 @@ async function start(files: Readonly<Record<string, string>>) {
   const all = {
     'test/support/server.mjs': server,
     'node_modules/wrangler/package.json': '{"type":"module","exports":"./index.js"}',
-    'node_modules/wrangler/index.js': WRANGLER,
+    'node_modules/wrangler/index.js': wrangler,
     ...files,
   };
   for (const [path, text] of Object.entries(all)) {
@@ -105,5 +117,17 @@ describe('the database of a Workers test server', () => {
     });
     await expect(started).rejects.toThrow('bad SQL');
     expect(calls.at(-1)).toEqual(['closed']);
+  });
+
+  it('prints the Worker log when the Worker fails to start', async () => {
+    const { calls, started } = await start({ 'wrangler.toml': ONE }, WRANGLER_FAILING);
+    await expect(started).rejects.toThrow('application failed to start');
+    expect(calls).toContainEqual(['debug']);
+  });
+
+  it('does not print the Worker log when the Worker starts', async () => {
+    const { calls, started } = await start({ 'wrangler.toml': ONE });
+    await started;
+    expect(calls).not.toContainEqual(['debug']);
   });
 });

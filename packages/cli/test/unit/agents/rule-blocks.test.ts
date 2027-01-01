@@ -215,6 +215,25 @@ describe('composition-specific rule blocks', () => {
       ).toEqual([]);
     }
   });
+  it('keys the rate-limit recipe by a route id and a session keyGenerator', () => {
+    // A pagePolicies key must be a route id, and the template's sign-in sets
+    // no principal, so the limiter needs a keyGenerator that reads the
+    // session's userEmail instead of sharing one limit by client address.
+    const rateLimits = CORRECTIONS.filter((entry) => entry.id === 'rate-limit');
+    expect(rateLimits).toHaveLength(3);
+    for (const entry of rateLimits) {
+      expect(entry.right).toContain('keyGenerator');
+      expect(entry.right).toContain("get<string>('userEmail')");
+      expect(entry.right).toContain('defaultRateLimitKey(ctx)');
+    }
+    expect(rateLimits.find((entry) => entry.right.includes('pagePolicies'))!.right).toContain(
+      "'routes/_app/invite._index'",
+    );
+    const upload = CORRECTIONS.find(
+      (entry) => entry.id === 'upload' && entry.right.includes('pagePolicies'),
+    )!;
+    expect(upload.right).toContain("'routes/_app/upload._index'");
+  });
   it('tells a functional project to read the validated value from the same validator instance', () => {
     // Each validateBody(S) call makes a new instance whose value(ctx) throws unless
     // that instance ran; "read validateBody(S).value(ctx)" invites a second call.

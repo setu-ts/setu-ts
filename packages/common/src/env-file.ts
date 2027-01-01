@@ -127,6 +127,9 @@ function assertValidQuotedSuffix(suffix: string, lineNumber: number): void {
 }
 
 function parseUnquoted(value: string): string {
-  const comment = value.search(/[ \t]#/);
+  // Node's own dotenv reader cuts an unquoted value at the first `#`, so a
+  // value read through `start:dev`'s `--env-file` flag and one read by the
+  // application itself agree: `abc#def` is `abc` in both.
+  const comment = value.indexOf('#');
   return (comment === -1 ? value : value.slice(0, comment)).trim();
 }

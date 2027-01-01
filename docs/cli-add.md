@@ -54,34 +54,34 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 
 ## What you get
 
-| Command                                               | Writes                                                                                                                 |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `add http-security`                                   | `HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })`                                                      |
-| `add config`                                          | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`                                                         |
-| `add exceptions`                                      | the `errorHandler({ format: 'rfc9457' })` middleware, before the generated routes                                      |
-| `add session`                                         | `SessionPlugin()` when the dotenv file holds a usable `SESSION_SECRET`, else printed                                   |
-| `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin` with one example flag, switched off, that you replace                               |
-| `add database --type memory`                          | `DatabasePlugin({ type: 'memory' })`                                                                                   |
-| `add database --type drizzle` or `prisma`             | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                   |
-| `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`) |
-| `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself          |
-| `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                        |
-| `add agent-runs`                                      | `src/agent-runs.ts` with one example run, and `AgentRunsPlugin(agentRuns())` once `DatabasePlugin` is registered       |
-| `add audit`                                           | `AuditPlugin` writing each entry to the app's log; it needs `LoggerPlugin` (`setu add logger audit`)                   |
-| `add audit --storage file`                            | `AuditPlugin` writing `./audit.log`, which Git and the image leave out; one machine only                               |
-| `add storage --provider local`                        | `StoragePlugin` keeping files in `./uploads`, which Git and the image leave out; one machine only                      |
-| `add storage --provider s3` (or `b2`, `gcs`, `azure`) | the provider's client and its variables; the registration is printed, because it needs your bucket                     |
-| `add validation`                                      | `ValidationPlugin` answering RFC 9457 problem details; a bare `ValidationPlugin()` you have is kept                    |
-| `add openapi`                                         | `OpenApiPlugin` with the project's name as the title; a bare `OpenApiPlugin()` is kept                                 |
-| `add messaging`                                       | `MessagingPlugin`, and in a functional project the registration of the handlers `g subscription` writes                |
-| `add auth`                                            | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed          |
-| `add websocket`                                       | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                               |
-| `add telemetry`                                       | `TelemetryPlugin` without spans for `/live`, `/ready`, `/health` and `/metrics`                                        |
-| `add vector-store --dimensions <n>`                   | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                    |
-| `add vector-store --adapter qdrant`                   | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                                   |
-| `add vector-store --adapter pgvector`                 | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433                  |
-| `add messaging --broker custom`                       | the package only; the custom-arm registration is printed with its docs link                                            |
-| `add mcp`                                             | nothing in `setu.config.ts`; prints `McpPlugin({})` and what it needs before the app boots                             |
+| Command                                               | Writes                                                                                                                                                                                                      |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add http-security`                                   | `HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })`                                                                                                                                           |
+| `add config`                                          | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`                                                                                                                                              |
+| `add exceptions`                                      | the `errorHandler({ format: 'rfc9457' })` middleware, before the generated routes                                                                                                                           |
+| `add session`                                         | `SessionPlugin()` when the dotenv file holds a usable `SESSION_SECRET`, else printed                                                                                                                        |
+| `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin` with one example flag, switched off, that you replace                                                                                                                    |
+| `add database --type memory`                          | `DatabasePlugin({ type: 'memory' })`                                                                                                                                                                        |
+| `add database --type drizzle` or `prisma`             | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                                                                                                        |
+| `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`)                                                                                      |
+| `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself                                                                                               |
+| `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                                                                                                             |
+| `add agent-runs`                                      | `src/agent-runs.ts` with one example run, and `AgentRunsPlugin(agentRuns())` once `DatabasePlugin` is registered                                                                                            |
+| `add audit`                                           | `AuditPlugin` writing each entry to the app's log; it needs `LoggerPlugin` (`setu add logger audit`)                                                                                                        |
+| `add audit --storage file`                            | `AuditPlugin` writing `./audit.log`, which Git and the image leave out; one machine only                                                                                                                    |
+| `add storage --provider local`                        | `StoragePlugin` keeping files in `./uploads`, which Git and the image leave out; one machine only                                                                                                           |
+| `add storage --provider s3` (or `b2`, `gcs`, `azure`) | the provider's client and its variables; the registration is printed, because it needs your bucket                                                                                                          |
+| `add validation`                                      | `ValidationPlugin` answering RFC 9457 problem details; a bare `ValidationPlugin()` you have is kept                                                                                                         |
+| `add openapi`                                         | `OpenApiPlugin` with the project's name as the title; a bare `OpenApiPlugin()` is kept                                                                                                                      |
+| `add messaging`                                       | `MessagingPlugin`, and in a functional project the registration of the handlers `g subscription` writes                                                                                                     |
+| `add auth`                                            | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed                                                                                               |
+| `add websocket`                                       | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                                                                                                                    |
+| `add telemetry`                                       | `TelemetryPlugin` with no exporter, so it records nothing (noop mode): pass `exporter: 'otlp'` with the OpenTelemetry SDK peers to send spans; it also excludes `/live`, `/ready`, `/health` and `/metrics` |
+| `add vector-store --dimensions <n>`                   | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                                                                                                         |
+| `add vector-store --adapter qdrant`                   | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                                                                                                                        |
+| `add vector-store --adapter pgvector`                 | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433                                                                                                       |
+| `add messaging --broker custom`                       | the package only; the custom-arm registration is printed with its docs link                                                                                                                                 |
+| `add mcp`                                             | nothing in `setu.config.ts`; prints `McpPlugin({})` and what it needs before the app boots                                                                                                                  |
 
 Every Compose service it adds also gets a line in the README's "Local transport services" section.
 An existing `docker/compose.yaml` gains only the service it lacks; one without a block-style
@@ -239,7 +239,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - Beside `AgentRunsPlugin` and `database-plugin`, `add idempotency` writes the transactional option
   that a run definition with `transactionalTools` needs, except on Workers —
   `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
-  the `store` that `--store` selects.
+  the `store` that `--store` selects. The store uses the default `Idempotency` entity, so create its
+  table before starting, per the
+  [Tier-C idempotency store](database-stores.md#tier-c-idempotency-store) schema; the command prints
+  this note and writes no table.
 - `--backplane redis` and `messaging` write `topic: 'app.<project>.realtime'`, so two applications
   on one Redis or broker do not receive each other's messages. A workspace member uses the
   workspace's name, so members share one topic.

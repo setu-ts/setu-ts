@@ -39,7 +39,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
     applies: (f) => hasPackage(f, 'auth-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
-      "const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };",
+      "const pagePolicies: Record<string, PagePolicy> = { 'routes/_app/invite._index': { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })] } };",
   },
   {
     id: 'rate-limit',
@@ -51,7 +51,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
       f.runtime !== 'cloudflare-workers',
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
-      'const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };',
+      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })], handler };",
   },
   {
     // Each isolate counts in its own memory; a Durable Object counts for all of them.
@@ -64,7 +64,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
       f.runtime === 'cloudflare-workers',
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
-      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store: new DurableObjectRateLimitStore(env.RATE_LIMITS, runtime, { namespace: '<project>' }) })], handler };",
+      "const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5, store: new DurableObjectRateLimitStore(env.RATE_LIMITS, runtime, { namespace: '<project>' }), keyGenerator: (ctx) => { const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>('userEmail'); return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`; } })], handler };",
   },
   {
     id: 'upload',
@@ -73,7 +73,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
     applies: (f) => hasPackage(f, 'storage-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
-      "const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
+      "const pagePolicies: Record<string, PagePolicy> = { 'routes/_app/upload._index': { on: 'action', middleware: [createUploadMiddleware({ maxSize: 900 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
   },
   {
     id: 'upload',

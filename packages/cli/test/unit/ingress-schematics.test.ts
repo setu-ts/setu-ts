@@ -49,6 +49,8 @@ describe('class-based ingress schematic arms', () => {
       expect(files.map((file) => file.path)).toEqual([
         `src/ingress/order-item-${kind}.ingress.ts`,
         INGRESS_SEAM.barrel,
+        // Only the job writes a test beside its ingress file.
+        ...(kind === 'job' ? [`src/ingress/order-item-${kind}.test.ts`] : []),
       ]);
       expect(files[0]?.contents).toContain(decorator);
       expect(files[0]?.contents).toContain(
@@ -81,7 +83,10 @@ describe('class-based ingress schematic arms', () => {
 
   it('keeps a class-based project without QueuePlugin on the functional job shape', () => {
     const files = generateJob(deriveNames('order-item'), options(['decorator-plugin']));
-    expect(files.map((file) => file.path)).toEqual(['src/jobs/order-item.job.ts']);
+    expect(files.map((file) => file.path)).toEqual([
+      'src/jobs/order-item.job.ts',
+      'src/jobs/order-item.job.test.ts',
+    ]);
     expect(files[0]?.contents).toContain('runOrderItemJob');
     expect(files[0]?.contents).not.toContain('@Processor');
   });

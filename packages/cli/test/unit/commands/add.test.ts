@@ -942,6 +942,14 @@ describe('M139d add request and backend contracts', () => {
     expect(h.read('/app/setu.config.ts')).toContain('TelemetryPlugin');
   });
 
+  it('says the telemetry registration records nothing without an exporter', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': FUNCTIONAL_CONFIG });
+    expect(await h.run(['telemetry']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      "As written it has no exporter, so it records nothing (noop mode): pass exporter: 'otlp' with the OpenTelemetry SDK peers to send spans.",
+    );
+  });
+
   // An import of the symbol from another module binds it too: merging it into
   // the transport clause would declare `queueOptions` twice and the config would
   // not compile, so the edit refuses and the run prints the guidance.
@@ -6146,6 +6154,12 @@ describe('the complete registrations are written', () => {
       "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
     );
     expect(h.out.join('\n')).toContain(`  setu.config.ts now registers ${TRANSACTIONAL_CALL}.`);
+    // The store reads the default Idempotency entity: the run names the table
+    // it still needs instead of letting the application fail at startup.
+    expect(h.out.join('\n')).toContain('default `Idempotency` entity');
+    expect(h.out.join('\n')).toContain(
+      'https://setu-ts.dev/docs/database-stores/#tier-c-idempotency-store',
+    );
   });
 
   it('merges the store import into an existing database-plugin import', async () => {

@@ -93,7 +93,9 @@ describe('generated code and guidance', () => {
         `${emulator!.name} names the local emulator (${emulator!.develop}); leave it unset`,
       );
       const readme = h.fs.read('/work/svc/README.md').replace(/\s+/g, ' ');
-      expect(readme).toContain('Each connection variable has a local default for these services.');
+      expect(readme).toContain(
+        'Connection variables with a local default are listed in the dotenv file; set any others before starting.',
+      );
       expect(readme).not.toContain('.env');
     },
   );
@@ -118,7 +120,7 @@ describe('generated code and guidance', () => {
     for (const project of ['svc', 'other']) {
       const readme = h.fs.read(`/work/${project}/README.md`).replace(/\s+/g, ' ');
       expect(readme).toContain(
-        'Each connection variable in `local.env.example` has a local default for these services. A container does not read `local.env`.',
+        'Connection variables with a local default are listed in `local.env.example`; set any others before starting. A container does not read `local.env`.',
       );
       expect(h.fs.has(`/work/${project}/local.env.example`)).toBe(true);
     }

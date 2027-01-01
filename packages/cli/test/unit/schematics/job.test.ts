@@ -17,7 +17,11 @@ const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
 describe('job schematic', () => {
   it('emits a functional queue processor factory and managed barrel with queue installed', () => {
     const files = generateJob(deriveNames('widget'), options(['queue-plugin']));
-    expect(files.map((file) => file.path)).toEqual(['src/jobs/widget.job.ts', 'src/jobs/index.ts']);
+    expect(files.map((file) => file.path)).toEqual([
+      'src/jobs/widget.job.ts',
+      'src/jobs/index.ts',
+      'src/jobs/widget.job.test.ts',
+    ]);
     expect(files[0]!.contents).toContain(
       'createWidgetJobProcessor(\n  services: IServiceRegistry,\n): QueueProcessorDefinition<WidgetJobData>',
     );
@@ -30,8 +34,11 @@ describe('job schematic', () => {
   const files = generateJob(deriveNames('order-item'), options());
   const [file] = files;
 
-  it('emits exactly one file', () => {
-    expect(files).toHaveLength(1);
+  it('emits the job and its test', () => {
+    expect(files.map((file) => file.path)).toEqual([
+      'src/jobs/order-item.job.ts',
+      'src/jobs/order-item.job.test.ts',
+    ]);
   });
 
   it('emits it at src/jobs/order-item.job.ts', () => {
@@ -45,6 +52,16 @@ describe('job schematic', () => {
 
   it('declares the payload type the handler accepts', () => {
     expect(file.contents).toContain('export interface OrderItemJobData');
+  });
+
+  it('writes a test that runs the handler with an example payload', () => {
+    const test = files[1]!;
+    expect(test.path).toBe('src/jobs/order-item.job.test.ts');
+    expect(test.contents).toContain(
+      "import { ORDER_ITEM_JOB, runOrderItemJob } from './order-item.job.ts';",
+    );
+    expect(test.contents).toContain("await runOrderItemJob({ id: 'example' });");
+    expect(test.contents).toContain("expect(ORDER_ITEM_JOB).toEqual('order-item');");
   });
 
   it('names the declarative registration sites, not a plugin register body', () => {
@@ -176,6 +193,25 @@ export function createWidgetJobProcessor(
   };
 }
 `);
+  });
+});
+
+describe('job on Cloudflare Workers', () => {
+  it('emits only the delivered-job function, with no processor factory', () => {
+    const files = generateJob(deriveNames('widget'), {
+      runtime: 'cloudflare-workers',
+      plugins: new Set(['common']),
+      now: () => 0,
+      modules: [],
+      artifacts: {},
+    });
+    expect(files.map((file) => file.path)).toEqual([
+      'src/jobs/widget.job.ts',
+      'src/jobs/widget.job.test.ts',
+    ]);
+    expect(files[0]!.contents).toContain('export async function runWidgetJob');
+    expect(files[0]!.contents).not.toContain('JobProcessor');
+    expect(files[1]!.contents).toContain("runWidgetJob({ id: 'example', name: WIDGET_JOB");
   });
 });
 

@@ -595,6 +595,58 @@ describe('runGenerateCommand', () => {
     expect(err.text()).toMatch(/^Failed to write: \/app\/src\/services\/billing\S*: read-only fs/);
   });
 
+  it('refuses every built-in plugin name for g plugin, in either spelling', async () => {
+    const { readdirSync } = await import('node:fs');
+    const { fileURLToPath } = await import('node:url');
+    const packagesDir = fileURLToPath(new URL('../../../../packages/', import.meta.url));
+    const builtins = readdirSync(packagesDir)
+      .filter((entry) => entry.endsWith('-plugin'))
+      .sort();
+    expect(builtins.length).toBeGreaterThan(10);
+    for (const pkg of builtins) {
+      for (const name of [pkg, pkg.slice(0, -'-plugin'.length)]) {
+        const h = harness();
+        expect(await h.run(['plugin', name]), name).toBe(2);
+        expect(h.err.text(), name).toContain('is a built-in plugin');
+        expect(h.fs.projectWrites, name).toEqual([]);
+      }
+    }
+    // A name no built-in plugin owns still generates.
+    const ok = harness();
+    expect(await ok.run(['plugin', 'orders'])).toBe(0);
+    expect(ok.fs.read('/app/src/plugins/orders.plugin.ts')).toContain('OrdersPlugin');
+  });
+
+  it('names the file when a first module move fails with no path of its own', async () => {
+    const fs = createFakeFs({
+      '/app/deno.json': '{}',
+      '/app/src/controllers/billing.controller.ts': 'export function registerBillingRoutes() {}',
+    });
+    const err = createRecorder();
+    const code = await runGenerateCommand(parseArgs(['module', 'invoice', '--adopt-controllers']), {
+      warnAboutAncestorManifest: () => {},
+      fs: {
+        ...fs,
+        writeFile: (path, bytes) =>
+          path.endsWith('/write.lock/owner.json')
+            ? fs.writeFile(path, bytes)
+            : Promise.reject(
+                Object.assign(new Error('ENOSPC: no space left on device, write'), {
+                  code: 'ENOSPC',
+                }),
+              ),
+      },
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: err.sink,
+    });
+    expect(code).toBe(1);
+    expect(err.text()).toContain(
+      'Failed to write: /app/src/modules/invoice/billing.controller.ts: ENOSPC: no space left on device, write',
+    );
+  });
+
   it('refuses with exit 1 and writes nothing when a runtime marker is unreadable', async () => {
     const fs = createFakeFs({ '/app/package.json': '{}', '/app/bun.lock': '' });
     const err = createRecorder();
@@ -1076,7 +1128,7 @@ describe('runGenerateCommand — adopted and hand-wired artifacts (M70g, X4-4/F2
         'export function registerAdminRoutes(): void {}\n',
     });
 
-    expect(await h.run(['plugin', 'audit'])).toBe(0);
+    expect(await h.run(['plugin', 'billing'])).toBe(0);
     expect(h.fs.has('/app/src/controllers/index.ts')).toBe(false);
     expect(h.err.lines.join('\n')).not.toContain('Adopted');
   });

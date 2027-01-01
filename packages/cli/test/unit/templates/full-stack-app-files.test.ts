@@ -166,6 +166,9 @@ describe('full-stack app files', () => {
     expect(page).toContain("<Form ref={formRef} method='post'");
     expect(page).toContain("<input type='hidden' name='_csrf' value={csrfToken} />");
     expect(page).toContain('csrfToken: getCsrfToken(context)');
+    // While a create is being sent the inputs take no text: a successful one
+    // clears the form, so typing then would be lost. As in a generated module page.
+    expect(page.match(/readOnly=\{submitting\}/g)).toHaveLength(2);
     expect(page).not.toContain("/api/products'");
     expect(page).not.toContain('fetch(');
   });

@@ -132,20 +132,36 @@ intent and is skipped, and the action runs the branch the policy was meant to gu
 branch on the same `intent` field the policy reads: read `intent` from the body and switch on it.
 
 ```ts
-import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
+import { defaultRateLimitKey, rateLimitMiddleware } from '@setu-ts/auth-plugin';
+import { SESSION_STATE_KEY, type ISession } from '@setu-ts/common';
 import type { PagePolicy } from '@setu-ts/react-router-plugin';
 
 /** Five invites a minute per caller; the rename intent is not limited. */
 export const invitePolicy: PagePolicy = {
   on: 'action',
   intent: 'invite',
-  middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })],
+  middleware: [
+    rateLimitMiddleware({
+      windowMs: 60_000,
+      max: 5,
+      // The template's sign-in stores only `userEmail` in the session and sets
+      // no principal, so the default key would fall back to the client address
+      // and share one limit across signed-in users. Key on the session email
+      // when there is one, else on the default key.
+      keyGenerator: (ctx) => {
+        const email = (ctx.state.get(SESSION_STATE_KEY) as ISession | undefined)?.get<string>(
+          'userEmail',
+        );
+        return email === undefined || email === '' ? defaultRateLimitKey(ctx) : `user:${email}`;
+      },
+    }),
+  ],
 };
 ```
 
 Register it in `setu.config.ts` under the starter's `reactRouter.pagePolicies`, keyed by the page's
-route id, as the [Uploads](#uploads) policy is. The form names its intent in a hidden field beside
-the CSRF token:
+route id (for `app/routes/_app/invite._index.tsx`, `'routes/_app/invite._index'`), as the
+[Uploads](#uploads) policy is. The form names its intent in a hidden field beside the CSRF token:
 
 ```tsx
 /** The invite form names its intent beside the CSRF token. */
@@ -160,11 +176,13 @@ function InviteForm({ csrfToken }: { csrfToken: string }) {
 }
 ```
 
-The limiter is keyed by the signed-in user, or by client address for a signed-out caller
-(`user:<id>` → `ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`), because page groups
-run after the global `auth` middleware, so the user is usually already resolved when the policy
-runs. For a limit inside the action's own code, the documented tool is `createQuota` (`reserve`). An
-app with a hand-written intent check in its middleware keeps it.
+The example's `keyGenerator` keys by the session's `userEmail` when a signed-in caller has one, and
+falls back to the default key otherwise (`user:<id>` → `ip:<CLIENT_IP_STATE_KEY>` →
+`ip:<request.ip>` → `'anonymous'`), because page groups run after the global `auth` middleware, so
+the session is usually already loaded when the policy runs. Without a `keyGenerator`, a sign-in that
+sets no principal shares one limit by client address. For a limit inside the action's own code, the
+documented tool is `createQuota` (`reserve`). An app with a hand-written intent check in its
+middleware keeps it.
 
 ## Refusals in loaders and resource routes: `serviceCall`
 
