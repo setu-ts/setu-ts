@@ -82,10 +82,10 @@ function resolveRetryPolicy(
     const field = policy[key];
     return field === undefined ? defaults?.[key] : field;
   };
-  if (Object.hasOwn(policy, 'delay')) {
+  if ('delay' in Object(policy)) {
     throw new TypeError("resilience-plugin: 'delay' was renamed to 'delayMs'.");
   }
-  if (Object.hasOwn(policy, 'maxDelay')) {
+  if ('maxDelay' in Object(policy)) {
     throw new TypeError("resilience-plugin: 'maxDelay' was renamed to 'maxDelayMs'.");
   }
   const limit = pick('limit');
@@ -271,7 +271,7 @@ export class ResilienceService implements IResilienceService {
   #buildChain(options: WrapOptions, entry: ChainEntry): PatternChain {
     const opts = checks.required.object(`${entry} options`, options);
     const breakerPolicy = this.#resolveCircuitBreaker(opts.circuitBreaker, entry);
-    if (Object.hasOwn(opts, 'timeout')) {
+    if ('timeout' in Object(opts)) {
       throw new TypeError(`${entry}: 'timeout' was renamed to 'timeoutMs'.`);
     }
     const retryPolicy = this.#resolveRetry(opts.retry, entry);

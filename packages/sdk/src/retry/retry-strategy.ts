@@ -42,10 +42,10 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  */
 export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientRetryPolicy> {
   policy = checks.required.object('retry', policy);
-  if (Object.hasOwn(policy, 'delay')) {
+  if ('delay' in Object(policy)) {
     throw new TypeError("sdk retry: 'delay' was renamed to 'delayMs'.");
   }
-  if (Object.hasOwn(policy, 'maxDelay')) {
+  if ('maxDelay' in Object(policy)) {
     throw new TypeError("sdk retry: 'maxDelay' was renamed to 'maxDelayMs'.");
   }
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {

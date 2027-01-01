@@ -152,7 +152,7 @@ export function OnJobEvent(event: OnJobEventType, jobName?: string): SetuMethodD
 /** Refuses a retired scheduler retry key before recording the job. */
 function checkRetryDelay(options: ScheduleOptions | undefined): void {
   const retry = options?.retry;
-  if (retry != null && Object.hasOwn(retry, 'delay')) {
+  if (retry != null && 'delay' in Object(retry)) {
     throw new TypeError("scheduler retry: 'delay' was renamed to 'delayMs'.");
   }
 }

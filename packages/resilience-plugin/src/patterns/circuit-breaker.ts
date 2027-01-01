@@ -43,10 +43,10 @@ export function snapshotBreakerPolicy(
   const policy = checks.required.object(name, value);
   // One read of each field: the checked copy is the one used, so a getter
   // cannot pass the check and then hand the cooldown something else.
-  if (Object.hasOwn(policy, 'timeout')) {
+  if ('timeout' in Object(policy)) {
     throw new TypeError("circuitBreaker: 'timeout' was renamed to 'windowMs'.");
   }
-  if (Object.hasOwn(policy, 'resetTimeout')) {
+  if ('resetTimeout' in Object(policy)) {
     throw new TypeError("circuitBreaker: 'resetTimeout' was renamed to 'resetTimeoutMs'.");
   }
   const isFailure = checks.func(`${name}.isFailure`, policy.isFailure);

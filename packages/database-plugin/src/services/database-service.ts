@@ -792,7 +792,7 @@ export class DatabaseService implements IDatabaseService {
      */
     private readonly _writeStamps?: WriteStamps | undefined,
   ) {
-    if (_options != null && Object.hasOwn(_options, 'transactionTimeout')) {
+    if (_options != null && 'transactionTimeout' in Object(_options)) {
       throw new TypeError(
         "DatabaseService: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
       );

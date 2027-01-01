@@ -487,7 +487,7 @@ function buildStoreOptions(opts?: CacheStoreOptions): CacheStoreOptions {
   if (opts?.prefix !== undefined) {
     result.prefix = opts.prefix;
   }
-  if (opts !== undefined && Object.hasOwn(opts, 'defaultTtl')) {
+  if (opts !== undefined && 'defaultTtl' in Object(opts)) {
     throw new TypeError("cache-plugin: 'defaultTtl' was renamed to 'defaultTtlSeconds'.");
   }
   if (opts?.defaultTtlSeconds !== undefined) {

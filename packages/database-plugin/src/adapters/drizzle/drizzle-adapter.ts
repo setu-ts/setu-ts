@@ -400,7 +400,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     options?: DatabaseAdapterOptions | DrizzleAdapterOptions,
     warn?: (message: string) => void,
   ) {
-    if (options != null && Object.hasOwn(options, 'transactionTimeout')) {
+    if (options != null && 'transactionTimeout' in Object(options)) {
       throw new TypeError(
         "DrizzleAdapter: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
       );

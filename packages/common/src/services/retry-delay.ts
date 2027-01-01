@@ -65,10 +65,10 @@ export function retryDelayFor(
   attempt: number,
   random: () => number = Math.random,
 ): number {
-  if (Object.hasOwn(policy, 'delay')) {
+  if ('delay' in Object(policy)) {
     throw new TypeError("retryDelayFor: 'delay' was renamed to 'delayMs'.");
   }
-  if (Object.hasOwn(policy, 'maxDelay')) {
+  if ('maxDelay' in Object(policy)) {
     throw new TypeError("retryDelayFor: 'maxDelay' was renamed to 'maxDelayMs'.");
   }
   // A zero delay stays zero: `0 * 2 ** 1024` is `0 * Infinity`, which is NaN.

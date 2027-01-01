@@ -98,10 +98,10 @@ function isPositiveInteger(value: unknown): boolean {
 
 /** Refuses old option names before reading the policy. */
 function renamedBreakerKeyError(policy: CircuitBreakerPolicy): RangeError | null {
-  if (Object.hasOwn(policy, 'timeout')) {
+  if ('timeout' in Object(policy)) {
     return new RangeError("circuitBreaker: 'timeout' was renamed to 'windowMs'.");
   }
-  if (Object.hasOwn(policy, 'resetTimeout')) {
+  if ('resetTimeout' in Object(policy)) {
     return new RangeError("circuitBreaker: 'resetTimeout' was renamed to 'resetTimeoutMs'.");
   }
   return null;

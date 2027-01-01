@@ -182,3 +182,9 @@ it('refuses the old retry delay key when declaring scheduler decorators', () => 
   expect(() => Every(100, options)).toThrow(/delay.*delayMs/);
   expect(() => Delay(100, options)).toThrow(/delay.*delayMs/);
 });
+
+it('refuses an old retry delay key that the retry options inherit', () => {
+  const inherited = Object.create({ delay: 5 }) as { delay: number };
+  const retry = Object.assign(inherited, { limit: 2, delayMs: 10, backoff: 'fixed' as const });
+  expect(() => Every(100, { retry })).toThrow(/delay.*delayMs/);
+});

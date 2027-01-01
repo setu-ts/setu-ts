@@ -463,7 +463,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
     options?: DatabaseAdapterOptions | PrismaAdapterOptions,
     warn?: (message: string) => void,
   ) {
-    if (options != null && Object.hasOwn(options, 'transactionTimeout')) {
+    if (options != null && 'transactionTimeout' in Object(options)) {
       throw new TypeError(
         "PrismaAdapter: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
       );

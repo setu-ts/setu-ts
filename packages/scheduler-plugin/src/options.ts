@@ -81,7 +81,7 @@ export function checkJob(
   jobChecks.timerMs('timeoutMs', checked?.timeoutMs);
   const given = jobChecks.object('retry', checked?.retry);
   if (given === undefined) return;
-  if (Object.hasOwn(given, 'delay')) {
+  if ('delay' in Object(given)) {
     throw new SchedulerOptionRenamedError('retry.delay', 'retry.delayMs', '0.15.0');
   }
   if (!Number.isFinite(given.delayMs) || given.delayMs < 0) {

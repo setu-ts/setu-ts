@@ -670,7 +670,7 @@ function createAdapter(
 
 /** Refuses the retired adapter option at construction and at per-tenant registration. */
 function checkAdapterOptionNames(options: DatabaseAdapterOptions | undefined): void {
-  if (options != null && Object.hasOwn(options, 'transactionTimeout')) {
+  if (options != null && 'transactionTimeout' in Object(options)) {
     throw new TypeError(
       "database-plugin: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
     );
