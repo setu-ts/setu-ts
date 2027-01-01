@@ -323,6 +323,7 @@ import {
 } from '../utils/import-specifiers.ts';
 import { reindentLiteral } from '../templates/plugin-args.ts';
 import { RUNTIME_WIRING } from '../templates/rest.ts';
+import { runAddSignIn } from './add-sign-in.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
@@ -2427,7 +2428,7 @@ function isDenoOrdered(names: readonly string[]): boolean {
  * @param deps - Where the refusal is printed
  * @returns `true` when the config is over the cap and was refused
  */
-function configOverCap(
+export function configOverCap(
   text: string | undefined,
   configPath: string,
   deps: Pick<AddCommandDependencies, 'error'>,
@@ -2590,7 +2591,7 @@ function withExtraImport(
  * @param extraImports - The imports to bring in, when the registration reads any
  * @returns The merged source and its new import lines, or `undefined` on refusal
  */
-function mergeConfigImports(
+export function mergeConfigImports(
   source: string,
   extraImports: readonly LocalImport[] | undefined,
 ): ConfigImportMerge | undefined {
@@ -3092,7 +3093,7 @@ function withStarterWiring(
  * @param symbol - The provider's factory export
  * @returns `true` when the factory calls it
  */
-function factoryCallsProvider(source: string, bare: string, symbol: string): boolean {
+export function factoryCallsProvider(source: string, bare: string, symbol: string): boolean {
   const binding = providerBinding(source, bare, symbol);
   const scope = appFactoryScope(source);
   return (
@@ -4863,6 +4864,8 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   'signed-values': ['auth-plugin'],
   remember: ['session-plugin'],
   dimensions: ['vector-store-plugin'],
+  // The ready-made sign-in: one package, and one request.
+  'sign-in': ['auth-plugin'],
 };
 
 /**
@@ -5091,6 +5094,12 @@ export async function runAddCommand(
       deps.error(packageFlagRefusal(flag, applicable));
       return EXIT_USAGE;
     }
+  }
+  // `--sign-in` writes the whole ready-made sign-in of ONE project: with a
+  // second package the request is a usage error, before anything is read.
+  if (args.flags['sign-in'] !== undefined && packages.length > 1) {
+    deps.error(packageFlagRefusal('sign-in', ADD_FLAG_PACKAGES['sign-in']!));
+    return EXIT_USAGE;
   }
   // A member reached through a link refuses before the write lock is taken: the lock
   // itself is a directory written at the link's target (security audit F2). `--help`
@@ -5427,12 +5436,18 @@ async function addOne(
   // A single-package request reaches this function without the batch
   // dispatcher's allowlist pass, so these flags are judged here
   // too — the same wording, and before any write.
-  for (const flag of ['signed-values', 'remember', 'dimensions'] as const) {
+  for (const flag of ['signed-values', 'sign-in', 'remember', 'dimensions'] as const) {
     const applicable = ADD_FLAG_PACKAGES[flag]!;
     if (args.flags[flag] !== undefined && !applicable.includes(bare)) {
       deps.error(packageFlagRefusal(flag, applicable));
       return EXIT_USAGE;
     }
+  }
+  // The ready-made sign-in is its own command: it reads the project and
+  // writes the users table, the account module, the seven files of the guide
+  // and the wiring, so it runs before any of the planning below.
+  if (bare === 'auth-plugin' && args.flags['sign-in'] === true) {
+    return runAddSignIn(args, deps);
   }
   // `--remember` is a number of seconds. The dispatcher's gate answers the flag
   // left bare; every other malformed value is refused here, naming the flag.
@@ -9089,6 +9104,9 @@ function printAddHelp(log: (message: string) => void): void {
   log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
   log('--dimensions <n> registers the memory vector store for vectors of that length, your');
   log("embedding model's; without it the call is printed. Another adapter refuses it.");
+  log('--sign-in (with add auth only) writes the ready-made sign-in of the full-stack');
+  log('template: the users table, the account module, the pages and guards, and the');
+  log('auth and pagePolicies wiring. It needs add database --type drizzle first.');
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
   log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');

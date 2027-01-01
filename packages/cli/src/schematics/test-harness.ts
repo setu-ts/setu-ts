@@ -340,8 +340,8 @@ export function postgresAddressNeedsDatabase(address: string): boolean {
   return target !== null && POSTGRES_WITHOUT_DATABASE.test(target.protocol + target.pathname);
 }
 
-/** The check both support files run before they build the application. */
-const ASSERT_TEST_DATABASE = `/**
+/** The check every support file runs before it opens the application or its database. */
+export const ASSERT_TEST_DATABASE = `/**
  * Stops the tests when DATABASE_URL is not the test database \`.env.test\` names, or when
  * \`setu add database\` configured them and the file names none. PostgreSQL addresses
  * must name a database. A variable exported in the shell wins over the file.
