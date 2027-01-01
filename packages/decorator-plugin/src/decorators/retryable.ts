@@ -8,8 +8,8 @@
  * binding and calls the SAME `resilience.wrap(fn, { retry })()` an application
  * calls by hand, so both entry points merge in one place: the partial policy
  * merges over the plugin's `defaultRetry` in `ResilienceService#resolveRetry`,
- * with `RetryPolicy`'s own names (`limit`, `delay`, `backoff`, `jitter`,
- * `maxDelay`, `retryOn`) — no second vocabulary.
+ * with `RetryPolicy`'s own names (`limit`, `delayMs`, `backoff`, `jitter`,
+ * `maxDelayMs`, `retryOn`) — no second vocabulary.
  *
  * Only methods returning a `Promise` can be decorated — a type error
  * otherwise. The provider is resolved on the first call through the binding
@@ -40,7 +40,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  *
  * @param policy - The partial retry policy, merged over the plugin's
  *   `defaultRetry`; with no default configured it must carry `limit` and
- *   `delay` itself. OMITTED (a bare `@Retryable()`), the replacement passes
+ *   `delayMs` itself. OMITTED (a bare `@Retryable()`), the replacement passes
  *   `retry: true` — the plugin's `defaultRetry` — so a provider written to
  *   the older `boolean | RetryPolicy` contract still sees a valid value.
  * @returns A standard method decorator; the method must return a `Promise`
@@ -63,7 +63,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * class Rates {
  *   constructor(readonly resilience: IResilienceService) {}
  *
- *   @Retryable({ maxDelay: 1500 })
+ *   @Retryable({ maxDelayMs: 1500 })
  *   async fetch(): Promise<string> {
  *     const response = await fetch('https://rates.example.com/latest');
  *     if (!response.ok) throw Object.assign(new Error('Rates request failed'), { status: response.status });
@@ -74,7 +74,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * const app = createApplication({
  *   plugins: [
  *     RuntimePlugin(),
- *     ResiliencePlugin({ defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' } }),
+ *     ResiliencePlugin({ defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential' } }),
  *     DecoratorPlugin({ services: [Rates] }),
  *   ],
  * });

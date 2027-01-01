@@ -1,9 +1,9 @@
 /**
  * Unit tests for the plugin factory: capability registration, the
- * post-M70a pipeline-first behavior (no setRpcHandler call), the health
+ * pipeline-first dispatch, the health
  * indicator, and teardown.
  *
- * After M70a, GrpcPlugin no longer calls adapter.setRpcHandler. gRPC
+ * gRPC
  * dispatch is handled by the kernel terminal handler after the middleware
  * pipeline runs. The plugin simply registers IGrpcService under
  * CAPABILITIES.GRPC.
@@ -118,18 +118,6 @@ describe('GrpcPlugin — registration (post-M70a)', () => {
     const service = harness.registered.get(CAPABILITIES.GRPC) as IGrpcService;
     expect(service).toBeDefined();
     expect(typeof service.addService).toBe('function');
-    expect(service.available).toBe(true);
-  });
-
-  it('does NOT call adapter.setRpcHandler (M70a: kernel dispatches gRPC)', async () => {
-    const harness = createHarness();
-    await GrpcPlugin({ connectModule: runtimeWith() }).register?.(harness.ctx);
-
-    // After M70a, the plugin no longer installs a fetch handler on the adapter.
-    // The harness no longer tracks installedHandlers because the plugin never
-    // calls setRpcHandler. The plugin simply registers IGrpcService.
-    const service = harness.registered.get(CAPABILITIES.GRPC) as IGrpcService;
-    expect(service).toBeDefined();
     expect(service.available).toBe(true);
   });
 

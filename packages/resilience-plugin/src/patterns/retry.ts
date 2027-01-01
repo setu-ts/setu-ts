@@ -41,7 +41,7 @@ export type ResolvedRetryPolicy = Omit<RetryPolicy, 'backoff'> & {
  * @returns Nothing
  * @throws {RangeError} For an unsafe/nonpositive integer limit, a delay that
  * is negative, not finite, or longer than a runtime timer can wait (2^31 - 1
- * ms), a `maxDelay` outside that same range, a `backoff` other than
+ * ms), a `maxDelayMs` outside that same range, a `backoff` other than
  * `'fixed'` or `'exponential'`, a `jitter` that is neither
  * `'none'` nor `'full'`, or a present `retryOn` that is not a function
  * @internal
@@ -50,19 +50,23 @@ export function validateRetryPolicy(policy: ResolvedRetryPolicy, label: string):
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {
     throw new RangeError(`${label}: limit must be a safe integer greater than or equal to 1`);
   }
-  if (!Number.isFinite(policy.delay) || policy.delay < 0 || policy.delay > MAX_TIMER_DELAY_MS) {
+  if (
+    !Number.isFinite(policy.delayMs) ||
+    policy.delayMs < 0 ||
+    policy.delayMs > MAX_TIMER_DELAY_MS
+  ) {
     throw new RangeError(
       `${label}: delay must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
     );
   }
   if (
-    policy.maxDelay !== undefined &&
-    (!Number.isFinite(policy.maxDelay) ||
-      policy.maxDelay < 0 ||
-      policy.maxDelay > MAX_TIMER_DELAY_MS)
+    policy.maxDelayMs !== undefined &&
+    (!Number.isFinite(policy.maxDelayMs) ||
+      policy.maxDelayMs < 0 ||
+      policy.maxDelayMs > MAX_TIMER_DELAY_MS)
   ) {
     throw new RangeError(
-      `${label}: maxDelay must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
+      `${label}: maxDelayMs must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
     );
   }
   if (

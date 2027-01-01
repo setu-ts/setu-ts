@@ -603,7 +603,7 @@ describe('cache transaction-scope deferral', () => {
   });
 
   it('setNow follows the rules of set for the lifetime and the key', async () => {
-    const stack = await buildStack({ cache: { options: { defaultTtl: 30 } } });
+    const stack = await buildStack({ cache: { options: { defaultTtlSeconds: 30 } } });
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
     await cache.setNow('key', 'value');
     await cache.setNow('key', 'value', 0);

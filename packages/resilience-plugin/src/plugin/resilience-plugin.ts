@@ -27,8 +27,8 @@ import { VERSION } from '../version.ts';
  * @example
  * ```typescript
  * app.register(ResiliencePlugin({
- *   defaultCircuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000 },
- *   defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' },
+ *   defaultCircuitBreaker: { threshold: 5, windowMs: 10_000, resetTimeoutMs: 30_000 },
+ *   defaultRetry: { limit: 3, delayMs: 100, backoff: 'exponential' },
  *   defaultBulkhead: { maxConcurrent: 10, maxQueue: 20 },
  * }));
  * ```

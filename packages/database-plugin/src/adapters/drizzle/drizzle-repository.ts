@@ -4,7 +4,8 @@
  * @module
  */
 import type { EntityKey } from '@setu-ts/common';
-import { BaseRepository, type DataSource } from '../../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
+import { BaseRepository } from '../../repositories/base-repository.ts';
 import type { DatabaseAdapterType } from '../../interfaces/index.ts';
 
 /**
@@ -24,7 +25,7 @@ export class DrizzleRepository<
   Create = Partial<Entity>,
 > extends BaseRepository<Entity, Id, Create> {
   constructor(
-    protected override readonly _dataSource: DataSource,
+    protected override readonly _dataSource: IDataSource,
     adapterType: DatabaseAdapterType = 'drizzle',
   ) {
     super(_dataSource, adapterType);

@@ -523,7 +523,7 @@ export class SchedulerService implements IScheduler {
    * @throws {TypeError} Rejects a name that is blank or holds a control character,
    * a handler that is no function, options or a `retry` that are no object, a
    * `retry.limit` that is no number, or an unknown `retry.backoff`.
-   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, a
+   * @throws {RangeError} Rejects a non-finite or negative `retry.delayMs`, a
    * `retry.limit` that is not a whole number of at least 1, or a `timeZone` that
    * is not an IANA zone name.
    */
@@ -579,7 +579,7 @@ export class SchedulerService implements IScheduler {
    * Long intervals use bounded timer chunks without an upper interval limit.
    * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
    * @throws {RangeError} Rejects an `intervalMs` that is not finite or is below 1,
-   * and a bad `retry.delay` or `retry.limit`, as `cron()` does.
+   * and a bad `retry.delayMs` or `retry.limit`, as `cron()` does.
    */
   async every<T = unknown>(
     name: string,
@@ -625,7 +625,7 @@ export class SchedulerService implements IScheduler {
    * Zero is accepted; there is no upper delay limit.
    * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
    * @throws {RangeError} Rejects a non-finite or negative `delayMs`, and a bad
-   * `retry.delay` or `retry.limit`, as `cron()` does.
+   * `retry.delayMs` or `retry.limit`, as `cron()` does.
    */
   async delay<T = unknown>(
     name: string,

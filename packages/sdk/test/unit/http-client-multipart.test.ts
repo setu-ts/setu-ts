@@ -57,7 +57,7 @@ describe('HTTP client multipart bodies', () => {
     const client = createClient({
       baseUrl: 'https://example.test',
       timing: { now: () => 0, sleep: () => Promise.resolve() },
-      retry: { limit: 2, delay: 0, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
       fetch: async (_input, init) => {
         bodies.push(init?.body);
         const form = await new Request('https://example.test/uploads', init).formData();

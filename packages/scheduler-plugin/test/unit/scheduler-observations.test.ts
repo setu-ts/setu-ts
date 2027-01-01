@@ -497,7 +497,7 @@ describe('observed SchedulerService fires', () => {
         calls++;
         throw new Error('attempt-canary');
       },
-      { retry: { limit: 2, delay: 10, backoff: 'fixed' } },
+      { retry: { limit: 2, delayMs: 10, backoff: 'fixed' } },
     );
     // Two-phase advance: the first fires the job; a macrotask lets the fire
     // chain reach the executor and arm its backoff sleep; the second fires
@@ -941,7 +941,7 @@ describe('SchedulerPlugin diagnostics wiring', () => {
               trigger: 'delay',
               name: 'hostile',
               delayMs: 10,
-              retry: { limit: 3, delay: 5, backoff: 'fixed' },
+              retry: { limit: 3, delayMs: 5, backoff: 'fixed' },
               handler: () => {
                 counts.handlerRuns++;
                 return hostile as unknown as Promise<void>;
@@ -1113,7 +1113,7 @@ describe('SchedulerPlugin diagnostics wiring', () => {
               trigger: 'delay',
               name: 'job',
               delayMs: 10,
-              retry: { limit: 3, delay: 5, backoff: 'fixed' },
+              retry: { limit: 3, delayMs: 5, backoff: 'fixed' },
               handler: () => {
                 state.runs++;
                 const late = {
@@ -1159,7 +1159,7 @@ describe('SchedulerPlugin diagnostics wiring', () => {
               trigger: 'delay',
               name: 'job',
               delayMs: 10,
-              retry: { limit: 3, delay: 5, backoff: 'fixed' },
+              retry: { limit: 3, delayMs: 5, backoff: 'fixed' },
               handler: () => {
                 state.runs++;
                 return hostile;
@@ -1420,7 +1420,7 @@ async function runScenario(mode: 'off' | 'on' | 'failing'): Promise<{
         throw new Error('attempt-canary');
       }
     },
-    { retry: { limit: 2, delay: 10, backoff: 'fixed' } },
+    { retry: { limit: 2, delayMs: 10, backoff: 'fixed' } },
   );
   await step(60);
   await step(100);

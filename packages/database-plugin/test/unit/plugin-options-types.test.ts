@@ -59,7 +59,7 @@ function assertOptionArms(): void {
   DatabasePlugin({ type: 'prisma', options: { prismaClient: {} } });
   DatabasePlugin({
     type: 'prisma',
-    options: { prismaClient: {}, provider: 'postgresql', transactionTimeout: 60_000 },
+    options: { prismaClient: {}, provider: 'postgresql', transactionTimeoutMs: 60_000 },
   });
   DatabasePlugin({
     type: 'drizzle',

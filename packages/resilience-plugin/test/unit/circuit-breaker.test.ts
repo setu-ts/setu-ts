@@ -3,7 +3,7 @@ import type { CircuitBreakerPolicy } from '@setu-ts/common';
 import { CircuitBreaker } from '../../src/patterns/circuit-breaker.ts';
 import { CircuitOpenError } from '../../src/errors.ts';
 
-const POLICY: CircuitBreakerPolicy = { threshold: 3, timeout: 1000, resetTimeout: 5000 };
+const POLICY: CircuitBreakerPolicy = { threshold: 3, windowMs: 1000, resetTimeoutMs: 5000 };
 
 /** A controllable monotonic clock. */
 function clock(start = 0): { now: number; hrtime: () => number } {
@@ -34,8 +34,8 @@ describe('CircuitBreaker', () => {
     let reads = 0;
     const policy = {
       threshold: 1,
-      timeout: 1000,
-      get resetTimeout() {
+      windowMs: 1000,
+      get resetTimeoutMs() {
         reads++;
         return reads === 1 ? 500 : Number.NaN;
       },
@@ -82,7 +82,7 @@ describe('CircuitBreaker', () => {
       calls++;
       return Promise.resolve('ok');
     };
-    c.now = 1000; // < resetTimeout
+    c.now = 1000; // < resetTimeoutMs
     const err = await expectReject(breaker.execute(counted));
     expect(err instanceof CircuitOpenError).toBe(true);
     expect(calls).toBe(0);
@@ -150,7 +150,7 @@ describe('CircuitBreaker', () => {
     expect(breaker.state).toBe('closed');
   });
 
-  it('refuses a second call while the trial is young, and admits the next one at resetTimeout', async () => {
+  it('refuses a second call while the trial is young, and admits the next one at resetTimeoutMs', async () => {
     const c = clock();
     const breaker = new CircuitBreaker(POLICY, c.hrtime);
     for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
@@ -165,12 +165,12 @@ describe('CircuitBreaker', () => {
     );
     await flush();
 
-    // Younger than resetTimeout: refused.
+    // Younger than resetTimeoutMs: refused.
     const refused = await expectReject(breaker.execute(() => Promise.resolve('second')));
     expect(refused instanceof CircuitOpenError).toBe(true);
 
     // At the trial age, the call becomes the new trial; a third call is refused again.
-    c.now = 5000 + POLICY.resetTimeout;
+    c.now = 5000 + POLICY.resetTimeoutMs;
     let releaseSecond: (v: string) => void = () => {};
     const second = breaker.execute(
       () =>
@@ -199,7 +199,7 @@ describe('CircuitBreaker', () => {
     const breaker = new CircuitBreaker(POLICY, c.hrtime);
     for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
     const calls = [];
-    for (const at of [5000, 5000 + POLICY.resetTimeout]) {
+    for (const at of [5000, 5000 + POLICY.resetTimeoutMs]) {
       c.now = at;
       const gate = Promise.withResolvers<string>();
       const settled = breaker.execute(() => gate.promise);
@@ -224,10 +224,13 @@ describe('CircuitBreaker', () => {
   });
 
   it.each([1000, 0])(
-    'a trial closes the circuit after a call from before it opened failed meanwhile (resetTimeout %i)',
-    async (resetTimeout) => {
+    'a trial closes the circuit after a call from before it opened failed meanwhile (resetTimeoutMs %i)',
+    async (resetTimeoutMs) => {
       const c = clock();
-      const breaker = new CircuitBreaker({ threshold: 2, timeout: 60_000, resetTimeout }, c.hrtime);
+      const breaker = new CircuitBreaker(
+        { threshold: 2, windowMs: 60_000, resetTimeoutMs },
+        c.hrtime,
+      );
       const early = Promise.withResolvers<string>();
       const earlySettled = breaker.execute(() => early.promise);
       for (let i = 0; i < 2; i++) await expectReject(breaker.execute(boom));
@@ -269,10 +272,10 @@ describe('CircuitBreaker', () => {
     expect(breaker.state).toBe('open');
   });
 
-  it('closes under steady traffic when a healthy call takes longer than resetTimeout', async () => {
+  it('closes under steady traffic when a healthy call takes longer than resetTimeoutMs', async () => {
     const c = clock();
     const breaker = new CircuitBreaker(
-      { threshold: 1, timeout: 10_000, resetTimeout: 100 },
+      { threshold: 1, windowMs: 10_000, resetTimeoutMs: 100 },
       c.hrtime,
     );
     await expectReject(breaker.execute(boom));
@@ -313,7 +316,7 @@ describe('CircuitBreaker', () => {
 
     const first = breaker.execute(gated);
     await flush();
-    c.now = 5000 + POLICY.resetTimeout;
+    c.now = 5000 + POLICY.resetTimeoutMs;
     const second = breaker.execute(gated);
     await flush();
 
@@ -347,7 +350,7 @@ describe('CircuitBreaker', () => {
 
     const first = breaker.execute(gated);
     await flush();
-    c.now = 5000 + POLICY.resetTimeout;
+    c.now = 5000 + POLICY.resetTimeoutMs;
     const second = breaker.execute(gated);
     await flush();
 
@@ -360,10 +363,10 @@ describe('CircuitBreaker', () => {
     // restarted cooldown has fully elapsed.
     resolvers[0]!('late');
     expect(await first).toBe('late');
-    c.now = 5000 + POLICY.resetTimeout * 2 - 1;
+    c.now = 5000 + POLICY.resetTimeoutMs * 2 - 1;
     const refused = await expectReject(breaker.execute(() => Promise.resolve('x')));
     expect(refused instanceof CircuitOpenError).toBe(true);
-    c.now = 5000 + POLICY.resetTimeout * 2;
+    c.now = 5000 + POLICY.resetTimeoutMs * 2;
     expect(breaker.state).toBe('half-open');
   });
 
@@ -381,16 +384,16 @@ describe('CircuitBreaker', () => {
         }),
     );
     await flush();
-    // The trial grows older than resetTimeout, with no replacement admitted.
-    c.now = 5000 + POLICY.resetTimeout + 10;
+    // The trial grows older than resetTimeoutMs, with no replacement admitted.
+    c.now = 5000 + POLICY.resetTimeoutMs + 10;
 
     release('late-but-current');
     expect(await trial).toBe('late-but-current');
     expect(breaker.state).toBe('closed');
   });
 
-  it('with resetTimeout 0, a concurrent call is refused until the trial is timeout old', async () => {
-    const policy: CircuitBreakerPolicy = { threshold: 1, timeout: 700, resetTimeout: 0 };
+  it('with resetTimeoutMs 0, a concurrent call is refused until the trial is windowMs old', async () => {
+    const policy: CircuitBreakerPolicy = { threshold: 1, windowMs: 700, resetTimeoutMs: 0 };
     const c = clock();
     const breaker = new CircuitBreaker(policy, c.hrtime);
     await expectReject(breaker.execute(boom));
@@ -404,12 +407,12 @@ describe('CircuitBreaker', () => {
     );
     await flush();
 
-    // Younger than `timeout`: refused.
+    // Younger than `windowMs`: refused.
     c.now = 699;
     const refused = await expectReject(breaker.execute(() => Promise.resolve('second')));
     expect(refused instanceof CircuitOpenError).toBe(true);
 
-    // At `timeout` the call replaces the trial.
+    // At `windowMs` the call replaces the trial.
     c.now = 700;
     let releaseSecond: (v: string) => void = () => {};
     const second = breaker.execute(
@@ -444,7 +447,7 @@ describe('CircuitBreaker', () => {
 
     const first = breaker.execute(gated);
     await flush();
-    c.now = 5000 + POLICY.resetTimeout;
+    c.now = 5000 + POLICY.resetTimeoutMs;
     const second = breaker.execute(gated);
     await flush();
 
@@ -456,7 +459,7 @@ describe('CircuitBreaker', () => {
 });
 
 describe('CircuitBreaker — the rate arm', () => {
-  const rate = { failureRateThreshold: 50, minimumCalls: 4, timeout: 1000, resetTimeout: 5000 };
+  const rate = { failureRateThreshold: 50, minimumCalls: 4, windowMs: 1000, resetTimeoutMs: 5000 };
   const ok = () => Promise.resolve('ok');
   it('waits for minimumCalls even with all failures, then trips at the minimum', async () => {
     const breaker = new CircuitBreaker(rate, () => 0);
@@ -478,7 +481,7 @@ describe('CircuitBreaker — the rate arm', () => {
   });
   it('expires old buckets on the clock and clears the window after a successful probe', async () => {
     const c = clock(99);
-    const breaker = new CircuitBreaker({ ...rate, resetTimeout: 50 }, c.hrtime);
+    const breaker = new CircuitBreaker({ ...rate, resetTimeoutMs: 50 }, c.hrtime);
     for (let n = 0; n < 3; n++) await expectReject(breaker.execute(boom));
     c.now = 1000; // bucket 0 expires, even though the calls are only 901 ms old
     await expectReject(breaker.execute(boom));
@@ -534,7 +537,10 @@ describe('CircuitBreaker — the rate arm', () => {
 });
 
 it('records success when a protected call ignores a mid-flight abort and resolves', async () => {
-  const breaker = new CircuitBreaker({ threshold: 1, timeout: 1000, resetTimeout: 1000 }, () => 0);
+  const breaker = new CircuitBreaker(
+    { threshold: 1, windowMs: 1000, resetTimeoutMs: 1000 },
+    () => 0,
+  );
   const controller = new AbortController();
   await expect(
     breaker.execute(() => {
@@ -577,8 +583,8 @@ describe('what counts as a failure', () => {
     const policy = {
       failureRateThreshold: 50,
       minimumCalls: 4,
-      timeout: 1000,
-      resetTimeout: 5000,
+      windowMs: 1000,
+      resetTimeoutMs: 5000,
     };
     const breaker = new CircuitBreaker(policy, clock().hrtime);
     for (let i = 0; i < 6; i++) await expectReject(breaker.execute(missing));

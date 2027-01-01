@@ -47,8 +47,6 @@ import { bindValidatorReader, recordValidated, serviceMiddleware } from './valid
  * The formatters whose bodies are Problem Details and therefore require the
  * `application/problem+json` media type (RFC 9457 §3).
  *
- * The deprecated `rfc7807Formatter` is an alias bound to the same object, so it
- * needs no separate entry — a fact pinned by a reference-equality test.
  */
 const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ValidationErrorFormatter> = new Set([
   rfc9457Formatter,
@@ -444,8 +442,6 @@ export function buildValidationMiddleware<S>(
   // that `response.json()` sets. Keyed off the RESOLVED formatter rather than
   // the format string, so passing a reference (`errorFormat: rfc9457Formatter`)
   // agrees with passing the alias (`errorFormat: 'rfc9457'`). The deprecated
-  // `rfc7807Formatter` is the same object, so it is covered by this membership
-  // test without a second entry.
   const isProblemJson = PROBLEM_DETAILS_FORMATTERS.has(formatter);
   // The schema shape is read ONCE, when the middleware is built, never per
   // request: which fields take a list, which names the header fields use, and

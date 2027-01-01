@@ -10,10 +10,11 @@ wraps an application-built `ICacheStore` (see
 **TTL and values.** TTLs are seconds; a fraction is kept to the millisecond.
 
 - Zero or less stores nothing and removes the entry under that key.
-- Without a TTL and without `defaultTtl`, an entry has no end. It stays until it is deleted or
-  evicted.
-- `NaN`, an infinite TTL and one above 8,640,000,000,000 throw `RangeError`. A bad `defaultTtl` is
-  refused when `CachePlugin(...)` is called, a bad `ttlSeconds` when `cacheMiddleware(...)` is.
+- Without a TTL and without `defaultTtlSeconds`, an entry has no end. It stays until it is deleted
+  or evicted.
+- `NaN`, an infinite TTL and one above 8,640,000,000,000 throw `RangeError`. A bad
+  `defaultTtlSeconds` is refused when `CachePlugin(...)` is called, a bad `ttlSeconds` when
+  `cacheMiddleware(...)` is.
 - The memory and Redis stores keep a JSON copy: changing an object after `set`, or a `get` result,
   does not change the cache, and a `Date` reads back as its ISO string. A value with no JSON form
   (`undefined`, a function, a `BigInt`, a cycle) makes `set` throw `TypeError`. What a store of your
@@ -66,16 +67,16 @@ if (cache instanceof CacheService) {
 
 Fields of `options`:
 
-| Field              | Store    | Default                              | Description                                                                         |
-| ------------------ | -------- | ------------------------------------ | ----------------------------------------------------------------------------------- |
-| `prefix`           | all      | Redis: `cache:<name>:`; others: none | Put before every key.                                                               |
-| `defaultTtl`       | all      | none                                 | TTL in seconds when a call gives none.                                              |
-| `maxSize`          | `memory` | `1000`                               | The most entries.                                                                   |
-| `maxBytes`         | `memory` | 64 MiB                               | The most bytes, at two per character of key and JSON text. `Infinity` for no limit. |
-| `url`              | `redis`  | `redis://localhost:6379`             | Where Redis is.                                                                     |
-| `client`           | `redis`  | —                                    | A client your application created, used instead of `url`.                           |
-| `commandTimeoutMs` | `redis`  | `15000`                              | The bound on one command.                                                           |
-| `store`            | `custom` | —                                    | Your own `ICacheStore`.                                                             |
+| Field               | Store    | Default                              | Description                                                                         |
+| ------------------- | -------- | ------------------------------------ | ----------------------------------------------------------------------------------- |
+| `prefix`            | all      | Redis: `cache:<name>:`; others: none | Put before every key.                                                               |
+| `defaultTtlSeconds` | all      | none                                 | TTL in seconds when a call gives none.                                              |
+| `maxSize`           | `memory` | `1000`                               | The most entries.                                                                   |
+| `maxBytes`          | `memory` | 64 MiB                               | The most bytes, at two per character of key and JSON text. `Infinity` for no limit. |
+| `url`               | `redis`  | `redis://localhost:6379`             | Where Redis is.                                                                     |
+| `client`            | `redis`  | —                                    | A client your application created, used instead of `url`.                           |
+| `commandTimeoutMs`  | `redis`  | `15000`                              | The bound on one command.                                                           |
+| `store`             | `custom` | —                                    | Your own `ICacheStore`.                                                             |
 
 The application logger warns once at startup about options the selected store ignores.
 
@@ -175,7 +176,8 @@ one refresh runs behind them; the runtime's `waitUntil` keeps it alive where the
 - Past its TTL, only a `getOrSet` with `staleSeconds` sees the entry. `get`, `has` and a `getOrSet`
   without it treat the entry as absent.
 - `null` is not stored with a stale window; a refresh that gives `null` removes the entry.
-- `staleSeconds` is a finite number from 0 and needs a TTL, from the call or from `defaultTtl`.
+- `staleSeconds` is a finite number from 0 and needs a TTL, from the call or from
+  `defaultTtlSeconds`.
 
 ## Inside a database transaction
 

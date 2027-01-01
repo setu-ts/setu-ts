@@ -72,7 +72,7 @@ describe('non-HTTP ingress decorators', () => {
       @Delay(5_000)
       warm(): void {}
 
-      @Delay(0, { data: { source: 'delay' } })
+      @Delay(0, { data: { source: 'delayMs' } })
       now(): void {}
     }
 
@@ -88,7 +88,7 @@ describe('non-HTTP ingress decorators', () => {
         kind: 'scheduler-delay',
         handler: 'now',
         delayMs: 0,
-        options: { data: { source: 'delay' } },
+        options: { data: { source: 'delayMs' } },
       },
     ]);
   });
@@ -101,7 +101,7 @@ describe('non-HTTP ingress decorators', () => {
       @Cron('0 2 * * *')
       cron(): void {}
 
-      @Every(1_000, { retry: { limit: 2, delay: 1, backoff: 'fixed' } })
+      @Every(1_000, { retry: { limit: 2, delayMs: 1, backoff: 'fixed' } })
       every(): void {}
 
       @Subscribe('user.created')
@@ -115,7 +115,7 @@ describe('non-HTTP ingress decorators', () => {
         kind: 'scheduler-every',
         handler: 'every',
         intervalMs: 1_000,
-        options: { retry: { limit: 2, delay: 1, backoff: 'fixed' } },
+        options: { retry: { limit: 2, delayMs: 1, backoff: 'fixed' } },
       },
       { kind: 'messaging', handler: 'subscription', topic: 'user.created' },
     ]);
@@ -174,4 +174,11 @@ describe('non-HTTP ingress decorators', () => {
     metadataStore.clear();
     expect(metadataStore.getIngress(Handler)).toEqual([]);
   });
+});
+
+it('refuses the old retry delay key when declaring scheduler decorators', () => {
+  const options = { retry: { limit: 2, delayMs: 10, delay: undefined, backoff: 'fixed' as const } };
+  expect(() => Cron('0 1 * * *', options)).toThrow(/delay.*delayMs/);
+  expect(() => Every(100, options)).toThrow(/delay.*delayMs/);
+  expect(() => Delay(100, options)).toThrow(/delay.*delayMs/);
 });

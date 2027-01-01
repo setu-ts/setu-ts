@@ -464,16 +464,10 @@ mail outage to drain its replicas restores the previous behaviour with
 | Export                        | Kind      |
 | ----------------------------- | --------- |
 | `adaptNodemailerModule`       | function  |
-| `adaptSesModule`              | function  |
 | `createProvider`              | function  |
 | `escapeHtml`                  | function  |
 | `loadNodemailerModule`        | function  |
-| `loadSesModule`               | function  |
 | `MailPlugin`                  | function  |
-| `toNodemailerMessage`         | function  |
-| `toSendGridBody`              | function  |
-| `toSesInput`                  | function  |
-| `validateSesClient`           | function  |
 | `validateSmtpTransport`       | function  |
 | `LogProvider`                 | class     |
 | `MailService`                 | class     |

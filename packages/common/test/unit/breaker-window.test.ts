@@ -27,12 +27,12 @@ interface ConformanceRow {
   readonly failuresAt?: readonly [number, number];
 }
 
-const COUNT: CircuitBreakerCountPolicy = { threshold: 3, timeout: 1000, resetTimeout: 500 };
+const COUNT: CircuitBreakerCountPolicy = { threshold: 3, windowMs: 1000, resetTimeoutMs: 500 };
 const RATE: CircuitBreakerRatePolicy = {
   failureRateThreshold: 50,
   minimumCalls: 4,
-  timeout: 1000,
-  resetTimeout: 500,
+  windowMs: 1000,
+  resetTimeoutMs: 500,
 };
 
 /** One failing call in three, `rounds` times, one millisecond apart. */
@@ -67,7 +67,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     trips: [false, false, true],
   },
   {
-    name: 'count: a failure exactly timeout old has left the window',
+    name: 'count: a failure exactly windowMs old has left the window',
     policy: COUNT,
     steps: [
       [0, 'F'],
@@ -78,7 +78,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     failuresAt: [1000, 2],
   },
   {
-    name: 'count: a failure one millisecond younger than timeout still counts',
+    name: 'count: a failure one millisecond younger than windowMs still counts',
     policy: COUNT,
     steps: [
       [0, 'F'],
@@ -101,7 +101,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'count: the window keeps at most threshold failures and still trips',
-    policy: { threshold: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { threshold: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'F'],
@@ -121,7 +121,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     trips: [false, false],
     failuresAt: [1200, 1],
   },
-  // Rate arm: ten buckets of timeout / 10.
+  // Rate arm: ten buckets of windowMs / 10.
   {
     name: 'rate: below minimumCalls never trips, even at 100 %',
     policy: RATE,
@@ -158,7 +158,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: failureRateThreshold 100 trips when every call failed',
-    policy: { failureRateThreshold: 100, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 100, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'F'],
@@ -167,7 +167,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: failureRateThreshold 100 does not trip with one success in the window',
-    policy: { failureRateThreshold: 100, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 100, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'S'],
@@ -180,20 +180,20 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     name: 'rate: a fractional threshold compares in the documented divided form',
     // 1 failure in 11 calls is exactly 100 / 11 percent; cross-multiplying
     // (100 >= (100 / 11) * 11) rounds to false, dividing rounds to true.
-    policy: { failureRateThreshold: 100 / 11, minimumCalls: 11, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 100 / 11, minimumCalls: 11, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [...new Array<[number, 'S']>(10).fill([0, 'S']), [0, 'F']],
     trips: [true],
   },
   {
     name: 'rate: one failing call in three at high volume stays under 50 %',
-    policy: { failureRateThreshold: 50, minimumCalls: 10, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 10, windowMs: 1000, resetTimeoutMs: 0 },
     steps: oneInThree(30),
     trips: new Array<boolean>(30).fill(false),
     failuresAt: [89, 30],
   },
   {
     name: 'rate: a bucket nine widths old is still in the window',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [900, 'F'],
@@ -202,7 +202,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: a bucket ten widths old has left the window',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1000, 'F'],
@@ -212,7 +212,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: a slot reused after wrap-around starts from zero',
-    policy: { failureRateThreshold: 50, minimumCalls: 3, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 3, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'F'],
@@ -223,8 +223,8 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     failuresAt: [1001, 1],
   },
   {
-    name: 'rate: a non-integer bucket width (timeout 15) keeps nine widths',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 15, resetTimeout: 0 },
+    name: 'rate: a non-integer bucket width (windowMs 15) keeps nine widths',
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 15, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [13, 'F'],
@@ -232,8 +232,8 @@ const CONFORMANCE: readonly ConformanceRow[] = [
     trips: [false, true],
   },
   {
-    name: 'rate: a non-integer bucket width (timeout 15) drops the tenth width',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 15, resetTimeout: 0 },
+    name: 'rate: a non-integer bucket width (windowMs 15) drops the tenth width',
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 15, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [15, 'F'],
@@ -242,7 +242,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: a success reaching minimumCalls over the rate does not trip; the next failure does',
-    policy: { failureRateThreshold: 50, minimumCalls: 3, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 3, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'F'],
@@ -253,7 +253,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: a negative clock reading lands in a valid slot',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [-50, 'F'],
       [-10, 'F'],
@@ -263,7 +263,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   // Both arms: reset.
   {
     name: 'count: reset empties the window',
-    policy: { threshold: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { threshold: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'R'],
@@ -274,7 +274,7 @@ const CONFORMANCE: readonly ConformanceRow[] = [
   },
   {
     name: 'rate: reset empties the window',
-    policy: { failureRateThreshold: 50, minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     steps: [
       [0, 'F'],
       [1, 'R'],
@@ -318,13 +318,13 @@ describe('createBreakerWindow — conformance', () => {
   });
 
   it('copies the policy, so mutating the caller object later changes nothing', () => {
-    const policy = { threshold: 2, timeout: 1000, resetTimeout: 0 };
+    const policy = { threshold: 2, windowMs: 1000, resetTimeoutMs: 0 };
     const window = createBreakerWindow(policy, () => 0);
     policy.threshold = 100;
     window.recordFailure();
     expect(window.recordFailure()).toBe(true);
 
-    const rate = { failureRateThreshold: 50, minimumCalls: 2, timeout: 1000, resetTimeout: 0 };
+    const rate = { failureRateThreshold: 50, minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 };
     const rateWindow = createBreakerWindow(rate, () => 0);
     rate.minimumCalls = 100;
     rateWindow.recordFailure();
@@ -338,8 +338,8 @@ describe('createBreakerWindow — conformance', () => {
         reads++;
         return reads === 1 ? 2 : Number.NaN;
       },
-      timeout: 1000,
-      resetTimeout: 0,
+      windowMs: 1000,
+      resetTimeoutMs: 0,
     };
     const window = createBreakerWindow(policy, () => 0);
     expect(reads).toBe(1);
@@ -348,7 +348,7 @@ describe('createBreakerWindow — conformance', () => {
   });
 
   it('throws the same RangeError breakerPolicyRangeError returns', () => {
-    const policy = { threshold: 0, timeout: 1000, resetTimeout: 0 };
+    const policy = { threshold: 0, windowMs: 1000, resetTimeoutMs: 0 };
     const expected = breakerPolicyRangeError(policy);
     expect(expected).toBeInstanceOf(RangeError);
     expect(() => createBreakerWindow(policy, () => 0)).toThrow(RangeError);
@@ -369,15 +369,15 @@ const NEITHER =
 const MAX = 2_147_483_647;
 const count = (overrides: Record<string, unknown>): unknown => ({
   threshold: 1,
-  timeout: 1000,
-  resetTimeout: 0,
+  windowMs: 1000,
+  resetTimeoutMs: 0,
   ...overrides,
 });
 const rate = (overrides: Record<string, unknown>): unknown => ({
   failureRateThreshold: 50,
   minimumCalls: 1,
-  timeout: 1000,
-  resetTimeout: 0,
+  windowMs: 1000,
+  resetTimeoutMs: 0,
   ...overrides,
 });
 
@@ -395,13 +395,13 @@ const REFUSALS: readonly RefusalRow[] = [
   },
   {
     name: 'minimumCalls alone',
-    policy: { minimumCalls: 2, timeout: 1000, resetTimeout: 0 },
+    policy: { minimumCalls: 2, windowMs: 1000, resetTimeoutMs: 0 },
     message: NEITHER,
   },
-  { name: 'no arm', policy: { timeout: 1000, resetTimeout: 0 }, message: NEITHER },
+  { name: 'no arm', policy: { windowMs: 1000, resetTimeoutMs: 0 }, message: NEITHER },
   {
     name: 'failureRateThreshold without minimumCalls',
-    policy: { failureRateThreshold: 50, timeout: 1000, resetTimeout: 0 },
+    policy: { failureRateThreshold: 50, windowMs: 1000, resetTimeoutMs: 0 },
     message: 'circuitBreaker.minimumCalls must be a positive safe integer; received undefined',
   },
   {
@@ -464,46 +464,54 @@ const REFUSALS: readonly RefusalRow[] = [
     message: 'circuitBreaker.minimumCalls must be a positive safe integer; received 2.5',
   },
   {
-    name: 'count timeout 0',
-    policy: count({ timeout: 0 }),
-    message: `circuitBreaker.timeout must be a finite number greater than 0 and at most ${MAX}; received 0`,
+    name: 'count windowMs 0',
+    policy: count({ windowMs: 0 }),
+    message: `circuitBreaker.windowMs must be a finite number greater than 0 and at most ${MAX}; received 0`,
   },
   {
-    name: 'count timeout above the timer range',
-    policy: count({ timeout: MAX + 1 }),
-    message: `circuitBreaker.timeout must be a finite number greater than 0 and at most ${MAX}; received 2147483648`,
+    name: 'count windowMs above the timer range',
+    policy: count({ windowMs: MAX + 1 }),
+    message: `circuitBreaker.windowMs must be a finite number greater than 0 and at most ${MAX}; received 2147483648`,
   },
   {
-    name: 'count timeout missing',
-    policy: { threshold: 1, resetTimeout: 0 },
-    message: `circuitBreaker.timeout must be a finite number greater than 0 and at most ${MAX}; received undefined`,
+    name: 'count windowMs missing',
+    policy: { threshold: 1, resetTimeoutMs: 0 },
+    message: `circuitBreaker.windowMs must be a finite number greater than 0 and at most ${MAX}; received undefined`,
   },
   {
-    name: 'rate timeout under 10',
-    policy: rate({ timeout: 9.99 }),
-    message: `circuitBreaker.timeout must be a finite number from 10 to ${MAX}; received 9.99`,
+    name: 'rate windowMs under 10',
+    policy: rate({ windowMs: 9.99 }),
+    message: `circuitBreaker.windowMs must be a finite number from 10 to ${MAX}; received 9.99`,
   },
   {
-    name: 'rate timeout Infinity',
-    policy: rate({ timeout: Number.POSITIVE_INFINITY }),
-    message: `circuitBreaker.timeout must be a finite number from 10 to ${MAX}; received Infinity`,
+    name: 'rate windowMs Infinity',
+    policy: rate({ windowMs: Number.POSITIVE_INFINITY }),
+    message: `circuitBreaker.windowMs must be a finite number from 10 to ${MAX}; received Infinity`,
   },
   {
-    name: 'resetTimeout -1',
-    policy: count({ resetTimeout: -1 }),
-    message: `circuitBreaker.resetTimeout must be a finite number from 0 to ${MAX}; received -1`,
+    name: 'resetTimeoutMs -1',
+    policy: count({ resetTimeoutMs: -1 }),
+    message: `circuitBreaker.resetTimeoutMs must be a finite number from 0 to ${MAX}; received -1`,
   },
   {
-    name: 'resetTimeout above the timer range',
-    policy: rate({ resetTimeout: MAX + 1 }),
-    message: `circuitBreaker.resetTimeout must be a finite number from 0 to ${MAX}; received 2147483648`,
+    name: 'resetTimeoutMs above the timer range',
+    policy: rate({ resetTimeoutMs: MAX + 1 }),
+    message: `circuitBreaker.resetTimeoutMs must be a finite number from 0 to ${MAX}; received 2147483648`,
   },
   // Valid boundaries.
-  { name: 'count lower bounds', policy: count({ timeout: 0.001, resetTimeout: 0 }), message: null },
-  { name: 'count upper bounds', policy: count({ timeout: MAX, resetTimeout: MAX }), message: null },
+  {
+    name: 'count lower bounds',
+    policy: count({ windowMs: 0.001, resetTimeoutMs: 0 }),
+    message: null,
+  },
+  {
+    name: 'count upper bounds',
+    policy: count({ windowMs: MAX, resetTimeoutMs: MAX }),
+    message: null,
+  },
   {
     name: 'rate lower bounds',
-    policy: rate({ failureRateThreshold: 1, minimumCalls: 1, timeout: 10 }),
+    policy: rate({ failureRateThreshold: 1, minimumCalls: 1, windowMs: 10 }),
     message: null,
   },
   {
@@ -511,8 +519,8 @@ const REFUSALS: readonly RefusalRow[] = [
     policy: rate({
       failureRateThreshold: 100,
       minimumCalls: Number.MAX_SAFE_INTEGER,
-      timeout: MAX,
-      resetTimeout: MAX,
+      windowMs: MAX,
+      resetTimeoutMs: MAX,
     }),
     message: null,
   },
@@ -542,16 +550,26 @@ describe('CircuitBreakerPolicy — type rows', () => {
     const both: CircuitBreakerPolicy = {
       threshold: 1,
       failureRateThreshold: 50,
-      timeout: 1000,
-      resetTimeout: 0,
+      windowMs: 1000,
+      resetTimeoutMs: 0,
     };
     // @ts-expect-error — the rate arm requires minimumCalls
     const partial: CircuitBreakerPolicy = {
       failureRateThreshold: 50,
-      timeout: 1000,
-      resetTimeout: 0,
+      windowMs: 1000,
+      resetTimeoutMs: 0,
     };
     expect(breakerPolicyRangeError(both)?.message).toBe(BOTH);
     expect(breakerPolicyRangeError(partial)).toBeInstanceOf(RangeError);
   });
+});
+
+it.each([
+  ['timeout', 'windowMs'],
+  ['resetTimeout', 'resetTimeoutMs'],
+])('refuses the old breaker key %s at window construction', (oldName, newName) => {
+  const policy = { threshold: 2, windowMs: 100, resetTimeoutMs: 10, [oldName]: undefined };
+  const message = new RegExp(`${oldName}.*${newName}`);
+  expect(breakerPolicyRangeError(policy)?.message).toMatch(message);
+  expect(() => createBreakerWindow(policy, () => 0)).toThrow(message);
 });

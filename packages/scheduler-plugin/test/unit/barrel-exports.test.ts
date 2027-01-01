@@ -61,7 +61,7 @@ describe('barrel exports', () => {
       expect(j.data.userId).toBe('123');
     };
     const backoff: SchedulerBackoff = 'exponential';
-    const retry: RetryOptions = { limit: 3, delay: 1000, backoff };
+    const retry: RetryOptions = { limit: 3, delayMs: 1000, backoff };
     const scheduleOptions: ScheduleOptions<{ userId: string }> = { data: { userId: '123' }, retry };
 
     // IScheduler is the token's documented interface — a structural stand-in

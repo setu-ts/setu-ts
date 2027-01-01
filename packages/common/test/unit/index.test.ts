@@ -89,7 +89,7 @@ describe('@setu-ts/common barrel', () => {
     };
     const _handler: SchedulerJobHandler<string> = () => {};
     const _options: ScheduleOptions<string> = {};
-    const _retry: RetryOptions = { limit: 1, delay: 100, backoff: 'fixed' };
+    const _retry: RetryOptions = { limit: 1, delayMs: 100, backoff: 'fixed' };
     const _backoff: SchedulerBackoff = 'fixed';
     expect(_scheduler).toBeDefined();
     expect(_job).toBeDefined();
@@ -140,17 +140,17 @@ describe('@setu-ts/common barrel', () => {
   it('should export resilience types and the RESILIENCE token', () => {
     // Compile-time verification that resilience types resolve from the barrel.
     const _backoff: BackoffStrategy = 'exponential';
-    const _cb: CircuitBreakerPolicy = { threshold: 5, timeout: 1000, resetTimeout: 5000 };
+    const _cb: CircuitBreakerPolicy = { threshold: 5, windowMs: 1000, resetTimeoutMs: 5000 };
     const _rate: CircuitBreakerPolicy = {
       failureRateThreshold: 50,
       minimumCalls: 20,
-      timeout: 10_000,
-      resetTimeout: 5000,
+      windowMs: 10_000,
+      resetTimeoutMs: 5000,
     };
     expect(_rate.threshold).toBeUndefined();
-    const _retry: RetryPolicy = { limit: 3, delay: 100, backoff: 'fixed' };
+    const _retry: RetryPolicy = { limit: 3, delayMs: 100, backoff: 'fixed' };
     const _bulkhead: BulkheadPolicy = { maxConcurrent: 10 };
-    const _opts: WrapOptions = { circuitBreaker: true, retry: _retry, timeout: 2000 };
+    const _opts: WrapOptions = { circuitBreaker: true, retry: _retry, timeoutMs: 2000 };
     // An implementor must accept the signal parameter: `fn` sits in a
     // contravariant position, so a zero-argument `() => Promise<T>` no longer
     // satisfies the contract even though a zero-argument CALLER still does
@@ -179,7 +179,7 @@ describe('@setu-ts/common barrel', () => {
     expect(_cb.threshold).toBe(5);
     expect(_retry.limit).toBe(3);
     expect(_bulkhead.maxConcurrent).toBe(10);
-    expect(_opts.timeout).toBe(2000);
+    expect(_opts.timeoutMs).toBe(2000);
     expect(_service).toBeDefined();
     expect(_policy).toBeDefined();
     expect(_legacyAssignable).toBeDefined();

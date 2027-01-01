@@ -8,6 +8,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common, resilience-plugin, sdk** (#PENDING) — Resilience and SDK policies use
+  `windowMs`, `resetTimeoutMs`, `delayMs` and `maxDelayMs`. Resilience wraps use `timeoutMs`.
+  ([upgrade step](docs/upgrading.md#use-windowms-and-timeoutms-in-policies)).
+- **BREAKING — common, scheduler-plugin, decorator-plugin, cache-plugin, database-plugin**
+  (#PENDING) — Scheduler retries use `delayMs`, cache stores use `defaultTtlSeconds` and database
+  adapters use `transactionTimeoutMs`.
+  ([upgrade step](docs/upgrading.md#use-delayms-defaultttlseconds-and-transactiontimeoutms)).
+- **BREAKING — common** (#PENDING) — `isRealPathContained` replaces `assertRealPathContained`.
+  ([upgrade step](docs/upgrading.md#use-isrealpathcontained)).
+- **BREAKING — queue-plugin, messaging-plugin, realtime-backplane-plugin, database-plugin,
+  storage-plugin, runtime, websocket-plugin, di-plugin, mail-plugin, graphql-plugin, common**
+  (#PENDING) — Package indexes no longer export internal adapters, loaders and helpers. Configure
+  adapters through `QueuePlugin` and the other plugin factories.
+  ([upgrade step](docs/upgrading.md#configure-queue-adapters-through-queueplugin-and-other-plugin-factories)).
+- **BREAKING — common, grpc-plugin, runtime** (#PENDING) — The deprecated `setRpcHandler` adapter
+  seam and gRPC fetch handler are removed.
+  ([upgrade step](docs/upgrading.md#remove-the-setrpchandler-interceptor)).
+- **BREAKING — storage-plugin, messaging-plugin, database-plugin, common** (#PENDING) — Deprecated
+  `IAwsS3Client`, `MessagingNotSupportedError`, `DataSource`, `createDataSourceForEntity`,
+  `TelemetryContextSource` and `TraceparentSource` are removed.
+  ([upgrade step](docs/upgrading.md#replace-datasource-and-other-deprecated-names)).
+- **BREAKING — exceptions, validation-plugin** (#PENDING) — `rfc7807` and `rfc7807Formatter` are
+  removed. Use `rfc9457`. ([upgrade step](docs/upgrading.md#use-rfc9457-for-errors)).
+
 - **BREAKING — decorator-plugin** (#674) — A class listed in `DecoratorPlugin` uses the decorators
   of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
@@ -614,10 +638,10 @@ All notable changes to this project are documented here. The format follows
   level of the access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under
   `claims`
   ([upgrade step](docs/upgrading.md#read-custom-claims-at-the-top-level-of-refreshtokenservice-tokens)).
-- **BREAKING — common, auth-plugin** (M152a, #654) — Account flows take `{ tenant }`
+- **BREAKING — common, auth-plugin** (M152a, #654) — Account flows take `{ tenantId }`
   (`AccountFlowCallOptions`), bind it into every reset and verification token, and hand it to the
   directory and `link` as an `AccountScope`; required while multi-tenancy is registered
-  ([upgrade step](docs/upgrading.md#state-the--tenant--in-every-account-flow-call)).
+  ([upgrade step](docs/upgrading.md#state-the--tenantid--in-every-account-flow-call)).
 - **BREAKING — kernel** (#648) — The "Server listening" log line names the bind address `host`, so
   it no longer repeats the logger's own `hostname` field
   ([upgrade step](docs/upgrading.md#the-server-listening-log-line-names-the-bind-address-host)).

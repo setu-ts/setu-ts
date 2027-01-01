@@ -402,15 +402,15 @@ describe('DatabasePlugin — createAdapter branch coverage', () => {
     });
   });
 
-  describe('buildAdapterOptions — transactionTimeout', () => {
-    it('passes transactionTimeout through', async () => {
+  describe('buildAdapterOptions — transactionTimeoutMs', () => {
+    it('passes transactionTimeoutMs through', async () => {
       const ctx = createFakeContext();
       const fakeClient = createFakePrismaClient();
       const plugin = DatabasePlugin({
         type: 'prisma',
         options: {
           prismaClient: fakeClient,
-          transactionTimeout: 60_000,
+          transactionTimeoutMs: 60_000,
         },
       });
       await plugin.register!(ctx);
@@ -420,7 +420,7 @@ describe('DatabasePlugin — createAdapter branch coverage', () => {
   });
 
   describe('createDataSourceFactory — drizzle default path', () => {
-    it('uses drizzle adapter createDataSourceForEntity', async () => {
+    it('uses drizzle adapter createDataSource', async () => {
       const ctx = createFakeContext();
       const fakeDb = createFakeDrizzleInstance();
       const plugin = DatabasePlugin({
@@ -438,4 +438,11 @@ describe('DatabasePlugin — createAdapter branch coverage', () => {
       await repo.create({ id: 'dsf1', name: 'Test' });
     });
   });
+});
+
+it('refuses transactionTimeout before registering the database plugin', () => {
+  const options = { prismaClient: {}, transactionTimeoutMs: 100, transactionTimeout: undefined };
+  expect(() => DatabasePlugin({ type: 'prisma', options })).toThrow(
+    /transactionTimeout.*transactionTimeoutMs/,
+  );
 });

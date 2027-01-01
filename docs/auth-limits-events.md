@@ -53,8 +53,8 @@ unchanged. A `TimeoutError` from `AbortSignal.timeout()` is not recognised. The 
 limit on the call, so set one in your driver.
 
 The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
-configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
-itself as the registered `quota-exceeded` problem:
+configured error format. With `rfc9457` it identifies itself as the registered `quota-exceeded`
+problem:
 
 ```json
 {

@@ -123,7 +123,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
         baseUrl: 'http://x',
         fetch,
         timing: timing(),
-        retry: { limit: 3, delay: 1, backoff: 'fixed' },
+        retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
         responseInterceptors: [
           () => {
             throw thrown;
@@ -160,7 +160,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
         );
       },
       timing: timing(),
-      retry: { limit: 3, delay: 1, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
     });
     await expect(
       client.request({ method: 'POST', path: 'orders', idempotencyKey: 'mine' }),
@@ -174,7 +174,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
       baseUrl: 'http://x',
       fetch,
       timing: timing(),
-      retry: { limit: 3, delay: 1, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
       idempotency: {},
     });
     await client.request({ method: 'POST', path: 'orders', json: {} });
@@ -190,7 +190,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
       baseUrl: 'http://x',
       fetch,
       timing: timing(),
-      retry: { limit: 3, delay: 1, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
     });
     await expect(client.request({ method: 'POST', path: 'orders', json: {} })).rejects.toThrow();
     expect(calls()).toBe(1);
@@ -203,7 +203,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
       baseUrl: 'http://x',
       fetch,
       timing: timing(),
-      retry: { limit: 2, delay: 1, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
     });
     await client.request({ method: 'POST', path: 'orders', json: {}, idempotencyKey: 'mine' });
     expect(calls()).toBe(2);
@@ -236,7 +236,7 @@ describe('createClient idempotency wiring (M109b §3.8)', () => {
       baseUrl: 'http://x',
       fetch,
       timing: timing(),
-      retry: { limit: 2, delay: 1, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
       idempotency: { generateKey: () => `gen-${++generated}` },
     });
     await client.request({

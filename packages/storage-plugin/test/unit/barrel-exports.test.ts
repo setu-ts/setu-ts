@@ -98,10 +98,7 @@ describe('storage-plugin barrel — type exports M70k added', () => {
       options: { containerName: 'c' },
     };
     const attributes: barrelTypes.PutObjectOptions = { contentType: 'image/png' };
-    // The deprecated alias exists precisely so an existing import keeps
-    // compiling; nothing else in the suite would notice its removal.
-    const legacy: barrelTypes.IAwsS3Client | null = null;
-    const backend: barrelTypes.IS3Backend | null = legacy;
+    const backend: barrelTypes.IS3Backend | null = null;
 
     expect([memory.provider, local.provider, s3.provider, gcs.provider, azure.provider]).toEqual([
       'memory',

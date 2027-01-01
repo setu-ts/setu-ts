@@ -199,7 +199,7 @@ describe('quota refusals', () => {
     }
   });
 
-  it.each(['rfc7807', 'default'] as const)(
+  it.each(['rfc9457', 'default'] as const)(
     'drives limiter and quota through the same non-default format: %s',
     async (format) => {
       const app = await boot(format);

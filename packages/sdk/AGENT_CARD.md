@@ -9,7 +9,7 @@ import { createClient } from "@setu-ts/sdk";
 
 const client = createClient({
   baseUrl: "https://api.example.com",
-  retry: { limit: 3, delay: 100, backoff: "exponential" },
+  retry: { limit: 3, delayMs: 100, backoff: "exponential" },
 });
 const response = await client.request<{ id: string }[]>({ method: "GET", path: "users" });
 console.log(response.data);
@@ -42,7 +42,7 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 - With `createApiKeyAuthInterceptor`, only redirects on the same origin are followed.
 - Generated methods refuse a path argument that is empty, `.` or `..`.
 - `retry.limit` counts attempts. Exponential uses full jitter unless `jitter: 'none'`; see
-  `maxDelay` and `maxRetryAfterMs`.
+  `maxDelayMs` and `maxRetryAfterMs`.
 - A per-request `idempotencyKey` enables retries on any method and on `409`. Client `idempotency`
   makes one key per request; generated keyed operations supply one.
 - SSE data is parsed as JSON; an event that cannot be parsed goes to `onError` and is skipped.

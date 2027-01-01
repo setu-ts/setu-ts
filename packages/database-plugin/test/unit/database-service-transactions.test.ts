@@ -12,7 +12,7 @@ import type { IAdapterTransaction, IDatabaseAdapter } from '@setu-ts/common';
 import { DatabaseService } from '../../src/services/database-service.ts';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import { DatabaseUnavailableError, SerializationConflictError } from '../../src/errors.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 
 describe('DatabaseService.transaction — the work owns its errors (V11-5)', () => {
   let adapter: MemoryAdapter;
@@ -93,7 +93,7 @@ describe('DatabaseService.transaction — the work owns its errors (V11-5)', () 
         ...txn,
         commit: () => txn.commit(),
         rollback: () => txn.rollback(),
-        createDataSource: (entity: string): DataSource => ({
+        createDataSource: (entity: string): IDataSource => ({
           ...txn.createDataSource(entity),
           findById: () => Promise.reject(Object.assign(new Error('serialize'), { code: '40001' })),
         }),
@@ -127,7 +127,7 @@ describe('DatabaseService.getRepository — one repository per entity (X94-3)', 
   let built: string[];
 
   const serviceWith = (
-    factory: (entity: string) => DataSource,
+    factory: (entity: string) => IDataSource,
     options?: { logQueries: boolean },
   ): DatabaseService =>
     new DatabaseService(
@@ -179,11 +179,11 @@ describe('DatabaseService.getRepository — one repository per entity (X94-3)', 
   });
 
   it('builds a fresh repository per call for an access-path source while logging', () => {
-    const reporting = (entity: string): DataSource =>
+    const reporting = (entity: string): IDataSource =>
       ({
         ...adapter.createDataSource(entity),
         getLastAccessPath: () => undefined,
-      }) as DataSource;
+      }) as IDataSource;
     const logging = serviceWith(reporting, { logQueries: true });
     expect(logging.getRepository('User')).not.toBe(logging.getRepository('User'));
     const quiet = serviceWith(reporting, { logQueries: false });

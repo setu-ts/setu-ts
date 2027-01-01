@@ -140,7 +140,7 @@ describe('scheduler lifecycle races (M113m audit round 3)', () => {
         throw new Error('first attempt fails');
       }
     });
-    await service.delay('job', 0, handler, { retry: { limit: 3, delay: 10, backoff: 'fixed' } });
+    await service.delay('job', 0, handler, { retry: { limit: 3, delayMs: 10, backoff: 'fixed' } });
     await runtime.advanceTo(runtime.now());
     expect(handler).toHaveBeenCalledTimes(1);
 
@@ -171,7 +171,7 @@ describe('scheduler lifecycle races (M113m audit round 3)', () => {
       await gate.promise;
       throw new Error('fails');
     });
-    await service.delay('job', 0, handler, { retry: { limit: 3, delay: 10, backoff: 'fixed' } });
+    await service.delay('job', 0, handler, { retry: { limit: 3, delayMs: 10, backoff: 'fixed' } });
     await runtime.advanceTo(runtime.now());
 
     await service.pause('job');

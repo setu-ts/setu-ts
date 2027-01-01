@@ -23,18 +23,25 @@ describe('mail-plugin barrel exports', () => {
       'SmtpProvider',
       'adaptNodemailerModule',
       'loadNodemailerModule',
-      'toNodemailerMessage',
       'validateSmtpTransport',
       'SesProvider',
+      'SendGridProvider',
+    ] as const;
+    for (const name of expected) {
+      expect(typeof (api as Record<string, unknown>)[name]).not.toBe('undefined');
+    }
+  });
+
+  it('keeps provider helpers internal', () => {
+    for (const name of [
+      'toNodemailerMessage',
       'adaptSesModule',
       'loadSesModule',
       'toSesInput',
       'validateSesClient',
-      'SendGridProvider',
       'toSendGridBody',
-    ] as const;
-    for (const name of expected) {
-      expect(typeof (api as Record<string, unknown>)[name]).not.toBe('undefined');
+    ]) {
+      expect(name in api).toBe(false);
     }
   });
 });

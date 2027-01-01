@@ -363,7 +363,7 @@ carry no parameter type information).
 **Features:**
 
 - HttpError hierarchy
-- RFC 9457 Problem Details format (the `'rfc7807'` alias is deprecated but still accepted)
+- RFC 9457 Problem Details format
 - Error handler middleware factory
 
 **Links:**

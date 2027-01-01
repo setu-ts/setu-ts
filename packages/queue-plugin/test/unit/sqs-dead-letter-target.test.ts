@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SqsQueue, SqsDeadLetterTargetMissingError } from '../../src/index.ts';
+import { SqsDeadLetterTargetMissingError } from '../../src/index.ts';
+import { SqsQueue } from '../../src/adapters/sqs-queue.ts';
 import { sqsHarness, envelope } from '../fixtures/sqs-harness.ts';
 
 const arn = 'arn:aws:sqs:us-east-1:123456789012:dead.fifo';

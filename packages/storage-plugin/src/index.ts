@@ -21,7 +21,7 @@ export { MemoryProvider } from './providers/memory-provider.ts';
 export { LocalStorageProvider } from './providers/local-provider.ts';
 export { S3Provider } from './providers/s3-provider.ts';
 export { GcsProvider } from './providers/gcs-provider.ts';
-export { AzureBlobProvider, canSign } from './providers/azure-provider.ts';
+export { AzureBlobProvider } from './providers/azure-provider.ts';
 
 // ── Middleware & helper ───────────────────────────────────────────────────
 
@@ -48,7 +48,6 @@ export type {
    * Kept as an alias per AI_GUIDELINES §9.2 — the replacement is a working,
    * identical shape, so a rename does not need to be a compile error.
    */
-  IS3Backend as IAwsS3Client,
   LocalStorageOptions,
   LocalStorageProviderOptions,
   MemoryStorageOptions,

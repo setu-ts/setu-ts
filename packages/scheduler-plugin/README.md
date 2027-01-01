@@ -307,7 +307,7 @@ registered. The first three rows, `timeZone` and a `retry.limit` out of its rang
 | ------------------------ | ------------------------------------------------- | ------------------------------------------------- |
 | `delay`                  | `delayMs` not finite or < 0                       | `delayMs must be a finite number >= 0`            |
 | `every`                  | `intervalMs` not finite or < 1                    | `intervalMs must be a finite number >= 1`         |
-| `delay`, `every`, `cron` | `retry.delay` not finite or < 0                   | `retry.delay must be a finite number >= 0`        |
+| `delay`, `every`, `cron` | `retry.delayMs` not finite or < 0                 | `retry.delayMs must be a finite number >= 0`      |
 | `delay`, `every`, `cron` | `retry.limit` not whole or < 1                    | `'retry.limit' must be a whole number at least 1` |
 | `delay`, `every`, `cron` | `retry.backoff` not `'fixed'` or `'exponential'`  | `'retry.backoff' must be one of`                  |
 | `delay`, `every`, `cron` | a name that is blank or holds a control character | `a job name must be non-blank text`               |
@@ -318,8 +318,8 @@ registered. The first three rows, `timeZone` and a `retry.limit` out of its rang
 Each message names the rule, and the job when its name can be used. A refused number may be shown;
 the `timeZone` refusal shows any value: a string in double quotes, any other primitive as written (a
 bigint with its `n`), and an object, function or symbol by its type, as in `(an object)`. Zero
-`delayMs` and zero `retry.delay` are accepted; large finite values are accepted. Fix invalid values
-before registering jobs.
+`delayMs` and zero `retry.delayMs` are accepted; large finite values are accepted. Fix invalid
+values before registering jobs.
 
 An exponential backoff that overflows to `Infinity` with an enormous retry limit waits forever.
 

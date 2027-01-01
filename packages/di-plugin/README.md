@@ -102,12 +102,10 @@ resolve is cached as a singleton. Explicit container registrations always take p
 | ------------------------------ | --------- |
 | `createContainer`              | function  |
 | `DiPlugin`                     | function  |
-| `CircularDetector`             | class     |
 | `ContainerBuilder`             | class     |
 | `ContainerClosedError`         | class     |
 | `ContainerValidationError`     | class     |
 | `DiContainer`                  | class     |
-| `ProviderRegistry`             | class     |
 | `RequestScopeUnavailableError` | class     |
 | `ScopeDisposedError`           | class     |
 | `ScopeRequiredError`           | class     |

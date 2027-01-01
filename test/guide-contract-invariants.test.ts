@@ -135,41 +135,8 @@ describe('curated guide source-derived contracts', () => {
     expect(guide).toContain('`stop()` waits for the server to finish closing');
   });
 
-  /**
-   * The guides are the framework's front door, so they must not teach a format
-   * alias that source marks `@deprecated`.
-   *
-   * This existed as a real regression: the M38 guides were drafted against a
-   * tree cut before M56, which moved Problem Details to RFC 9457 and deprecated
-   * `'rfc7807'`. After merging `origin/main`, `docs/examples.md`,
-   * `docs/decorators.md`, and `docs/plugins.md` were still configuring
-   * `format: 'rfc7807'` / `errorFormat: 'rfc7807'` while `PUBLIC_API.md` called
-   * that alias deprecated. Every gate passed — the alias still exists, so every
-   * fence compiled cleanly. Only a reader would have noticed, which is why the
-   * check is source-derived rather than a hardcoded string: it starts from the
-   * `@deprecated` tag in the formatter source, so retiring another alias later
-   * arms this automatically.
-   */
-  it('no guide configures a format alias that source marks @deprecated', async () => {
-    const formatterSources = [
-      'packages/exceptions/src/formatters/rfc7807-formatter.ts',
-      'packages/validation-plugin/src/formatters/rfc7807-formatter.ts',
-      'packages/exceptions/src/formatters/rfc9457-formatter.ts',
-      'packages/validation-plugin/src/formatters/rfc9457-formatter.ts',
-    ];
-
-    // Derive the deprecated aliases from source rather than naming them here.
-    const deprecated: string[] = [];
-    for (const path of formatterSources) {
-      const source = await readFile(path, 'utf8');
-      if (!source.includes('@deprecated')) continue;
-      const alias = path.match(/(rfc\d+)-formatter\.ts$/)?.[1];
-      if (alias !== undefined && !deprecated.includes(alias)) {
-        deprecated.push(alias);
-      }
-    }
-    // The check is only meaningful if source actually marks something.
-    expect(deprecated).toContain('rfc7807');
+  it('no guide configures the removed Problem Details format', async () => {
+    const retired = ['rfc7807'];
 
     // A configuration position: `format: '<alias>'` or `errorFormat: '<alias>'`.
     const configured = (markdown: string, alias: string): boolean =>
@@ -178,7 +145,7 @@ describe('curated guide source-derived contracts', () => {
     const offenders: string[] = [];
     for (const guide of [...GUIDES, 'docs/plugins.md']) {
       const markdown = await readFile(guide, 'utf8');
-      for (const alias of deprecated) {
+      for (const alias of retired) {
         if (configured(markdown, alias)) offenders.push(`${guide} → '${alias}'`);
       }
     }
@@ -193,9 +160,7 @@ describe('curated guide source-derived contracts', () => {
       true,
     );
     expect(configured("errorHandler({ format: 'rfc9457' })", 'rfc7807')).toBe(false);
-    // Prose naming the alias while explaining its deprecation is allowed.
-    expect(configured("the `'rfc7807'` alias is deprecated but still accepted", 'rfc7807')).toBe(
-      false,
-    );
+    // Prose naming the alias while explaining its removal is allowed.
+    expect(configured("the `'rfc7807'` format has been removed", 'rfc7807')).toBe(false);
   });
 });

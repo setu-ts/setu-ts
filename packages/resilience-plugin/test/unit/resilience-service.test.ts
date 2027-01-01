@@ -20,7 +20,7 @@ it.each(INVALID_BREAKER_POLICIES)(
 );
 
 it('uses the same non-default rate trips through explicit and registered default policies', async () => {
-  const policy = { failureRateThreshold: 75, minimumCalls: 4, timeout: 700, resetTimeout: 123 };
+  const policy = { failureRateThreshold: 75, minimumCalls: 4, windowMs: 700, resetTimeoutMs: 123 };
   const outcomes: string[][] = [];
   for (const useDefault of [false, true]) {
     const runtime = new FakeRuntime();
@@ -51,7 +51,7 @@ it('uses the same non-default rate trips through explicit and registered default
   ]);
 });
 
-const CB: CircuitBreakerPolicy = { threshold: 3, timeout: 1000, resetTimeout: 5000 };
+const CB: CircuitBreakerPolicy = { threshold: 3, windowMs: 1000, resetTimeoutMs: 5000 };
 const boom = () => Promise.reject(new Error('boom'));
 
 interface Deferred<T> {
@@ -85,7 +85,7 @@ describe('ResilienceService.wrap', () => {
         calls++;
         return work.promise;
       },
-      { timeout: 5, circuitBreaker: { threshold: 1, timeout: 1000, resetTimeout: 5000 } },
+      { timeoutMs: 5, circuitBreaker: { threshold: 1, windowMs: 1000, resetTimeoutMs: 5000 } },
     );
     await expect(guarded()).rejects.toBeInstanceOf(TimeoutError);
     work.resolve('late success');
@@ -98,9 +98,9 @@ describe('ResilienceService.wrap', () => {
     const hung = deferred<string>();
     let calls = 0;
     const guarded = service.wrap(() => (++calls === 1 ? hung.promise : Promise.resolve('ok')), {
-      timeout: 5,
-      retry: { limit: 2, delay: 1, backoff: 'fixed' },
-      circuitBreaker: { threshold: 1, timeout: 1000, resetTimeout: 5000 },
+      timeoutMs: 5,
+      retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
+      circuitBreaker: { threshold: 1, windowMs: 1000, resetTimeoutMs: 5000 },
     });
     expect(await guarded()).toBe('ok');
     expect(calls).toBe(2);
@@ -168,7 +168,7 @@ describe('ResilienceService.wrap', () => {
   it('resolves retry: true from defaultRetry', async () => {
     const runtime = new FakeRuntime();
     const service = new ResilienceService(runtime, {
-      defaultRetry: { limit: 3, delay: 10, backoff: 'fixed' },
+      defaultRetry: { limit: 3, delayMs: 10, backoff: 'fixed' },
     });
     let calls = 0;
     const guarded = service.wrap(
@@ -193,10 +193,10 @@ describe('ResilienceService.wrap', () => {
             calls++;
             return Promise.resolve('ok');
           },
-          { timeout },
+          { timeoutMs: timeout },
         ),
       ).toThrow(
-        'resilience.wrap timeout: must be a finite number above 0 and at most 2147483647 ms',
+        'resilience.wrap timeoutMs: must be a finite number above 0 and at most 2147483647 ms',
       );
       expect(calls).toBe(0);
     }
@@ -205,7 +205,7 @@ describe('ResilienceService.wrap', () => {
   it('accepts timeouts of 1 ms and 2147483647 ms', () => {
     const service = new ResilienceService(new FakeRuntime());
     for (const timeout of [1, 2147483647]) {
-      expect(() => service.wrap(() => Promise.resolve('ok'), { timeout })).not.toThrow();
+      expect(() => service.wrap(() => Promise.resolve('ok'), { timeoutMs: timeout })).not.toThrow();
     }
   });
 
@@ -323,9 +323,9 @@ describe('ResilienceService.wrap', () => {
         return boom();
       },
       {
-        circuitBreaker: { threshold: 1, timeout: 1000, resetTimeout: 5000 },
-        retry: { limit: 3, delay: 1, backoff: 'fixed' },
-        timeout: 50,
+        circuitBreaker: { threshold: 1, windowMs: 1000, resetTimeoutMs: 5000 },
+        retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
+        timeoutMs: 50,
       },
     );
 
@@ -351,7 +351,7 @@ describe('ResilienceService.wrap', () => {
       },
       {
         bulkhead: { maxConcurrent: 1, maxQueue: 0 },
-        circuitBreaker: { threshold: 1, timeout: 1000, resetTimeout: 5000 },
+        circuitBreaker: { threshold: 1, windowMs: 1000, resetTimeoutMs: 5000 },
       },
     );
 
@@ -374,8 +374,8 @@ describe('ResilienceService.wrap', () => {
         return calls === 1 ? new Promise<string>(() => {}) : Promise.resolve('recovered');
       },
       {
-        retry: { limit: 2, delay: 1, backoff: 'fixed' },
-        timeout: 5,
+        retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
+        timeoutMs: 5,
       },
     );
     expect(await guarded()).toBe('recovered');
@@ -384,7 +384,7 @@ describe('ResilienceService.wrap', () => {
 
   it('a bare timeout layer rejects a hanging call with TimeoutError', async () => {
     const service = new ResilienceService(new FakeRuntime());
-    const guarded = service.wrap(() => new Promise<string>(() => {}), { timeout: 5 });
+    const guarded = service.wrap(() => new Promise<string>(() => {}), { timeoutMs: 5 });
     const err = await expectReject(guarded());
     expect(err instanceof TimeoutError).toBe(true);
   });
@@ -406,7 +406,7 @@ describe('ResilienceService cancellation', () => {
         observed = signal;
         return new Promise<string>(() => {});
       },
-      { timeout: 5 },
+      { timeoutMs: 5 },
     );
 
     await expect(guarded()).rejects.toBeInstanceOf(TimeoutError);
@@ -426,7 +426,7 @@ describe('ResilienceService cancellation', () => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
       },
-      { timeout: 10_000 },
+      { timeoutMs: 10_000 },
     );
 
     const pending = guarded(controller.signal);
@@ -465,8 +465,8 @@ describe('ResilienceService cancellation', () => {
       {
         bulkhead: true,
         circuitBreaker: CB,
-        retry: { limit: 3, delay: 10, backoff: 'fixed' },
-        timeout: 1000,
+        retry: { limit: 3, delayMs: 10, backoff: 'fixed' },
+        timeoutMs: 1000,
       },
     );
 
@@ -480,15 +480,15 @@ describe('ResilienceService cancellation', () => {
 describe('ResilienceService refuses an already-aborted signal', () => {
   const CONFIGS: ReadonlyArray<readonly [string, Parameters<ResilienceService['wrap']>[1]]> = [
     ['no layers', {}],
-    ['timeout only', { timeout: 1000 }],
-    ['retry only', { retry: { limit: 3, delay: 1, backoff: 'fixed' } }],
+    ['timeout only', { timeoutMs: 1000 }],
+    ['retry only', { retry: { limit: 3, delayMs: 1, backoff: 'fixed' } }],
     ['bulkhead only', { bulkhead: { maxConcurrent: 1, maxQueue: 1 } }],
     ['circuitBreaker only', { circuitBreaker: CB }],
     [
       'every layer',
       {
-        timeout: 1000,
-        retry: { limit: 3, delay: 1, backoff: 'fixed' },
+        timeoutMs: 1000,
+        retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
         bulkhead: { maxConcurrent: 1, maxQueue: 1 },
         circuitBreaker: CB,
       },
@@ -529,7 +529,7 @@ describe('ResilienceService hardened callable is promise-returning', () => {
     const service = new ResilienceService(new FakeRuntime());
     const controller = new AbortController();
     controller.abort(new Error('gone'));
-    const guarded = service.wrap(() => Promise.resolve('ok'), { timeout: 10 });
+    const guarded = service.wrap(() => Promise.resolve('ok'), { timeoutMs: 10 });
 
     let settled: string | undefined;
     expect(() => {
@@ -556,7 +556,7 @@ describe('ResilienceService.policy', () => {
 
   it('refuses an invalid policy at policy() time, before any call is made', () => {
     const service = new ResilienceService(new FakeRuntime());
-    const invalid: CircuitBreakerPolicy = { threshold: 0, timeout: 1000, resetTimeout: 5000 };
+    const invalid: CircuitBreakerPolicy = { threshold: 0, windowMs: 1000, resetTimeoutMs: 5000 };
     // The chain is resolved and validated INSIDE policy(): the refusal is
     // synchronous there, so no execute — and therefore no protected call —
     // can ever observe it. (The parity table below asserts the same refusal
@@ -567,7 +567,9 @@ describe('ResilienceService.policy', () => {
   });
 
   it('execute honours the retry hint first and the numeric status otherwise', async () => {
-    const retryOptions = { retry: { limit: 3, delay: 1, backoff: 'fixed' } } satisfies WrapOptions;
+    const retryOptions = {
+      retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
+    } satisfies WrapOptions;
 
     /** Runs one erroring call through a fresh policy and counts the attempts. */
     const attemptsFor = async (error: Error): Promise<number> => {
@@ -662,13 +664,13 @@ function outcomesFor(
 
 /** A NON-default plugin configuration: the behaviour rows, and some refusal rows, run under it. */
 const PARITY_PLUGIN_OPTIONS: ResiliencePluginOptions = {
-  defaultRetry: { limit: 5, delay: 40, backoff: 'exponential', jitter: 'none' },
+  defaultRetry: { limit: 5, delayMs: 40, backoff: 'exponential', jitter: 'none' },
 };
 
 const INVALID_PARITY_BREAKER: CircuitBreakerPolicy = {
   threshold: 0,
-  timeout: 1000,
-  resetTimeout: 5000,
+  windowMs: 1000,
+  resetTimeoutMs: 5000,
 };
 
 const PARITY_CASES: readonly ParityCase[] = [
@@ -684,7 +686,7 @@ const PARITY_CASES: readonly ParityCase[] = [
   {
     name: 'failure retried then success',
     pluginOptions: PARITY_PLUGIN_OPTIONS,
-    wrapOptions: { retry: { limit: 3, delay: 1, backoff: 'fixed' } },
+    wrapOptions: { retry: { limit: 3, delayMs: 1, backoff: 'fixed' } },
     behaviour: (call) =>
       call < 3 ? Promise.reject(new Error('transient')) : Promise.resolve('ok'),
     invocations: 1,
@@ -702,9 +704,9 @@ const PARITY_CASES: readonly ParityCase[] = [
     expectedOutcomes: [{ kind: 'value', value: 'ok' }],
   },
   {
-    name: 'timeout',
+    name: 'timeoutMs',
     pluginOptions: PARITY_PLUGIN_OPTIONS,
-    wrapOptions: { timeout: 5 },
+    wrapOptions: { timeoutMs: 5 },
     behaviour: () => new Promise<string>(() => {}),
     invocations: 1,
     expectedCalls: 1,
@@ -713,7 +715,7 @@ const PARITY_CASES: readonly ParityCase[] = [
   {
     name: 'breaker open after threshold',
     pluginOptions: PARITY_PLUGIN_OPTIONS,
-    wrapOptions: { circuitBreaker: { threshold: 2, timeout: 1000, resetTimeout: 5000 } },
+    wrapOptions: { circuitBreaker: { threshold: 2, windowMs: 1000, resetTimeoutMs: 5000 } },
     behaviour: () => Promise.reject(new Error('boom')),
     invocations: 3,
     expectedCalls: 2,
@@ -741,7 +743,7 @@ const PARITY_CASES: readonly ParityCase[] = [
   {
     name: 'invalid timeout refused, naming the entry point',
     pluginOptions: PARITY_PLUGIN_OPTIONS,
-    wrapOptions: { timeout: 0 },
+    wrapOptions: { timeoutMs: 0 },
     behaviour: () => Promise.resolve('unused'),
     invocations: 0,
     expectedCalls: 0,
@@ -749,7 +751,7 @@ const PARITY_CASES: readonly ParityCase[] = [
       {
         kind: 'error',
         name: 'RangeError',
-        message: `${ENTRY} timeout: must be a finite number above 0 and at most 2147483647 ms`,
+        message: `${ENTRY} timeoutMs: must be a finite number above 0 and at most 2147483647 ms`,
       },
     ],
   },
@@ -796,14 +798,14 @@ const PARITY_CASES: readonly ParityCase[] = [
         name: 'Error',
         message:
           `${ENTRY}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
-          'options, or must carry limit and delay itself',
+          'options, or must carry limit and delayMs itself',
       },
     ],
   },
   {
     name: 'invalid retry limit refused, naming the entry point',
     pluginOptions: {},
-    wrapOptions: { retry: { limit: 0, delay: 1, backoff: 'fixed' } },
+    wrapOptions: { retry: { limit: 0, delayMs: 1, backoff: 'fixed' } },
     behaviour: () => Promise.resolve('unused'),
     invocations: 0,
     expectedCalls: 0,

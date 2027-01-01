@@ -116,7 +116,7 @@ describe('shared reconnect exports', () => {
       attachFaultListener: () => () => {},
     };
     expect(new common.ReconnectSupervisor(options).faulted).toBe(false);
-    expect(typeof common.fullJitterDelay).toBe('function');
+    expect('fullJitterDelay' in common).toBe(false);
   });
 });
 import type { WritePrecondition, WritePreconditionCheck } from '../../src/index.ts';
@@ -148,20 +148,10 @@ import type {
   IngressKind,
 } from '../../src/index.ts';
 import type { WebSocketGuardDecision, WebSocketUpgradeGuard } from '../../src/index.ts';
-import type { TraceparentSource } from '../../src/index.ts';
 
 describe('@setu-ts/common barrel — registry factory arm', () => {
   it('exports the shared diagnostics alias predicate', () => {
     expect(typeof common.hasForbiddenAliasCharacter).toBe('function');
-  });
-
-  it('exports TraceparentSource as a type', () => {
-    const source: TraceparentSource = {
-      traceId: '0123456789abcdef0123456789abcdef',
-      spanId: '0123456789abcdef',
-      traceFlags: '01',
-    };
-    expect(source.traceFlags).toBe('01');
   });
 
   it('exports resolveRegistryEntry as a function', () => {
@@ -1016,10 +1006,14 @@ it('exports the breaker window from the barrel and the subpath as the same funct
   const rate: common.CircuitBreakerRatePolicy = {
     failureRateThreshold: 50,
     minimumCalls: 2,
-    timeout: 1000,
-    resetTimeout: 500,
+    windowMs: 1000,
+    resetTimeoutMs: 500,
   };
-  const count: common.CircuitBreakerCountPolicy = { threshold: 1, timeout: 1000, resetTimeout: 0 };
+  const count: common.CircuitBreakerCountPolicy = {
+    threshold: 1,
+    windowMs: 1000,
+    resetTimeoutMs: 0,
+  };
   const window: common.IBreakerWindow = common.createBreakerWindow(rate, () => 0);
   expect(window.failures).toBe(0);
   expect(common.createBreakerWindow(count, () => 0).recordFailure()).toBe(true);
@@ -1038,12 +1032,12 @@ it('keeps the body-stream helpers on their subpath', async () => {
   for (const helper of helpers) expect(common).not.toHaveProperty(helper);
 });
 
-it('serves the retry-delay schedule from the subpath and keeps fullJitterDelay on the barrel', async () => {
+it('serves the retry-delay schedule from the subpath and keeps fullJitterDelay internal', async () => {
   const subpath = await import('@setu-ts/common/retry-delay');
   expect(Object.keys(subpath).sort()).toEqual(['retryDelayFor']);
-  expect(typeof common.fullJitterDelay).toBe('function');
+  expect('fullJitterDelay' in common).toBe(false);
   // The subpath is dependency-free, so it computes the schedule on its own.
-  expect(subpath.retryDelayFor({ delay: 100, backoff: 'fixed', jitter: 'none' }, 1)).toBe(100);
+  expect(subpath.retryDelayFor({ delayMs: 100, backoff: 'fixed', jitter: 'none' }, 1)).toBe(100);
 });
 
 it('exports the cron presets and the cron options type consumed by IScheduler.cron', () => {

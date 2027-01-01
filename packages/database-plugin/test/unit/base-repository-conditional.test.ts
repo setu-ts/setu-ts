@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { BaseRepository } from '../../src/repositories/base-repository.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { UnsupportedQueryFeatureError } from '../../src/errors.ts';
 import { DatabaseService, DrizzleRepository, PrismaRepository } from '../../src/index.ts';
@@ -9,7 +9,7 @@ import type { DatabaseAdapterType } from '../../src/interfaces/index.ts';
 import type { IDatabaseAdapter } from '@setu-ts/common';
 
 class TestRepo extends BaseRepository<Record<string, unknown>> {
-  constructor(source: DataSource, adapterType?: DatabaseAdapterType) {
+  constructor(source: IDataSource, adapterType?: DatabaseAdapterType) {
     super(source, adapterType);
   }
 }

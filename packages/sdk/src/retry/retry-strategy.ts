@@ -31,7 +31,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  * The one owner of the retry bounds, run by the `HttpClient` constructor so a
  * client built directly enforces what `createClient()` documents. Copying is
  * load-bearing: the client keeps the copy rather than the caller's object, so
- * raising `maxRetryAfterMs`, `delay` or `limit` after construction cannot move
+ * raising `maxRetryAfterMs`, `delayMs` or `limit` after construction cannot move
  * the validated cap or reach `timing.sleep` with an unchecked delay.
  *
  * @param policy - The caller-supplied retry policy
@@ -42,20 +42,29 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  */
 export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientRetryPolicy> {
   policy = checks.required.object('retry', policy);
+  if (Object.hasOwn(policy, 'delay')) {
+    throw new TypeError("sdk retry: 'delay' was renamed to 'delayMs'.");
+  }
+  if (Object.hasOwn(policy, 'maxDelay')) {
+    throw new TypeError("sdk retry: 'maxDelay' was renamed to 'maxDelayMs'.");
+  }
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {
     throw new Error('retry.limit must be a positive safe integer');
   }
-  if (!Number.isFinite(policy.delay) || policy.delay < 0) {
-    throw new Error('retry.delay must be a finite non-negative number');
+  if (!Number.isFinite(policy.delayMs) || policy.delayMs < 0) {
+    throw new Error('retry.delayMs must be a finite non-negative number');
   }
-  if (policy.delay > MAX_TIMER_DELAY_MS) {
-    throw new Error('retry.delay exceeds the maximum timer delay');
+  if (policy.delayMs > MAX_TIMER_DELAY_MS) {
+    throw new Error('retry.delayMs exceeds the maximum timer delay');
   }
-  if (policy.maxDelay !== undefined && (!Number.isFinite(policy.maxDelay) || policy.maxDelay < 0)) {
-    throw new Error('retry.maxDelay must be a finite non-negative number');
+  if (
+    policy.maxDelayMs !== undefined &&
+    (!Number.isFinite(policy.maxDelayMs) || policy.maxDelayMs < 0)
+  ) {
+    throw new Error('retry.maxDelayMs must be a finite non-negative number');
   }
-  if (policy.maxDelay !== undefined && policy.maxDelay > MAX_TIMER_DELAY_MS) {
-    throw new Error('retry.maxDelay exceeds the maximum timer delay');
+  if (policy.maxDelayMs !== undefined && policy.maxDelayMs > MAX_TIMER_DELAY_MS) {
+    throw new Error('retry.maxDelayMs exceeds the maximum timer delay');
   }
   if (
     policy.backoff !== undefined &&
@@ -72,9 +81,9 @@ export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientR
   }
   // With a cap set, every wait is bounded by it, so the uncapped schedule
   // can never overflow the timer range; the two refusals below apply only
-  // when maxDelay is unset.
-  if (policy.maxDelay === undefined) {
-    const largestPolicyDelay = policy.delay * 2 ** (policy.limit - 1);
+  // when maxDelayMs is unset.
+  if (policy.maxDelayMs === undefined) {
+    const largestPolicyDelay = policy.delayMs * 2 ** (policy.limit - 1);
     if (policy.backoff === 'exponential' && !Number.isFinite(largestPolicyDelay)) {
       throw new Error('retry exponential backoff must remain finite');
     }
@@ -208,16 +217,18 @@ export async function runWithRetry<T>(
   // A keyed request may be repeated on ANY method (M109b §3.9).
   const canRetry = keyed || safeMethod;
   // The default bound is the LARGEST backoff the schedule can actually
-  // produce: the policy's growth capped at `maxDelay` (or the timer maximum),
+  // produce: the policy's growth capped at `maxDelayMs` (or the timer maximum),
   // and zero when the delay is zero — `0 * 2 ** 1024` is NaN, and a NaN bound
   // would honour every `Retry-After`. The result is always finite and within
   // the timer range. An explicit `maxRetryAfterMs` keeps winning.
   const largestScheduleDelay =
-    policy.delay === 0
+    policy.delayMs === 0
       ? 0
       : Math.min(
-          policy.maxDelay ?? MAX_TIMER_DELAY_MS,
-          policy.backoff === 'exponential' ? policy.delay * 2 ** (policy.limit - 1) : policy.delay,
+          policy.maxDelayMs ?? MAX_TIMER_DELAY_MS,
+          policy.backoff === 'exponential'
+            ? policy.delayMs * 2 ** (policy.limit - 1)
+            : policy.delayMs,
         );
   const maxRetryAfterMs = policy.maxRetryAfterMs ?? largestScheduleDelay;
 
@@ -271,7 +282,7 @@ export async function runWithRetry<T>(
 
       // The wait comes from the one shared schedule rule (`retryDelayFor`),
       // so the client and the resilience plugin jitter and cap identically:
-      // `delay * 2^(attempt - 1)` for exponential, capped at `maxDelay` (or
+      // `delay * 2^(attempt - 1)` for exponential, capped at `maxDelayMs` (or
       // the timer maximum), with full jitter by default on exponential.
       //
       // A `Retry-After` value replaces the computed backoff.

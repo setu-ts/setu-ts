@@ -4,7 +4,8 @@
  * not be allowed or may not exist.
  */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { adaptServiceBusModule, ServiceBusBroker } from '../../src/index.ts';
+import { ServiceBusBroker } from '../../src/index.ts';
+import { adaptServiceBusModule } from '../../src/brokers/service-bus-broker.ts';
 import type { IServiceBusReceiver, IServiceBusTransport } from '../../src/index.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';

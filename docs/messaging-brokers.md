@@ -1149,8 +1149,7 @@ one surfaces as `RequestTimeoutError`), because the broker creates no topics.
 
 Requests already in flight may still time out. A request whose inbox is retired while it opens waits
 for the next one, and is refused after three in a row. Transient receive errors retain the inbox,
-and clean shutdown still deletes it. `MessagingNotSupportedError` is also still exported but
-**deprecated** — it existed for the Kafka broker's former refusal and no broker throws it now.
+and clean shutdown still deletes it.
 
 ## Closing and connecting again
 

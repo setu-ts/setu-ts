@@ -67,7 +67,7 @@ function boot(): ReturnType<typeof createApplication> {
 
       // Trips on the first failure and stays open for the whole test.
       const breaker = resilience.wrap(() => Promise.reject(new Error('dependency down')), {
-        circuitBreaker: { threshold: 1, timeout: 60_000, resetTimeout: 60_000 },
+        circuitBreaker: { threshold: 1, windowMs: 60_000, resetTimeoutMs: 60_000 },
       });
       ctx.router.get('/breaker', {
         handler: async (reqCtx: IRequestContext): Promise<HandlerResult> => {
@@ -79,7 +79,7 @@ function boot(): ReturnType<typeof createApplication> {
       const blocked = new Promise<void>((resolve) => {
         releaseBlocked = resolve;
       });
-      const timed = resilience.wrap(() => blocked, { timeout: 25 });
+      const timed = resilience.wrap(() => blocked, { timeoutMs: 25 });
       ctx.router.get('/timeout', {
         handler: async (reqCtx: IRequestContext): Promise<HandlerResult> => {
           return reqCtx.response.json(await timed());

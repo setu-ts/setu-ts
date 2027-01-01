@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { UnitOfWork, markUnitOfWorkEnded } from '../../src/unitOfWork/unit-of-work.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
 import type { IRepository } from '../../src/interfaces/index.ts';
-import type { DataSource } from '../../src/repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { BaseRepository } from '../../src/repositories/base-repository.ts';
 import { createDrizzleDatabase, getDrizzleTransaction } from '../../src/index.ts';
 import {
@@ -21,7 +21,7 @@ import {
 } from '../../src/query/drizzle-query.ts';
 import { createFakeDrizzleInstance } from '../fixtures/fake-drizzle-instance.ts';
 
-function mockDataSource(): DataSource {
+function mockDataSource(): IDataSource {
   return {
     async findAll() {
       return [];
@@ -124,7 +124,7 @@ describe('UnitOfWork', () => {
     const txn: IAdapterTransaction = {
       async commit() {},
       async rollback() {},
-      createDataSource(): DataSource {
+      createDataSource(): IDataSource {
         return mockDataSource();
       },
     };
@@ -137,7 +137,7 @@ describe('UnitOfWork', () => {
     const txn: IAdapterTransaction = {
       async commit() {},
       async rollback() {},
-      createDataSource(): DataSource {
+      createDataSource(): IDataSource {
         return mockDataSource();
       },
     };

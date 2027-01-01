@@ -8,13 +8,13 @@ describe('package barrel', () => {
     expect(typeof barrel.WebSocketConnection).toBe('function');
     expect(typeof barrel.Room).toBe('function');
     expect(typeof barrel.RoomRegistry).toBe('function');
-    expect(typeof barrel.WsRouteTable).toBe('function');
-    expect(typeof barrel.HeartbeatSweeper).toBe('function');
+    expect('WsRouteTable' in barrel).toBe(false);
+    expect('HeartbeatSweeper' in barrel).toBe(false);
     expect(typeof barrel.WebSocketUnavailableError).toBe('function');
-    expect(typeof barrel.resolveOptions).toBe('function');
-    expect(typeof barrel.frameByteLength).toBe('function');
-    expect(typeof barrel.buildContext).toBe('function');
-    expect(typeof barrel.parseRequestedProtocols).toBe('function');
+    expect('resolveOptions' in barrel).toBe(false);
+    expect('frameByteLength' in barrel).toBe(false);
+    expect('buildContext' in barrel).toBe(false);
+    expect('parseRequestedProtocols' in barrel).toBe(false);
     expect(typeof barrel.selectProtocol).toBe('function');
   });
 

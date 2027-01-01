@@ -14,7 +14,6 @@ import type {
   IHttpAdapter,
   IRequest,
   IResponse,
-  RpcFetchHandler,
   ServerHandle,
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
@@ -240,15 +239,6 @@ export class BunHttpServerHandle {
   /** The handlers and message limit for `Bun.serve`. */
   webSocketHandlers(): BunWebSocketHandlers {
     return createBunWebSocketHandlers(this.#maxMessageBytes, this.#maxBufferedBytes);
-  }
-
-  /**
-   * @deprecated gRPC dispatch now runs through the kernel pipeline.
-   * This method is retained for backward compatibility but no longer stores
-   * or consults an RPC handler.
-   */
-  setRpcHandler(_handler: RpcFetchHandler): void {
-    // No-op — the handler is no longer used (M70a).
   }
 
   /** Counts one streamed response as open until its body ends. */
@@ -521,10 +511,6 @@ export class BunHttpAdapter implements IHttpAdapter {
       ...(maxMessageBytes === undefined ? {} : { maxMessageBytes }),
       ...(maxBufferedBytes === undefined ? {} : { maxBufferedBytes }),
     });
-  }
-
-  setRpcHandler(handler: RpcFetchHandler): void {
-    this.#handle.setRpcHandler(handler);
   }
 
   fetch(request: Request): Response | Promise<Response> {

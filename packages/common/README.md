@@ -300,12 +300,12 @@ UTC.
 per-origin breaker and the resilience plugin's breaker both run on it. `CircuitBreakerPolicy` has
 two arms:
 
-- **count** — `{ threshold, timeout, resetTimeout }`: trips when `threshold` failures are less than
-  `timeout` ms old. Failures are timestamped exactly.
-- **rate** — `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }`: trips when the window
-  holds at least `minimumCalls` calls and at least `failureRateThreshold` percent of them failed.
-  The window is ten buckets of `timeout / 10` ms aligned on the clock, so a call counts for between
-  `0.9 · timeout` and `timeout`. Only a failure can trip it.
+- **count** — `{ threshold, windowMs, resetTimeoutMs }`: trips when `threshold` failures are less
+  than `windowMs` ms old. Failures are timestamped exactly.
+- **rate** — `{ failureRateThreshold, minimumCalls, windowMs, resetTimeoutMs }`: trips when the
+  window holds at least `minimumCalls` calls and at least `failureRateThreshold` percent of them
+  failed. The window is ten buckets of `windowMs / 10` ms aligned on the clock, so a call counts for
+  between `0.9 · windowMs` and `windowMs`. Only a failure can trip it.
 
 A success never clears recorded failures. `now` is a monotonic millisecond clock. An invalid policy,
 or one mixing both arms, is refused by `breakerPolicyRangeError` (thrown by `createBreakerWindow`).
@@ -323,10 +323,10 @@ import { createBreakerWindow } from '@setu-ts/common/breaker-window';
 import { optionChecks } from '@setu-ts/common/checks';
 
 const checks = optionChecks('http-client');
-const timeout = checks.required.timerMs('timeout', 10_000);
-const resetTimeout = checks.timerMs('resetTimeout', undefined) ?? 5_000;
+const windowMs = checks.required.timerMs('windowMs', 10_000);
+const resetTimeoutMs = checks.timerMs('resetTimeoutMs', undefined) ?? 5_000;
 const window = createBreakerWindow(
-  { failureRateThreshold: 50, minimumCalls: 20, timeout, resetTimeout },
+  { failureRateThreshold: 50, minimumCalls: 20, windowMs, resetTimeoutMs },
   () => performance.now(),
 );
 window.recordSuccess();
@@ -435,9 +435,8 @@ Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendE
 `NO_ACKNOWLEDGEMENT`.
 
 Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
-continues to export `fullJitterDelay(attempt, initialMs, maxMs, random?)`. The
-`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
-allowlist for baggage before forwarding it.
+uses a capped jitter delay. The `@setu-ts/common/trace-headers` subpath provides the W3C trace and
+baggage wire codec. Use an allowlist for baggage before forwarding it.
 
 ## Exports
 
@@ -451,7 +450,7 @@ allowlist for baggage before forwarding it.
 | `assertCursorKinds`                   | function  |
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
-| `assertRealPathContained`             | function  |
+| `isRealPathContained`                 | function  |
 | `assertStorageKey`                    | function  |
 | `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
@@ -510,7 +509,6 @@ allowlist for baggage before forwarding it.
 | `formJsonMetadataOf`                  | function  |
 | `fromNodeRedis`                       | function  |
 | `fromNullable`                        | function  |
-| `fullJitterDelay`                     | function  |
 | `guardLogger`                         | function  |
 | `hasConnectionLinks`                  | function  |
 | `hasForbiddenAliasCharacter`          | function  |
@@ -1143,12 +1141,10 @@ allowlist for baggage before forwarding it.
 | `SubscribeOptions`                    | interface |
 | `TaskPoolStats`                       | interface |
 | `TelemetryContext`                    | interface |
-| `TelemetryContextSource`              | interface |
 | `TraceDiagnosticsBatch`               | interface |
 | `TraceHeaderSource`                   | interface |
 | `TraceLinkRelationship`               | interface |
 | `TraceObservation`                    | interface |
-| `TraceparentSource`                   | interface |
 | `TraceSamplerDescription`             | interface |
 | `TransactionalIdempotencyClaim`       | interface |
 | `TransactionalIdempotencyRecord`      | interface |
@@ -1326,7 +1322,6 @@ allowlist for baggage before forwarding it.
 | `RouteName`                           | type      |
 | `RouteParams`                         | type      |
 | `RouteVersionSelector`                | type      |
-| `RpcFetchHandler`                     | type      |
 | `RuntimePlatform`                     | type      |
 | `RuntimeSignal`                       | type      |
 | `SchedulerBackoff`                    | type      |
@@ -1465,7 +1460,6 @@ allowlist for baggage before forwarding it.
 | `TRACEPARENT_HEADER`       | const     |
 | `TRACESTATE_HEADER`        | const     |
 | `ParsedTraceparent`        | interface |
-| `TelemetryContextSource`   | interface |
 | `TraceHeaderSource`        | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

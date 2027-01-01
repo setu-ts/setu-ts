@@ -20,30 +20,11 @@ import { UnsupportedQueryFeatureError } from '../errors.ts';
 import { unwrapExactText, wrapExactText } from '../tenancy/exact-text.ts';
 
 /**
- * The data-access seam adapter-specific implementations provide, keeping
- * {@linkcode BaseRepository} decoupled from concrete ORM clients.
- *
- * @deprecated Use {@linkcode IDataSource} from `@setu-ts/common`
- * instead — the port was promoted there in M52c so a backend living in
- * another package can implement it. This alias is the same type and keeps
- * working; it will be removed in the next major version.
- * @example
- * ```typescript
- * // Before
- * import type { DataSource } from '@setu-ts/database-plugin';
- * // After
- * import type { EntityKey, IDataSource } from '@setu-ts/common';
- * ```
- * @since 0.1.0
- */
-export type DataSource = IDataSource;
-
-/**
  * Shared repository implementation that normalizes options and delegates
- * data operations to a {@linkcode DataSource}.
+ * data operations to a {@linkcode IDataSource}.
  *
  * Subclassing is intentional here: adapter-specific repositories extend
- * this class and provide their own {@linkcode DataSource} wire-up.
+ * this class and provide their own {@linkcode IDataSource} wire-up.
  *
  * @typeParam Entity - Entity shape
  * @typeParam Id - Primary key type, constrained to {@linkcode EntityKey}
@@ -62,7 +43,7 @@ export abstract class BaseRepository<
    */
   protected constructor(
     /** The underlying data source for this entity. */
-    protected readonly _dataSource: DataSource,
+    protected readonly _dataSource: IDataSource,
     /** Bound adapter, used when a conditional operation is unsupported. @since 0.14.0 */
     private readonly _adapterType?: DatabaseAdapterType | undefined,
   ) {}
@@ -74,7 +55,7 @@ export abstract class BaseRepository<
   }
 
   async findAll(options?: FindOptions<Entity>): Promise<Entity[]> {
-    // The DataSource owns query evaluation — every adapter applies `where`,
+    // The IDataSource owns query evaluation — every adapter applies `where`,
     // `orderBy`, `offset`/`limit` and `select` itself (Prisma and Drizzle push
     // down or evaluate; the memory adapter uses the shared helpers). Re-applying
     // any of it here corrupted the result:

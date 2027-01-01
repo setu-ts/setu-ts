@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { serviceBusFaults } from '../fixtures/service-bus-errors.ts';
-import { ServiceBusBroker, adaptServiceBusModule } from '../../src/index.ts';
+import { ServiceBusBroker } from '../../src/index.ts';
+import { adaptServiceBusModule } from '../../src/brokers/service-bus-broker.ts';
 import type { IServiceBusTransport } from '../../src/index.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';

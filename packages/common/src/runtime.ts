@@ -7,7 +7,6 @@
 import type { RuntimePlatform } from './types.ts';
 import type { IRequest, IResponse } from './http.ts';
 import type { WebSocketUpgradeRouter } from './services/websocket.ts';
-import type { RpcFetchHandler } from './services/grpc.ts';
 
 /**
  * Opaque handle returned by runtime timer methods. Its concrete shape is
@@ -892,20 +891,6 @@ export interface IHttpAdapter {
     router: WebSocketUpgradeRouter,
     options?: { readonly maxMessageBytes?: number },
   ): void;
-  /**
-   * Installs a gRPC/Connect fetch handler.
-   *
-   * @deprecated This method is no longer called by the kernel. gRPC dispatch
-   * now occurs inside the kernel terminal handler, after the middleware
-   * pipeline runs. The kernel resolves {@linkcode IGrpcService} from the
-   * service registry and calls `handleRequest` directly. This setter is
-   * retained for backward compatibility but is a no-op in current adapters.
-   * It will be removed in the next major release.
-   *
-   * @param handler - The RPC fetch handler (retained for compatibility)
-   * @since 0.3.0
-   */
-  setRpcHandler?(handler: RpcFetchHandler): void;
 }
 
 /**

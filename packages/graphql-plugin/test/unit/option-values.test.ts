@@ -10,7 +10,8 @@ import type {
   IWebSocketService,
   WebSocketHandlers,
 } from '@setu-ts/common';
-import { adaptGraphqlModule, ApqResolver, GraphqlService } from '../../src/index.ts';
+import { adaptGraphqlModule, GraphqlService } from '../../src/index.ts';
+import { ApqResolver } from '../../src/apq/apq-resolver.ts';
 import type { GraphqlModuleLike, GraphqlSchemaLike } from '../../src/interfaces/graphql-runtime.ts';
 import type { GraphqlServiceOptions } from '../../src/services/graphql-service.ts';
 import { GraphqlPlugin } from '../../src/index.ts';

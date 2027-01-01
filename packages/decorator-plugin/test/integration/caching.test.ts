@@ -137,7 +137,7 @@ describe('@Cacheable', () => {
       plugins: [
         RuntimePlugin(),
         // A default TTL backs the stale-only reader's fresh window.
-        CachePlugin({ options: { defaultTtl: 60 } }),
+        CachePlugin({ options: { defaultTtlSeconds: 60 } }),
         DecoratorPlugin({ services: [TtlReader, StaleOnlyReader] }),
       ],
     });

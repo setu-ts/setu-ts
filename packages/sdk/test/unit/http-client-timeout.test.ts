@@ -234,7 +234,7 @@ describe('ClientRequest.timeoutMs', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timeoutMs: 10_000,
-      circuitBreaker: { threshold: 1, timeout: 60_000, resetTimeout: 60_000 },
+      circuitBreaker: { threshold: 1, windowMs: 60_000, resetTimeoutMs: 60_000 },
       fetch: () => {
         calls++;
         return calls === 1 ? new Promise<Response>(() => {}) : Promise.resolve(JSON_OK());
@@ -376,7 +376,7 @@ describe('ClientRequest.timeoutMs', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timeoutMs: 25,
-      retry: { limit: 2, delay: 0, backoff: 'fixed', jitter: 'none' },
+      retry: { limit: 2, delayMs: 0, backoff: 'fixed', jitter: 'none' },
       fetch: hangingFetch(calls),
     });
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toMatchObject({
@@ -390,7 +390,7 @@ describe('ClientRequest.timeoutMs', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timeoutMs: 25,
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: hangingFetch(calls),
     });
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toMatchObject({
@@ -414,7 +414,7 @@ describe('ClientRequest.timeoutMs', () => {
       baseUrl: 'https://api.example.com',
       timeoutMs: 40,
       timing,
-      retry: { limit: 2, delay: 200, backoff: 'fixed', jitter: 'none' },
+      retry: { limit: 2, delayMs: 200, backoff: 'fixed', jitter: 'none' },
       fetch: hangingFetch(calls),
     });
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toMatchObject({

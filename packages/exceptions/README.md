@@ -55,11 +55,10 @@ lets request logging predict this middleware's status without reporting a clamp 
 | `respond`            | `(error: HttpError, ctx: IRequestContext) => HandlerResult \| undefined \| Promise<HandlerResult \| undefined>` | —           | Write an application-owned caught-error response; return or resolve `undefined` to use the configured formatter instead.            |
 | `respondToUnmatched` | `boolean`                                                                                                       | `false`     | Let `respond` answer an address without a route too, with a `404` error. Needs `respond`; nothing is logged.                        |
 
-`format` accepts `'default'`, `'rfc9457'`, the deprecated `'rfc7807'`, or a function. Passing a
-formatter directly is equivalent to naming it — both paths select the same
-`application/problem+json` content type for Problem Details bodies. Every served string, including
-custom formatter output and stacks, has URL userinfo masked (`scheme://user:password@host` becomes
-`scheme://***@host`); the host stays visible.
+`format` accepts `'default'`, `'rfc9457'`, or a function. Passing a formatter directly is equivalent
+to naming it — both paths select the same `application/problem+json` content type for Problem
+Details bodies. Every served string, including custom formatter output and stacks, has URL userinfo
+masked (`scheme://user:password@host` becomes `scheme://***@host`); the host stays visible.
 
 `respond` is called after error normalization, masking, and status resolution. It can return or
 resolve an HTML (or another application-owned) result through `ctx.response`; the callback owns that
@@ -131,8 +130,7 @@ JSON no matter what this callback renders.
   `payloadTooLarge`, `unsupportedMediaType`, `tooManyRequests`, `internalServerError`,
   `notImplemented`, `serviceUnavailable`, `validationError`, plus `statusTitle` / `STATUS_TITLES`.
 - **Formatters** — `defaultFormatter` and `rfc9457Formatter` ([RFC 9457][rfc9457] Problem Details),
-  plus a deprecated `rfc7807Formatter`, selected by `selectFormatter`. A Problem Details body
-  carries `detail`, never `message`.
+  selected by `selectFormatter`. A Problem Details body carries `detail`, never `message`.
 - **Middleware** — `errorHandler(options)`.
 
 ## Problem Details and `about:blank`
@@ -177,17 +175,11 @@ absent from the body. The `'default'` format does not read `problem` and stays b
 is how `rateLimitMiddleware` answers `429` as the registered `quota-exceeded` problem type with
 `violated-policies`.
 
-> **`'rfc7807'` is deprecated.** RFC 7807 was obsoleted by RFC 9457 in July 2023. The `'rfc7807'`
-> alias and `rfc7807Formatter` still emit the status-derived `type`
-> (`https://setu-ts.dev/errors/404`) they always did, except for `validationError()`, which has the
-> same type and title in both formats. Upgrading is a deliberate one-word edit. Removal is scheduled
-> for v1.0.0.
-
 ## HTTP negotiation and response shaping errors
 
-Status 406 has the standard title `Not Acceptable`. With the `rfc9457` or `rfc7807` formatter, a
-negotiation refusal can include Problem Details extensions. Error responses written by
-`errorHandler` bypass a route's success response shaper.
+Status 406 has the standard title `Not Acceptable`. With the `rfc9457` formatter, a negotiation
+refusal can include Problem Details extensions. Error responses written by `errorHandler` bypass a
+route's success response shaper.
 
 ## Exports
 
@@ -202,7 +194,6 @@ negotiation refusal can include Problem Details extensions. Error responses writ
 | `notFound`              | function  |
 | `notImplemented`        | function  |
 | `payloadTooLarge`       | function  |
-| `rfc7807Formatter`      | function  |
 | `rfc9457Formatter`      | function  |
 | `selectFormatter`       | function  |
 | `serviceUnavailable`    | function  |

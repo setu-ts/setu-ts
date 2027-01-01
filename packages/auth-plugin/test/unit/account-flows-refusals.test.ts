@@ -53,7 +53,7 @@ describe('account flows refuse a wrong value by naming its kind', () => {
 
   it('a token-issuing call names the kind of the tenant it stated', async () => {
     const refusal = await refuse(() =>
-      flows().requestPasswordReset('alice@example.com', { tenant: Promise.resolve() } as never),
+      flows().requestPasswordReset('alice@example.com', { tenantId: Promise.resolve() } as never),
     );
     expect(refusal).toBeInstanceOf(RangeError);
     expect((refusal as Error).message).toBe(

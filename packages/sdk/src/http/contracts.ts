@@ -18,8 +18,8 @@ export type { ClientIdempotencyOptions };
 /**
  * Retry policy for the HTTP client.
  *
- * The backoff fields of common's `RetryPolicy` — `limit`, `delay`, `backoff`,
- * `jitter` and `maxDelay` — plus the client's own `Retry-After` bound. The
+ * The backoff fields of common's `RetryPolicy` — `limit`, `delayMs`, `backoff`,
+ * `jitter` and `maxDelayMs` — plus the client's own `Retry-After` bound. The
  * client classifies retries by method and status, so the policy's predicate
  * field (`retryOn`) is not part of it.
  *
@@ -27,7 +27,7 @@ export type { ClientIdempotencyOptions };
  */
 export type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn' | 'backoff'> & {
   /**
-   * Backoff applied to `delay`. Omitted means `'fixed'`: the delay repeats
+   * Backoff applied to `delayMs`. Omitted means `'fixed'`: the delay repeats
    * unchanged at every attempt, which is also how the client behaves at run
    * time when the field is left out.
    */
@@ -293,8 +293,8 @@ export interface ClientOptions {
 
   /**
    * Per-origin circuit breaker policy: the count arm (`threshold` failures
-   * within `timeout`) or the rate arm (`failureRateThreshold` percent of at
-   * least `minimumCalls` calls within `timeout`). An invalid policy, or one
+   * within `windowMs`) or the rate arm (`failureRateThreshold` percent of at
+   * least `minimumCalls` calls within `windowMs`). An invalid policy, or one
    * mixing both arms, throws a `RangeError` naming the field at construction.
    * Omit the policy to disable it. JavaScript callers can also use null,
    * false, zero, or an empty string.

@@ -12,7 +12,6 @@ describe('grpc-plugin barrel', () => {
     expect(typeof barrel.GrpcPlugin).toBe('function');
     expect(typeof barrel.GrpcService).toBe('function');
     expect(typeof barrel.adaptConnectModule).toBe('function');
-    expect(typeof barrel.GrpcUnavailableError).toBe('function');
     expect(typeof barrel.GrpcRuntimeLoadError).toBe('function');
     expect(typeof barrel.GrpcHeaderListTooLargeError).toBe('function');
     expect(typeof barrel.GrpcExcessiveLoadError).toBe('function');
@@ -21,10 +20,6 @@ describe('grpc-plugin barrel', () => {
   });
 
   it('exports errors that are real Error subclasses with stable names', () => {
-    const unavailable = new barrel.GrpcUnavailableError();
-    expect(unavailable).toBeInstanceOf(Error);
-    expect(unavailable.name).toBe('GrpcUnavailableError');
-
     const load = new barrel.GrpcRuntimeLoadError('npm:x', 'deno add npm:x');
     expect(load).toBeInstanceOf(Error);
     expect(load.name).toBe('GrpcRuntimeLoadError');
@@ -65,7 +60,6 @@ describe('grpc-plugin barrel', () => {
       'GrpcPlugin',
       'GrpcRuntimeLoadError',
       'GrpcService',
-      'GrpcUnavailableError',
       'adaptConnectModule',
       'grpcClient',
       'grpcClientProvider',

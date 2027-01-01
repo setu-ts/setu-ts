@@ -1,5 +1,5 @@
 /**
- * gRPC unary e2e test — serves a real gRPC/Connect RPC through the setRpcHandler?
+ * gRPC unary e2e test — serves a real gRPC/Connect RPC through the kernel
  * seam end-to-end using the real Connect runtime and a REAL Protobuf-ES
  * DescService, asserting the decoded response BODY (not just status 200).
  *

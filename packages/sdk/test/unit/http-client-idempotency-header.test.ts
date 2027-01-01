@@ -92,7 +92,7 @@ describe('ClientRequest.idempotencyHeader', () => {
     const client = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing,
-      retry: { limit: 2, delay: 1, backoff: 'fixed' },
+      retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
       fetch: (_input, init) => {
         keys.push(new Headers(init?.headers).get('X-Key'));
         calls++;

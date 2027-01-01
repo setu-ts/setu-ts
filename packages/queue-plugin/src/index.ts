@@ -27,7 +27,6 @@ export type {
   QueueDiagnosticsOptions,
   QueueProcessorDefinition,
   QueueProcessorEntry,
-  RabbitMqQueueOptions,
   RedisQueueOptions,
 } from './interfaces/index.ts';
 
@@ -46,8 +45,6 @@ export type { QueueDepths } from './adapters/queue-adapter.ts';
 
 export { MemoryQueue } from './adapters/memory-queue.ts';
 export { RedisQueue } from './adapters/redis-queue.ts';
-export { RabbitMqQueue } from './adapters/rabbitmq-queue.ts';
-export { SqsQueue } from './adapters/sqs-queue.ts';
 
 // SNS publisher
 export { SnsPublisher } from './sns/sns-publisher.ts';
@@ -55,14 +52,10 @@ export type { SnsPublisherOptions } from './sns/sns-publisher.ts';
 
 // SQS adapter types
 export type { SqsQueueOptions } from './adapters/sqs-queue.ts';
-export type { ISqsTransport, SqsReceivedMessage, SqsSdkModule } from './adapters/sqs-queue.ts';
+export type { ISqsTransport, SqsReceivedMessage } from './adapters/sqs-queue.ts';
 
 // SNS transport types
-export type { ISnsTransport, SnsSdkModule } from './sns/sns-publisher.ts';
-
-// Adapter / load helpers
-export { adaptSqsModule, loadSqsModule } from './adapters/sqs-queue.ts';
-export { adaptSnsModule, loadSnsModule } from './sns/sns-publisher.ts';
+export type { ISnsTransport } from './sns/sns-publisher.ts';
 
 // Error classes
 export type { SqsDeadLetterTargetMissingReason } from './errors.ts';

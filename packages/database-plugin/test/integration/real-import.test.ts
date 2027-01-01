@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { createLazyBigtableLoader, createLazyDynamoLoader } from '../../src/index.ts';
+import { createLazyBigtableLoader } from '../../src/index.ts';
+import { createLazyDynamoLoader } from '../../src/adapters/dynamo/dynamo-client.ts';
 
 const dynamoEndpoint = process.env['DYNAMODB_ENDPOINT'];
 const bigtableEndpoint = process.env['BIGTABLE_EMULATOR_ENDPOINT'];

@@ -51,7 +51,7 @@ function harness(whenUnavailable?: CachePluginOptions['whenUnavailable']) {
   const app = application(
     CachePlugin({
       store: 'redis',
-      options: { client, defaultTtl: 30 },
+      options: { client, defaultTtlSeconds: 30 },
       ...(whenUnavailable === undefined ? {} : { whenUnavailable }),
     }),
     log(warn),

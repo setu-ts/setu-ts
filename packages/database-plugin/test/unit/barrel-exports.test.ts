@@ -235,7 +235,7 @@ describe('database-plugin barrel exports', () => {
   it('re-exports SqlJsonDialect, which types a published option', () => {
     // `DrizzleAdapterOptions.dialect` is typed by this union, so without the
     // re-export the option's own type is unnameable by a consumer — the defect
-    // M52c found on `NormalizedQuery` reaching a published `DataSource`
+    // M52c found on `NormalizedQuery` reaching a published `IDataSource`
     // signature. Pinned at COMPILE time rather than by a runtime assertion: a
     // type export leaves no runtime trace, so dropping it would keep every
     // other assertion in this file green (the M56 defect class).
@@ -357,8 +357,8 @@ describe('database-plugin barrel exports', () => {
 
   it('exports the DynamoDB adapter and only its application-facing surface (M80 plan §4)', () => {
     expect(typeof database.DynamoAdapter).toBe('function');
-    expect(typeof database.createInjectedDynamoLoader).toBe('function');
-    expect(typeof database.createLazyDynamoLoader).toBe('function');
+    expect('createInjectedDynamoLoader' in database).toBe(false);
+    expect('createLazyDynamoLoader' in database).toBe(false);
     for (const internal of [
       'DynamoTarget',
       'resolveDynamoTarget',

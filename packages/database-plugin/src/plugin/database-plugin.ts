@@ -73,7 +73,7 @@ import {
   hasUncountedQueries,
   readQueryProgress,
 } from '../health/database-capacity.ts';
-import type { DataSource } from '../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
 import { observePoolReleases } from '../health/pool-progress.ts';
 import { clearQueuedCallers, hasQueuedCallers, observePoolQueue } from '../health/pool-queue.ts';
 import { VERSION } from '../version.ts';
@@ -222,7 +222,7 @@ export async function constructDatabaseService(
     // Every adapter — built-in or custom — exposes `createDataSource` on the
     // promoted port, so there is no per-type switch and no cast to a concrete
     // adapter class. That cast is what kept the seam closed.
-    const createDataSource = (entity: string): DataSource => adapter.createDataSource(entity);
+    const createDataSource = (entity: string): IDataSource => adapter.createDataSource(entity);
 
     if (adapterType === 'drizzle') {
       const identity = (adapterOptions as DrizzleAdapterOptions).drizzleInstance;
@@ -316,6 +316,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
   // The validated, frozen copy is the only one register() reads (audit F2).
   const readinessOptions =
     options?.readiness === undefined ? undefined : validateMigrationReadiness(options.readiness);
+  checkAdapterOptionNames(options?.options);
   const adapterType = options?.type ?? DEFAULT_ADAPTER;
   const connectionName = options?.name ?? 'default';
   // Validated now, so a malformed field map fails construction, not a request.
@@ -667,6 +668,15 @@ function createAdapter(
   }
 }
 
+/** Refuses the retired adapter option at construction and at per-tenant registration. */
+function checkAdapterOptionNames(options: DatabaseAdapterOptions | undefined): void {
+  if (options != null && Object.hasOwn(options, 'transactionTimeout')) {
+    throw new TypeError(
+      "database-plugin: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
+    );
+  }
+}
+
 /**
  * Build a `DatabaseAdapterOptions` object without ever assigning `undefined`
  * to optional properties (required by `exactOptionalPropertyTypes`).
@@ -675,6 +685,7 @@ function createAdapter(
  * @returns Normalized adapter options
  */
 function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOptions {
+  checkAdapterOptionNames(opts);
   const result: Record<string, unknown> = {};
   const anyOpts = opts as Record<string, unknown> | undefined;
   // Carry every known key from either arm onto the shared bag. The `'mongodb'`
@@ -707,7 +718,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
   // default `['id']`, so a composite table refused its first query as if it
   // had never been configured.
   carry('entities');
-  carry('transactionTimeout');
+  carry('transactionTimeoutMs');
   // The Drizzle arm's application-owned pool callback (M90b). Without this
   // carry the option would be dropped at the plugin boundary and the
   // health indicator would silently lose its capacity data.

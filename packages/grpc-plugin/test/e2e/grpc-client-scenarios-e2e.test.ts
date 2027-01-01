@@ -344,7 +344,7 @@ describeNode('the default retry policy and gRPC application codes', () => {
       let caught: unknown;
       try {
         await resilience.wrap(() => billing.echo({ message: 'invalid' }), {
-          retry: { limit: 3, delay: 1 },
+          retry: { limit: 3, delayMs: 1 },
         })();
       } catch (error) {
         caught = error;
@@ -412,7 +412,7 @@ describeNode('a connection the server destroys mid-call', () => {
     let caught: unknown;
     try {
       await resilience.wrap(() => billing.echo({ message: 'first' }), {
-        retry: { limit: 3, delay: 1 },
+        retry: { limit: 3, delayMs: 1 },
       })();
     } catch (error) {
       caught = error;

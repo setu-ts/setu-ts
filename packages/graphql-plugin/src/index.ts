@@ -60,17 +60,11 @@ export { adaptGraphqlModule, loadGraphqlModule } from './runtime/graphql-loader.
 
 // UI
 export { graphiqlHtml } from './ui/graphiql.ts';
-
-// Security
-export { createDepthLimitRule } from './security/depth-limit.ts';
-
-// APQ
-export { ApqResolver } from './apq/apq-resolver.ts';
 export type { ApqResolveResult, IApqResolver } from './apq/apq-resolver.ts';
 export { extractPersistedQuery, persistedQueryHash } from './apq/persisted-query.ts';
 
 // SSE transport
-export { encodeSseComment, encodeSseComplete, encodeSseEvent } from './transports/sse/sse-frame.ts';
+export { encodeSseComment, encodeSseComplete } from './transports/sse/sse-frame.ts';
 
 // WS transport
 export { GRAPHQL_TRANSPORT_WS } from './transports/ws/ws-protocol.ts';

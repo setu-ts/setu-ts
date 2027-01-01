@@ -118,12 +118,12 @@ cases<RetryOptions>(
   'retry options',
   {
     limit: { kind: 'number', accept: ['undefined'], control: 3 },
-    delay: { skip: 'scheduler-time-validation.test.ts has its values.' },
+    delayMs: { skip: 'scheduler-time-validation.test.ts has its values.' },
     backoff: { kind: 'oneOf', accept: ['undefined'], control: 'exponential' },
   },
   async (key, value) => {
     const { service } = await connected();
-    const retry = { limit: 2, delay: 1, backoff: 'fixed', [key]: value } as RetryOptions;
+    const retry = { limit: 2, delayMs: 1, backoff: 'fixed', [key]: value } as RetryOptions;
     await service.delay('job', 1, () => {}, { retry });
   },
 );
@@ -135,7 +135,7 @@ describe('ttlMs, retry.limit', () => {
       expect(() => SchedulerPlugin({ distributedLock: { lock, ttlMs: n } })).toThrow(RangeError);
       const { service } = await connected();
       await expect(
-        service.every('job', 10, () => {}, { retry: { limit: n, delay: 0, backoff: 'fixed' } }),
+        service.every('job', 10, () => {}, { retry: { limit: n, delayMs: 0, backoff: 'fixed' } }),
       ).rejects.toThrow(RangeError);
     },
   );
@@ -468,4 +468,12 @@ describe('what a custom lock answers', () => {
     });
     await service.disconnect();
   });
+});
+
+it('refuses the old retry delay key even when delayMs is set', async () => {
+  const { service } = await connected();
+  const retry = { limit: 2, delayMs: 10, delay: undefined, backoff: 'fixed' as const };
+  await expect(service.every('job', 100, () => {}, { retry })).rejects.toThrow(
+    /retry\.delay.*retry\.delayMs/,
+  );
 });

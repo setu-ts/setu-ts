@@ -14,7 +14,8 @@
  */
 import type { DatabaseAdapterOptions, IDatabaseService, IRepository } from '../interfaces/index.ts';
 import type { IUnitOfWork } from '../interfaces/index.ts';
-import { BaseRepository, type DataSource } from '../repositories/base-repository.ts';
+import type { IDataSource } from '@setu-ts/common';
+import { BaseRepository } from '../repositories/base-repository.ts';
 import type { DataChangeHooks } from './data-change-hooks.ts';
 import {
   registerTransactionContext,
@@ -238,14 +239,14 @@ function defaultClearTimer(handle: unknown): void {
  * Reads DynamoDB's optional access-path diagnostic without widening the
  * portable data-source contract all adapters implement.
  */
-function accessPathOf(dataSource: DataSource): string | undefined {
-  const reporter = dataSource as DataSource & Partial<IDynamoAccessPathReportingDataSource>;
+function accessPathOf(dataSource: IDataSource): string | undefined {
+  const reporter = dataSource as IDataSource & Partial<IDynamoAccessPathReportingDataSource>;
   return reporter.getLastAccessPath?.();
 }
 
 /** Whether a data source carries the per-call access-path diagnostic at all. */
-function hasAccessPathReporter(dataSource: DataSource): boolean {
-  const reporter = dataSource as DataSource & Partial<IDynamoAccessPathReportingDataSource>;
+function hasAccessPathReporter(dataSource: IDataSource): boolean {
+  const reporter = dataSource as IDataSource & Partial<IDynamoAccessPathReportingDataSource>;
   return typeof reporter.getLastAccessPath === 'function';
 }
 
@@ -466,7 +467,7 @@ function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterT
 
 /**
  * Internal repository implementation that delegates CRUD to a
- * {@linkcode DataSource}.
+ * {@linkcode IDataSource}.
  *
  * @internal
  */
@@ -475,7 +476,7 @@ class InternalRepo<
   Id extends EntityKey = string,
   Create = Partial<Entity>,
 > extends BaseRepository<Entity, Id, Create> {
-  constructor(dataSource: DataSource, adapterType: DatabaseAdapterType) {
+  constructor(dataSource: IDataSource, adapterType: DatabaseAdapterType) {
     super(dataSource, adapterType);
   }
 }
@@ -575,7 +576,7 @@ interface ScopedSourceRegistry {
    * @param entity - The entity name
    * @returns The wrapped scoped data source bound to this transaction
    */
-  sourceFor(entity: string): DataSource;
+  sourceFor(entity: string): IDataSource;
 }
 
 /**
@@ -604,7 +605,7 @@ const SCOPED_SOURCES = new WeakMap<IUnitOfWork, ScopedSourceRegistry>();
  * @throws {Error} When `uow` is not a unit of work this service built
  * @since 0.14.1
  */
-export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource {
+export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): IDataSource {
   const registry = SCOPED_SOURCES.get(uow);
   if (registry === undefined) {
     throw new Error('scopedDataSourceOf: the unit of work was not built by this database service.');
@@ -632,7 +633,7 @@ export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource
  * @returns A data source that refuses every call once `isEnded()` is `true`
  * @since 0.14.1
  */
-function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSource {
+function guardEndedSource(source: IDataSource, isEnded: () => boolean): IDataSource {
   return new Proxy(source, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
@@ -739,8 +740,8 @@ export class DatabaseService implements IDatabaseService {
   constructor(
     /** The underlying database adapter (internal contract with scoped tx factory). */
     private readonly _adapter: IDatabaseAdapter,
-    /** Factory that creates a DataSource for a named entity (non-transactional). */
-    private readonly _createDataSource: (entity: string) => DataSource,
+    /** Factory that creates an IDataSource for a named entity (non-transactional). */
+    private readonly _createDataSource: (entity: string) => IDataSource,
     /** The adapter type (used for unsupported-operation checks). */
     private readonly _adapterType: DatabaseAdapterType,
     /** Adapter-specific options for logging and tuning. */
@@ -791,6 +792,11 @@ export class DatabaseService implements IDatabaseService {
      */
     private readonly _writeStamps?: WriteStamps | undefined,
   ) {
+    if (_options != null && Object.hasOwn(_options, 'transactionTimeout')) {
+      throw new TypeError(
+        "DatabaseService: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
+      );
+    }
     ADAPTER_TYPES.set(this, { type: _adapterType, adapter: _adapter });
     // The adapter key every per-entity feature matches names through —
     // encryption plans and data-change subscriptions alike — read ONCE, so
@@ -821,7 +827,7 @@ export class DatabaseService implements IDatabaseService {
         [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string;
       }
     )[ENTITY_FIELD_RESOLVER] = (entity, name) => {
-      const source = this._createDataSource(entity) as DataSource & {
+      const source = this._createDataSource(entity) as IDataSource & {
         [FIELD_FOR_COLUMN]?: FieldForColumn;
       };
       const resolve = source[FIELD_FOR_COLUMN];
@@ -840,7 +846,7 @@ export class DatabaseService implements IDatabaseService {
         [TENANT_WRITE_CHECK]: (entity: string, tenantColumn: string) => WriteDataCheck;
       }
     )[TENANT_WRITE_CHECK] = (entity, tenantColumn) => {
-      const source = this._createDataSource(entity) as DataSource & {
+      const source = this._createDataSource(entity) as IDataSource & {
         [OWN_COLUMNS_ONLY]?: WriteDataCheck;
       };
       const checkSpelling = spellingCheck(entity, fieldKeyOf(_adapter), [tenantColumn]);
@@ -1007,8 +1013,8 @@ export class DatabaseService implements IDatabaseService {
     // one. `sourceFor` extends it for an entity the factory has not been
     // asked for yet — the outer emit path's lookup. Each is guarded against
     // use after the transaction ends.
-    const scopedSources = new Map<string, DataSource>();
-    const buildScopedSource = (entity: string): DataSource => {
+    const scopedSources = new Map<string, IDataSource>();
+    const buildScopedSource = (entity: string): IDataSource => {
       const scopedDs = guardEndedSource(
         this.wrapDataSource(
           entity,
@@ -1036,7 +1042,7 @@ export class DatabaseService implements IDatabaseService {
       return scopedDs;
     };
     const registry: ScopedSourceRegistry = {
-      sourceFor: (entity: string): DataSource =>
+      sourceFor: (entity: string): IDataSource =>
         scopedSources.get(entity) ?? buildScopedSource(entity),
     };
     const uow = new UnitOfWork(
@@ -1334,7 +1340,7 @@ export class DatabaseService implements IDatabaseService {
    * @param emit - How this source's writes relate to the data-change emit
    * @returns Wrapped data source
    */
-  private wrapDataSource(entity: string, raw: DataSource, emit: EmitMode): DataSource {
+  private wrapDataSource(entity: string, raw: IDataSource, emit: EmitMode): IDataSource {
     const encryption = FIELD_ENCRYPTION.get(this);
     // The keyed plan index (built once by `indexPlansByEntityKey`, in
     // `constructDatabaseService`, before the adapter connects) decides by
@@ -1511,7 +1517,7 @@ export class DatabaseService implements IDatabaseService {
       // dropped. The six required methods then override it below.
       //
       // Hand-listing every member is what let the `count` filter go missing:
-      // an object literal satisfies `DataSource` with each optional member
+      // an object literal satisfies `IDataSource` with each optional member
       // absent, so the type checker cannot see the omission and the wrapper
       // only diverges when logging is on.
       //
@@ -1804,7 +1810,7 @@ export class DatabaseService implements IDatabaseService {
 // ---------------------------------------------------------------------------
 
 /**
- * Creates a {@linkcode DataSource} backed by a {@linkcode MemoryAdapter}
+ * Creates a {@linkcode IDataSource} backed by a {@linkcode MemoryAdapter}
  * for the given entity name.
  *
  * Delegates to `MemoryAdapter.createDataSource`, which owns the single
@@ -1820,6 +1826,6 @@ export function createMemoryDataSource(
   adapter: import('../adapters/memory/memory-adapter.ts').MemoryAdapter,
   entity: string,
   primaryKey: string = 'id',
-): DataSource {
+): IDataSource {
   return adapter.createDataSource(entity, primaryKey);
 }

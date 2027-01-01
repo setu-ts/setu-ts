@@ -823,9 +823,10 @@ export class UserController {
 unauthenticated request and `403` to a principal without the role or permission, before the handler
 runs. Without an authorization provider, it answers `401` to anonymous callers and `501` to
 authenticated callers. The plugin warns once per affected route when no provider is registered.
-Several roles on one route mean any of them; roles and permissions together mean both. `@Public`
-marks a route public for the OpenAPI document. `DecoratorPlugin({ enforceRoles: false })` restores
-metadata-only behaviour.
+Several roles on one route mean any of them. With several permission names, `@Permissions` requires
+any one and `@ScopedPermissions` requires all of them. A route with both roles and permissions
+requires both checks to pass. `@Public` marks a route public for the OpenAPI document.
+`DecoratorPlugin({ enforceRoles: false })` restores metadata-only behaviour.
 
 ```typescript
 import { Controller, Get, Permissions, Public, Roles } from '@setu-ts/decorator-plugin';

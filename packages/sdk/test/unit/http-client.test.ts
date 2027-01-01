@@ -86,7 +86,7 @@ describe('HttpClient', () => {
       expect(() =>
         createClient({
           baseUrl: 'https://api.example.com',
-          retry: { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs },
+          retry: { limit: 2, delayMs: 10, backoff: 'fixed', maxRetryAfterMs },
         }),
       ).toThrow('retry.maxRetryAfterMs must be a finite non-negative number');
     }
@@ -98,7 +98,7 @@ describe('HttpClient', () => {
         baseUrl: 'https://api.example.com',
         retry: {
           limit: 2,
-          delay: 10,
+          delayMs: 10,
           backoff: 'fixed',
           maxRetryAfterMs: 2_147_483_648,
         },
@@ -118,7 +118,7 @@ describe('HttpClient', () => {
           return Promise.resolve();
         },
       },
-      retry: { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs: 1_000 },
+      retry: { limit: 2, delayMs: 10, backoff: 'fixed', maxRetryAfterMs: 1_000 },
       fetch: () => {
         attempts++;
         return Promise.resolve(new Response('', { status: 503, headers: { 'Retry-After': '2' } }));
@@ -538,7 +538,7 @@ describe('HttpClient', () => {
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
       fetch: fetchImpl,
-      circuitBreaker: { threshold: 1, timeout: 1000, resetTimeout: 5000 },
+      circuitBreaker: { threshold: 1, windowMs: 1000, resetTimeoutMs: 5000 },
     });
     // First call should fail with HttpClientError 500 (breaker still closed).
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow('500');
@@ -680,7 +680,7 @@ describe('HttpClient', () => {
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
       // threshold 1: if an abort counted, the circuit would open after the first.
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: () => {
         calls++;
         if (calls <= 3) return Promise.reject(new DOMException('Aborted', 'AbortError'));
@@ -712,7 +712,7 @@ describe('HttpClient', () => {
     const client = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: () => {
         calls++;
         if (calls <= 2) return Promise.reject(abortLike);
@@ -739,7 +739,7 @@ describe('HttpClient', () => {
     const client = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
-      circuitBreaker: { threshold: 1, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 1, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: (_url, init) => {
         if (++sent > 3) return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
         const signal = init!.signal!;
@@ -766,8 +766,8 @@ describe('HttpClient', () => {
       timing: fakeTiming,
       circuitBreaker: {
         threshold: 1,
-        timeout: 10_000,
-        resetTimeout: 10_000,
+        windowMs: 10_000,
+        resetTimeoutMs: 10_000,
         isFailure: (error) => {
           seen.push(error);
           return true;
@@ -785,8 +785,8 @@ describe('HttpClient', () => {
   it('refuses an isFailure that is no function', () => {
     const circuitBreaker = {
       threshold: 1,
-      timeout: 1000,
-      resetTimeout: 1000,
+      windowMs: 1000,
+      resetTimeoutMs: 1000,
       isFailure: 'yes',
     } as unknown as CircuitBreakerPolicy;
     expect(() => new HttpClient({ baseUrl: 'https://api.example.com', circuitBreaker })).toThrow(
@@ -804,7 +804,7 @@ describe('HttpClient', () => {
     const userErrClient = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
-      circuitBreaker: { threshold: 2, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 2, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: respond(404),
     });
     for (let i = 0; i < 5; i++) {
@@ -818,7 +818,7 @@ describe('HttpClient', () => {
     const serverErrClient = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
-      circuitBreaker: { threshold: 2, timeout: 10_000, resetTimeout: 10_000 },
+      circuitBreaker: { threshold: 2, windowMs: 10_000, resetTimeoutMs: 10_000 },
       fetch: () => {
         serverCalls++;
         return respond(503)();
@@ -845,8 +845,8 @@ describe('HttpClient', () => {
       circuitBreaker: {
         failureRateThreshold: 50,
         minimumCalls: 2,
-        timeout: 10_000,
-        resetTimeout: 10_000,
+        windowMs: 10_000,
+        resetTimeoutMs: 10_000,
       },
       fetch: () => {
         calls++;
@@ -959,7 +959,7 @@ describe('HttpClient', () => {
       const client = new HttpClient({
         baseUrl: 'https://api.example.com',
         timing: fakeTiming,
-        retry: { limit: 3, delay: 0, backoff: 'fixed' },
+        retry: { limit: 3, delayMs: 0, backoff: 'fixed' },
         fetch: () => {
           fetched += 1;
           return Promise.resolve(jsonOk());
@@ -987,7 +987,7 @@ describe('HttpClient', () => {
         const client = new HttpClient({
           baseUrl: 'https://api.example.com',
           timing: fakeTiming,
-          retry: { limit: 3, delay: 0, backoff: 'fixed' },
+          retry: { limit: 3, delayMs: 0, backoff: 'fixed' },
           fetch: () => {
             fetched += 1;
             return Promise.resolve(jsonOk());
@@ -1014,7 +1014,7 @@ describe('HttpClient', () => {
       const client = new HttpClient({
         baseUrl: 'https://api.example.com',
         timing: fakeTiming,
-        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
         fetch: () => {
           fetched += 1;
           return Promise.resolve(jsonOk());
@@ -1039,7 +1039,7 @@ describe('HttpClient', () => {
       const getClient = new HttpClient({
         baseUrl: 'https://api.example.com',
         timing: fakeTiming,
-        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
         fetch,
       });
       await expect(getClient.request({ method: 'GET', path: 'x' })).rejects.toThrow(
@@ -1050,7 +1050,7 @@ describe('HttpClient', () => {
       const keyedClient = new HttpClient({
         baseUrl: 'https://api.example.com',
         timing: fakeTiming,
-        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: 0, backoff: 'fixed' },
         fetch,
       });
       await expect(

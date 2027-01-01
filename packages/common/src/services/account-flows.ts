@@ -51,10 +51,10 @@ export interface AccountFlowCallOptions {
    * all tenants. A token issued for one tenant redeems only for that tenant.
    *
    * Required while a multi-tenancy service is registered: a call that leaves it
-   * out is refused. Do not write `tenant: resolved?.id ?? null`, which turns a
+   * out is refused. Do not write `tenantId: resolved?.id ?? null`, which turns a
    * tenant that could not be resolved into "shared".
    */
-  readonly tenant?: string | null;
+  readonly tenantId?: string | null;
 }
 
 /**

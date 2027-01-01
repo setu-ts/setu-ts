@@ -2,13 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { createToken } from '@setu-ts/common';
 import type { IRequestContext, ProbeTiming } from '@setu-ts/common';
 import {
-  CircularDetector,
   createContainer,
   DiContainer,
-  ProviderRegistry,
   ScopeDisposedError,
   ScopeRequiredError,
 } from '../../src/index.ts';
+import { CircularDetector } from '../../src/container/circular-detector.ts';
+import { ProviderRegistry } from '../../src/container/provider-registry.ts';
 
 it.each([
   ['ambient', 'resolve'],

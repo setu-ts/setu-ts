@@ -42,7 +42,7 @@ describe('SDK keyed retry through the plugin (M109b §3.9)', () => {
       const client = createClient({
         baseUrl: 'http://localhost',
         timing: { now: () => 0, sleep: () => Promise.resolve() },
-        retry: { limit: 2, delay: 1, backoff: 'fixed' },
+        retry: { limit: 2, delayMs: 1, backoff: 'fixed' },
         fetch: (input, init) => {
           const request = new Request(input as string, init as RequestInit);
           if (drop) {
@@ -97,7 +97,7 @@ describe('SDK keyed retry through the plugin (M109b §3.9)', () => {
       const client = createClient({
         baseUrl: 'http://localhost',
         timing: { now: () => 0, sleep: () => Promise.resolve() },
-        retry: { limit: 3, delay: 1, backoff: 'fixed' },
+        retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
         fetch: (input, init) => {
           attempts++;
           // Always drop, so an unkeyed POST must NOT be retried.

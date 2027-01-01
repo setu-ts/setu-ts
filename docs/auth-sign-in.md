@@ -1304,8 +1304,8 @@ export function registerPasswordRoutes(router: IRouterApi): void {
 
 ### Accounts per tenant
 
-Every method takes `{ tenant }` as its last argument (since 0.15.0), and the directory's four
-methods and `link` receive it as their last argument, `{ tenant: string | null }`. A token issued
+Every method takes `{ tenantId }` as its last argument (since 0.15.0), and the directory's four
+methods and `link` receive it as their last argument, `{ tenantId: string | null }`. A token issued
 for one tenant redeems only for that tenant.
 
 ```typescript
@@ -1320,7 +1320,7 @@ export function registerTenantPasswordRoute(router: IRouterApi): void {
     const email = (body as { email?: unknown } | null)?.email;
     if (typeof email !== 'string') return ctx.response.status(400).json({ error: 'email' });
     try {
-      await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email, { tenant });
+      await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email, { tenantId: tenant });
     } catch (error) {
       if (error instanceof RangeError) return ctx.response.status(400).json({ error: 'email' });
       throw error;
@@ -1332,13 +1332,13 @@ export function registerTenantPasswordRoute(router: IRouterApi): void {
 
 - **While a multi-tenancy service is registered**, a call that states no tenant throws
   `AccountFlowConfigurationError` before any lookup. When all tenants share the accounts, pass
-  `{ tenant: null }`. Never write `tenant: ctx.request.tenant?.id ?? null`: a tenant that could not
-  be resolved would then mean "shared".
+  `{ tenantId: null }`. Never write `tenantId: ctx.request.tenant?.id ?? null`: a tenant that could
+  not be resolved would then mean "shared".
 - **The directory must use the tenant** in every lookup and in every write's condition, and return
-  `tenant` on each record. The service compares it with the call's tenant exactly: a different value
-  is treated as no account, and a missing one is a configuration error. So is a record that names a
-  tenant when the call named none. `resetPassword` and `verifyEmail` answer `invalid` for these
-  errors and log them at `warn`, as `requestPasswordReset` does after it has answered;
+  `tenantId` on each record. The service compares it with the call's tenant exactly: a different
+  value is treated as no account, and a missing one is a configuration error. So is a record that
+  names a tenant when the call named none. `resetPassword` and `verifyEmail` answer `invalid` for
+  these errors and log them at `warn`, as `requestPasswordReset` does after it has answered;
   `sendEmailVerification` throws.
 - **An empty, non-string or malformed tenant** is a `RangeError` when a token is issued, and
   `invalid` when one is redeemed.

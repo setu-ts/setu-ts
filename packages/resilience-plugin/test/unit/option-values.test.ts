@@ -70,8 +70,8 @@ function optionCases<T>(title: string, cases: Record<keyof Required<T>, Case>): 
   });
 }
 
-const breaker = { threshold: 2, timeout: 1000, resetTimeout: 1000 };
-const retry: RetryPolicy = { limit: 3, delay: 0, backoff: 'fixed' };
+const breaker = { threshold: 2, windowMs: 1000, resetTimeoutMs: 1000 };
+const retry: RetryPolicy = { limit: 3, delayMs: 0, backoff: 'fixed' };
 const bulkhead = { maxConcurrent: 1 };
 const defaults: ResiliencePluginOptions = {
   defaultCircuitBreaker: breaker,
@@ -121,10 +121,10 @@ describe.each(['wrap', 'policy'] as const)('%s', (entry) => {
     },
     retry: { kind: 'object', control: retry, build: build('retry'), accept: switches },
     bulkhead: { kind: 'object', control: bulkhead, build: build('bulkhead'), accept: switches },
-    timeout: {
+    timeoutMs: {
       kind: 'number',
       control: 1000,
-      build: build('timeout'),
+      build: build('timeoutMs'),
       accept: ['undefined'],
       refuseAlso: ['zero', 'negative'],
     },
@@ -195,4 +195,33 @@ describe('the answer of retryOn', () => {
     await expect(call()).rejects.toThrow('failed');
     expect(seen).toEqual([options]);
   });
+});
+
+it('refuses the old per-attempt timeout in wrap and policy', () => {
+  const service = new ResilienceService(new FakeRuntime());
+  const options = { timeoutMs: 10, timeout: undefined };
+  expect(() => service.wrap(() => Promise.resolve(1), options)).toThrow(/timeout.*timeoutMs/);
+  expect(() => service.policy(options)).toThrow(/timeout.*timeoutMs/);
+});
+
+it.each([
+  ['delay', 'delayMs'],
+  ['maxDelay', 'maxDelayMs'],
+])('refuses retired retry key %s in defaults and per-call options', (oldName, newName) => {
+  const options = { limit: 2, delayMs: 10, backoff: 'fixed' as const, [oldName]: undefined };
+  const service = new ResilienceService(new FakeRuntime());
+  const message = new RegExp(`${oldName}.*${newName}`);
+  expect(() => ResiliencePlugin({ defaultRetry: options })).toThrow(message);
+  expect(() => service.policy({ retry: options })).toThrow(message);
+});
+
+it.each([
+  ['timeout', 'windowMs'],
+  ['resetTimeout', 'resetTimeoutMs'],
+])('refuses retired breaker key %s in defaults and per-call options', (oldName, newName) => {
+  const options = { threshold: 2, windowMs: 100, resetTimeoutMs: 10, [oldName]: undefined };
+  const service = new ResilienceService(new FakeRuntime());
+  const message = new RegExp(`${oldName}.*${newName}`);
+  expect(() => ResiliencePlugin({ defaultCircuitBreaker: options })).toThrow(message);
+  expect(() => service.policy({ circuitBreaker: options })).toThrow(message);
 });

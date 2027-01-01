@@ -54,11 +54,9 @@ export { KafkaBroker } from './brokers/kafka-broker.ts';
 export { GcpPubSubBroker } from './brokers/pubsub-broker.ts';
 export { ServiceBusBroker } from './brokers/service-bus-broker.ts';
 
-// Adapter / load helpers
-export { adaptPubSubModule, loadPubSubModule } from './brokers/pubsub-broker.ts';
+// Adapt an imported Pub/Sub SDK when configuring an injected transport.
+export { adaptPubSubModule } from './brokers/pubsub-broker.ts';
 export type { PubSubSdkModule } from './brokers/pubsub-broker.ts';
-export { adaptServiceBusModule, loadServiceBusModule } from './brokers/service-bus-broker.ts';
-export type { ServiceBusSdkModule } from './brokers/service-bus-broker.ts';
 
 // Serializer
 export { JsonSerializer } from './serializers/json-serializer.ts';
@@ -74,7 +72,6 @@ export {
   JetStreamStreamError,
   JetStreamUnavailableError,
   KafkaTopicUnavailableError,
-  MessagingNotSupportedError,
   NatsConsumerNameCollisionError,
   PubSubSubscriptionBoundElsewhereError,
   DeadLetterTopicNameError,

@@ -136,7 +136,7 @@ describe('ClientRequest.binaryResponse', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timing,
-      retry: { limit: 3, delay: 1, backoff: 'fixed' },
+      retry: { limit: 3, delayMs: 1, backoff: 'fixed' },
       fetch: () => {
         calls++;
         return Promise.resolve(

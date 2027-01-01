@@ -33,7 +33,7 @@ export interface CacheStoreOptions {
    */
   prefix?: string;
   /** Default TTL in seconds when `set` omits it. Without one such an entry has no expiry. */
-  defaultTtl?: number;
+  defaultTtlSeconds?: number;
   /** Maximum entry count of the memory store (default 1000). */
   maxSize?: number;
   /**

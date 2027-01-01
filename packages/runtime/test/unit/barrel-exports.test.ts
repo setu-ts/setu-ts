@@ -57,7 +57,7 @@ describe('barrel-exports | present exports', () => {
   });
 
   it('buildNodeHost is exported', () => {
-    expect(typeof barrel.buildNodeHost).toBe('function');
+    expect('buildNodeHost' in barrel).toBe(false);
   });
 
   it('createNodeRuntimeServices is exported', () => {

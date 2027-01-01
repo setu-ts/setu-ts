@@ -308,11 +308,6 @@ describe('query refusals answer 501 through a real application', () => {
         contentType: 'application/problem+json',
         body: `{"type":"about:blank","title":"Not Implemented","status":501,"detail":"${detail}","instance":"/m"}`,
       },
-      {
-        format: 'rfc7807',
-        contentType: 'application/problem+json',
-        body: `{"type":"https://setu-ts.dev/errors/501","title":"Not Implemented","status":501,"detail":"${detail}","instance":"/m"}`,
-      },
     ];
 
     for (const { format, contentType, body } of cases) {
