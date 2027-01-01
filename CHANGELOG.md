@@ -1412,6 +1412,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cache-plugin** (#PENDING) — The first successful shared load answers all waiting callers.
+  `joinTimeoutMs` starts one additional load at a time, and an older load cannot overwrite a newer
+  stored value.
+- **config-plugin** (#PENDING) — References such as `${DB_HOST}` in `.env` are filled in again when
+  the runtime loads the file before the application, as generated Node projects do.
+- **cli** (#PENDING) — `setu add openapi` configures Swagger UI CDN assets on Workers.
+- **runtime** (#PENDING) — On Deno, a handshake that is refused or abandoned no longer counts
+  towards `maxConnections`, and a handshake must use GET.
 - **runtime, websocket-plugin, cli** (#674) — The optional `ws` package starts at `^8.23.4`, which
   fixes GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525. Not
   breaking: 8.23 has the same API ([upgrade step](docs/upgrading.md#upgrade-ws-to-8234-or-later)).
