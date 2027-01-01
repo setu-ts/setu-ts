@@ -182,9 +182,9 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 | `--tag`, `--build-arg`, `--network` | As for `build`                                                     |
 | `--dry-run`                         | Check everything and print the plan, change nothing                |
 
-- Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Deploy refuses,
-  naming every variable from the member's `.env.example` that has no value or still holds a
-  `test-only-` value.
+- Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Quote a value
+  that contains `#`. Deploy refuses, naming every variable from the member's `.env.example` that has
+  no value or still holds a `test-only-` value.
 - A `kind-<cluster>` context loads images into that cluster; any other context needs `--registry`.
 - After editing `setu.workspace.json`, run `setu sync` at the root: deploy refuses a
   `k8s/members.yaml` that does not match the manifest.

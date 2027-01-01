@@ -92,10 +92,11 @@ environment of the test process, for example with a test script that loads `.env
 ## Dotenv Parsing
 
 Configured files are parsed strictly at startup. Blank lines and comments are ignored; `export`
-prefixes, quoted values, common double-quoted escapes, empty values, and whitespace-delimited inline
-comments are supported. A value stays on one line; write `\n` inside double quotes for a line break,
-as in a PEM key. Malformed entries, invalid keys, and unterminated quotes fail startup with a line
-number. Error messages never include the rejected value.
+prefixes, quoted values, common double-quoted escapes, empty values, and inline comments are
+supported. An unquoted value ends at the first `#`, so quote one that contains it: `KEY="abc#def"`.
+A value stays on one line; write `\n` inside double quotes for a line break, as in a PEM key.
+Malformed entries, invalid keys, and unterminated quotes fail startup with a line number. Error
+messages never include the rejected value.
 
 `${X:-default}` is not supported: a reference names only `NAME`. A quoted value cannot span several
 lines — write `\n` in double quotes for a line break.
