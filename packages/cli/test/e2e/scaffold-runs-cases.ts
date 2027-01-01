@@ -3852,6 +3852,144 @@ export default function RenderSyncSuspenseRoute() {
         });
       }
     });
+
+    describe('a full-stack Node project on SQLite writes the database files and runs a row', () => {
+      const hasNpm = spawnSync('npm', ['--version']).status === 0;
+      const noNpm = !hasNpm && process.env['CI'] !== 'true';
+
+      /** The empty-schema boot: /health answers with the registration wired. */
+      const BOOT_PROBE = [
+        "import { createTestApp } from '@setu-ts/testing';",
+        "import { createApp } from '../setu.config.ts';",
+        '',
+        'const app = await createApp();',
+        'const test = await createTestApp({ app });',
+        'try {',
+        "  const response = await test.inject({ method: 'GET', url: '/health' });",
+        '  if (response.statusCode !== 200) {',
+        "    throw new Error('expected /health 200, got ' + String(response.statusCode));",
+        '  }',
+        "  console.log('empty-schema boot answers /health');",
+        '} finally {',
+        '  await test.stop();',
+        '}',
+        '',
+      ].join('\n');
+
+      /** The row round trip: getRepository writes through and reads back. */
+      const ROW_PROBE = [
+        "import { CAPABILITIES } from '@setu-ts/common';",
+        "import type { IDatabaseService } from '@setu-ts/database-plugin';",
+        "import { createTestApp } from '@setu-ts/testing';",
+        "import { createApp } from '../setu.config.ts';",
+        '',
+        'const app = await createApp();',
+        'const test = await createTestApp({ app });',
+        'try {',
+        '  const database = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);',
+        "  const notes = database.getRepository<Record<string, unknown>, string>('Note');",
+        "  const saved = await notes.create({ id: 'n1', title: 'first' });",
+        "  const found = await notes.findById('n1');",
+        "  if (found === null || (found as { title: string }).title !== 'first') {",
+        "    throw new Error('the row did not read back');",
+        '  }',
+        "  console.log('drizzle row round-trips: ' + String((saved as { id: string }).id));",
+        '} finally {',
+        '  await test.stop();',
+        '}',
+        '',
+      ].join('\n');
+
+      it(
+        'add database --type drizzle passes the gates, migrates, and getRepository writes and reads back',
+        { skip: noNpm, timeout: 900_000 },
+        async () => {
+          expect(await run(['new', 'shop', '--template', 'full-stack', '--runtime', 'node'])).toBe(
+            0,
+          );
+          const project = `${root}/shop`;
+          expect(
+            await run([
+              'add',
+              'database',
+              '--type',
+              'drizzle',
+              '--dialect',
+              'sqlite',
+              '--dir',
+              project,
+            ]),
+          ).toBe(0);
+          // The files the command wrote, and the registration beside them.
+          const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
+          expect(config).toContain("database: { type: 'drizzle', options: databaseOptions() }");
+          expect(config).toContain("import { databaseOptions } from './src/database/client.ts';");
+          const client = await nodeFs.readFile(`${project}/src/database/client.ts`, 'utf8');
+          expect(client).toContain('@libsql/client');
+          await nodeFs.mkdir(`${project}/.tmp`, { recursive: true });
+          await nodeFs.writeFile(`${project}/.tmp/boot-empty.ts`, BOOT_PROBE);
+          await nodeFs.writeFile(`${project}/.tmp/row-roundtrip.ts`, ROW_PROBE);
+
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const formatted = await prettierCheck(project);
+            expect(formatted.code, formatted.output).toBe(0);
+            const linted = await npmRun(project, 'lint');
+            expect(linted.code, linted.output).toBe(0);
+            const checked = await npmRun(project, 'check');
+            expect(checked.code, checked.output).toBe(0);
+            expect(await run(['check', '--strict', '--dir', project])).toBe(0);
+
+            // The empty schema boots: /health answers through the wired
+            // registration, and stop() ends the process the probe runs in.
+            const booted = await runIn(
+              project,
+              'node',
+              ['--import', 'tsx', '.tmp/boot-empty.ts'],
+              overlay,
+              {
+                DATABASE_URL: 'file:./local.db',
+              },
+            );
+            expect(booted.code, booted.output).toBe(0);
+            expect(booted.output).toContain('empty-schema boot answers /health');
+
+            // A table joins the schema under its export name; drizzle-kit
+            // generates and applies its migration; the repository writes and
+            // reads the row back; stop() ends the process.
+            await nodeFs.writeFile(
+              `${project}/src/database/schema.ts`,
+              [
+                "import { sqliteTable, text } from 'drizzle-orm/sqlite-core';",
+                '',
+                "export const Note = sqliteTable('notes', {",
+                "  id: text('id').primaryKey(),",
+                "  title: text('title').notNull(),",
+                '});',
+                '',
+              ].join('\n'),
+            );
+            const generated = await npmRun(project, 'db:generate');
+            expect(generated.code, generated.output).toBe(0);
+            const migrated = await npmRun(project, 'db:migrate');
+            expect(migrated.code, migrated.output).toBe(0);
+            const proved = await runIn(
+              project,
+              'node',
+              ['--import', 'tsx', '.tmp/row-roundtrip.ts'],
+              overlay,
+              { DATABASE_URL: 'file:./local.db' },
+            );
+            expect(proved.code, proved.output).toBe(0);
+            expect(proved.output).toContain('drizzle row round-trips: n1');
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+    });
   }
   if (part === 4) {
     describe('an adopted member starts, lints and formats clean', () => {

@@ -56,6 +56,11 @@ describe('CLIENT_RANGES', () => {
       // The ESM loader hook the generated preload registers (M131a X88-4). Not
       // a framework dependency: on the line of the instrumentations' own.
       '@opentelemetry/instrumentation': '^0.302.0',
+      // The dialect drivers the generated database client module imports: pg at
+      // the line the pg type declarations pin, libsql where drizzle-orm's own
+      // libsql peer puts it.
+      pg: '^8.23.1',
+      '@libsql/client': '^0.18.0',
     };
     for (const [name, range] of Object.entries(otel)) expect(CLIENT_RANGES[name]).toBe(range);
     expect(CLIENT_RANGES['swagger-ui-dist']).toBe(SWAGGER_UI_DIST_VERSION);

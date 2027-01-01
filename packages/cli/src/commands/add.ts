@@ -282,6 +282,14 @@ import {
   agentRunTablesFile,
 } from '../templates/agent-runs-module.ts';
 import {
+  DATABASE_CLIENT_PATH,
+  DATABASE_OPTIONS_FACTORY,
+  DATABASE_SCHEMA_PATH,
+  type DatabaseDialect,
+  databaseClientFile,
+  databaseSchemaFile,
+} from '../templates/database-module.ts';
+import {
   POSTGRES_COMPOSE,
   VECTOR_STORE_COMPOSE,
   VECTOR_STORE_CONNECTION,
@@ -695,6 +703,17 @@ const AGENT_RUNS_CALL = `AgentRunsPlugin(${AGENT_RUNS_FACTORY}())`;
 /** The import {@linkcode AGENT_RUNS_CALL} reads. */
 const AGENT_RUNS_IMPORT: readonly LocalImport[] = [
   { symbols: [AGENT_RUNS_FACTORY], from: `./${AGENT_RUNS_MODULE_PATH}` },
+];
+
+/** The registration `setu add database --type drizzle` writes beside its files. */
+const DRIZZLE_DATABASE_CALL = `DatabasePlugin({ type: 'drizzle', options: ${DATABASE_OPTIONS_FACTORY}() })`;
+
+/** The option value of {@linkcode DRIZZLE_DATABASE_CALL}, and a starter's `database` arm. */
+const DRIZZLE_DATABASE_ARGS = callArgumentText(DRIZZLE_DATABASE_CALL);
+
+/** The import {@linkcode DRIZZLE_DATABASE_CALL} reads: the client module's factory. */
+const DATABASE_OPTIONS_IMPORT: readonly LocalImport[] = [
+  { symbols: [DATABASE_OPTIONS_FACTORY], from: `./${DATABASE_CLIENT_PATH}` },
 ];
 
 /** The concrete registration to show when configuration belongs to the application. */
@@ -2910,6 +2929,39 @@ function registeredOptions(source: string, bare: string, symbol: string): string
 }
 
 /**
+ * Whether the configuration registers DatabasePlugin: a direct call the
+ * readers can follow, or a starter's `database` arm that is set.
+ *
+ * @param config - The configuration source
+ * @returns Whether the plugin is registered somewhere this command can read
+ */
+function databaseRegisteredIn(config: string): boolean {
+  const arm = composingStarter(config)?.arms.get('database-plugin');
+  return (
+    factoryCallsProvider(config, 'database-plugin', 'DatabasePlugin') ||
+    (arm !== undefined && starterArmSet(config, arm) === true)
+  );
+}
+
+/**
+ * Whether the configuration holds exactly the registration
+ * {@linkcode DRIZZLE_DATABASE_CALL} writes — the direct call or the starter arm
+ * with the same options. That is the one registration a second
+ * `setu add database --type drizzle` run must not print again; a registration
+ * with different options is the developer's, and keeps its guidance.
+ *
+ * @param config - The configuration source
+ * @returns Whether this registration is the one present
+ */
+function drizzleRegistrationPresent(config: string): boolean {
+  const direct = providerCallArguments(config, 'database-plugin', 'DatabasePlugin')[0]?.trim();
+  if (direct !== undefined) return onlyOptions(direct, DRIZZLE_DATABASE_ARGS);
+  const arm = composingStarter(config)?.arms.get('database-plugin');
+  const value = arm === undefined ? undefined : starterArmValue(config, arm)?.trim();
+  return value !== undefined && onlyOptions(value, DRIZZLE_DATABASE_ARGS);
+}
+
+/**
  * Whether the project's messages go through NATS: this run's `--broker`, the
  * workspace's broker for a member, or the configuration's own messaging options.
  */
@@ -4736,6 +4788,37 @@ function appBackendPackages(bare: string, arm: string, dialect = 'postgresql'): 
   return bare === 'vector-store-plugin' && arm === 'pgvector' ? ['pg'] : [];
 }
 
+/**
+ * Whether `setu add database --type drizzle` can register the database itself:
+ * the configuration exists, registers none yet, and the writers below can edit it,
+ * and no kept `drizzle.config.ts` names another schema. The preview runs the same
+ * writers as the edit, so the two cannot disagree.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @param config - The configuration, when it exists
+ * @returns Whether the files, the registration and the driver can be written together
+ */
+async function drizzleRegistrationWritable(
+  fs: IFileSystem,
+  dir: string,
+  config: string | undefined,
+): Promise<boolean> {
+  if (config === undefined || databaseRegisteredIn(config)) return false;
+  if (await frameworkImportsRetargeted(fs, dir)) return false;
+  if (await namesOtherDrizzleSchema(fs, dir)) return false;
+  const seam: AddSeam = {
+    args: DRIZZLE_DATABASE_ARGS,
+    imports: DATABASE_OPTIONS_IMPORT,
+    files: [],
+  };
+  const edited =
+    composingStarter(config)?.arms.has('database-plugin') === true
+      ? withStarterWiring(config, 'database-plugin', seam, undefined, DRIZZLE_DATABASE_ARGS)
+      : withPluginWiring(config, 'database-plugin', seam, DRIZZLE_DATABASE_ARGS);
+  return edited !== undefined;
+}
+
 /** Package-specific flags are validated for the complete request before any write. */
 const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   module: ['view-plugin'],
@@ -5181,6 +5264,7 @@ async function addRequests(
     if (code !== EXIT_OK) return code;
   }
   const added: string[] = [];
+  const pinnedDrivers = new Set<string>();
   const shown = new Map<string, string>();
   const run =
     args.flags['dry-run'] === true
@@ -5197,6 +5281,7 @@ async function addRequests(
       backings,
       packages,
       unhintedEnvFiles,
+      pinnedDrivers,
     ).catch((cause: unknown) => {
       if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
       timeout = cause;
@@ -5217,6 +5302,7 @@ async function addRequests(
     // A kept drizzle.config.ts decides the driver, as it does for one package.
     const keptDialect =
       runtime === 'cloudflare-workers' ? undefined : await existingDrizzleDialect(deps.fs, dir);
+    // A driver a request wrote into the manifest is not one to install by hand.
     const appPackages = [
       ...new Set(
         requests.flatMap((request, index) => {
@@ -5234,7 +5320,7 @@ async function addRequests(
           );
         }),
       ),
-    ];
+    ].filter((name) => !pinnedDrivers.has(name));
     const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
     deps.log(`  ${installCommand(runtime, manager, appPackages)}`);
@@ -5259,6 +5345,8 @@ async function addOne(
    * planning pass, which runs before any write, found missing, and one already hinted at.
    */
   unhintedEnvFiles?: Set<string>,
+  /** Collects the drivers this request writes into the manifest, for the batch's install line. */
+  pinnedDrivers?: Set<string>,
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -5735,17 +5823,6 @@ async function addOne(
     backendArm === 'bigtable' &&
     runtime !== 'deno' &&
     (await detectPlugins(deps.fs, dir)).has('telemetry-plugin');
-  const peerPackages = [
-    ...peerPackagesFor(bare, runtime),
-    ...(backend?.arms[backendArm] ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
-    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDrivers),
-    ...(bigtableTelemetry
-      ? Object.entries(TELEMETRY_PEERS).map(([name, range]) => ({ name, range }))
-      : []),
-    ...(transport?.clients ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
-  ];
-  const addedPeers: string[] = [];
-  const movedPeers: { readonly name: string; readonly path: string }[] = [];
 
   // A project already running the OTHER schema tool keeps it: two schema CLIs
   // over one database each own a migration history and pin a different CLI, so
@@ -5798,6 +5875,51 @@ async function addOne(
   }
   const schemaDialect =
     keptDialect ?? (typeof dialectFlag === 'string' ? dialectFlag : 'postgresql');
+
+  // The database files `setu add database --type drizzle` writes, with the
+  // registration beside them. A read that fails for any reason other than the
+  // file being absent is not an absent file: the run refuses here, before
+  // anything is planned or written, as it does for every other project file.
+  const drizzleArm =
+    bare === 'database-plugin' && backendArm === 'drizzle' && runtime !== 'cloudflare-workers';
+  const drizzleSchemaText = drizzleArm
+    ? await readProjectText(deps, joinPath(dir, DATABASE_SCHEMA_PATH), DATABASE_SCHEMA_PATH)
+    : undefined;
+  if (drizzleSchemaText === null) return EXIT_ERROR;
+  const drizzleClientText = drizzleArm
+    ? await readProjectText(deps, joinPath(dir, DATABASE_CLIENT_PATH), DATABASE_CLIENT_PATH)
+    : undefined;
+  if (drizzleClientText === null) return EXIT_ERROR;
+  // Everything this run writes for those files — the files themselves, the
+  // registration beside them and the dialect driver the client module imports —
+  // stands or falls together: the decision reads the same conditions the
+  // writers below apply, so the driver is pinned exactly when the module is
+  // written, and the install lines name it exactly when it is not.
+  const drizzleFiles =
+    drizzleArm &&
+    drizzleSchemaText === undefined &&
+    drizzleClientText === undefined &&
+    (await drizzleRegistrationWritable(deps.fs, dir, initialConfig));
+  const drizzleDrivers: readonly string[] = drizzleFiles
+    ? (DRIZZLE_DIALECTS[schemaDialect] ?? [])
+    : [];
+  for (const name of drizzleDrivers) pinnedDrivers?.add(name);
+
+  const peerPackages = [
+    ...peerPackagesFor(bare, runtime),
+    ...(backend?.arms[backendArm] ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
+    // The dialect driver the generated client module imports joins the
+    // framework's peers exactly when this run writes that module; otherwise it
+    // stays an app-owned client on the install line.
+    ...drizzleDrivers.map((name) => ({ name, range: CLIENT_RANGES[name]! })),
+    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDrivers),
+    ...(bigtableTelemetry
+      ? Object.entries(TELEMETRY_PEERS).map(([name, range]) => ({ name, range }))
+      : []),
+    ...(transport?.clients ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
+  ];
+  const addedPeers: string[] = [];
+  const movedPeers: { readonly name: string; readonly path: string }[] = [];
 
   for (const target of targets) {
     if (runtime === 'deno' && target.file === 'package.json') continue;
@@ -6053,9 +6175,14 @@ async function addOne(
           installedAfter,
           await scannedSeamArtifacts(deps.fs, dir, bare, installedAfter),
         );
+  // The drizzle registration rides its own seam: the call's options and the
+  // client-module import they read, written whole beside the database files.
+  const drizzleSeam: AddSeam | undefined = drizzleFiles
+    ? { args: DRIZZLE_DATABASE_ARGS, imports: DATABASE_OPTIONS_IMPORT, files: [] }
+    : undefined;
   const seam =
     transportArgs === undefined
-      ? artifactSeam
+      ? (drizzleSeam ?? artifactSeam)
       : {
           // Beside agent-runs the transactional option rides along with
           // whatever options the transport selected: one call, both keys.
@@ -6420,14 +6547,7 @@ async function addOne(
   // file, on every runtime.
   // The run store asks for the database while the plugin registers, so the call is
   // written only below a DatabasePlugin registration; without one it is printed.
-  const databaseArm =
-    configText === undefined
-      ? undefined
-      : composingStarter(configText)?.arms.get('database-plugin');
-  const databaseRegistered =
-    configText !== undefined &&
-    (factoryCallsProvider(configText, 'database-plugin', 'DatabasePlugin') ||
-      (databaseArm !== undefined && starterArmSet(configText, databaseArm) === true));
+  const databaseRegistered = configText !== undefined && databaseRegisteredIn(configText);
   const writtenCall =
     (runtime === 'cloudflare-workers' &&
       !workersWritesRegistration(bare, backendArm, secretUsable)) ||
@@ -6453,7 +6573,9 @@ async function addOne(
                   ? AGENT_RUNS_CALL
                   : bare === 'openapi-plugin'
                     ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
-                    : backendCallRegistration(bare, backendArm, runtime);
+                    : drizzleFiles
+                      ? DRIZZLE_DATABASE_CALL
+                      : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
   // AuthPlugin call's object literal through the same merge a transport option
@@ -6541,7 +6663,14 @@ async function addOne(
           writtenArgs === undefined)
           ? undefined
           : composingStarter(config)?.arms.has(bare) === true
-            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral, ownArgs)
+            ? withStarterWiring(
+                config,
+                bare,
+                drizzleSeam ?? artifactSeam,
+                transportArgs,
+                armLiteral,
+                ownArgs,
+              )
             : bare === 'cloudflare-plugin'
               ? withCloudflareWiring(config)
               : bare === 'exceptions'
@@ -7116,8 +7245,17 @@ async function addOne(
           contents: `${schema}${schema === '' || schema.endsWith('\n') ? '' : '\n'}${AGENT_RUN_TABLES_EXPORT}\n`,
         });
       }
+      // When the generated client module is there, its table map is built from
+      // the schema's own exports, so the runs' tables join it by their names.
+      // A module of the project's own at that path has no such map to name.
+      const generatedClient =
+        (await readExistingText(deps.fs, joinPath(dir, DATABASE_CLIENT_PATH)))?.includes(
+          'drizzleTables',
+        ) === true;
       deps.log(
-        `  Runs need four tables: pass ...${AGENT_RUN_TABLES} from ${AGENT_RUN_TABLES_PATH} in DatabasePlugin's drizzleTables, then run db:generate and db:migrate.`,
+        generatedClient
+          ? `  Runs need four tables: add ...schema.${AGENT_RUN_TABLES} to drizzleTables in ${DATABASE_CLIENT_PATH}, then run db:generate and db:migrate.`
+          : `  Runs need four tables: pass ...${AGENT_RUN_TABLES} from ${AGENT_RUN_TABLES_PATH} in DatabasePlugin's drizzleTables, then run db:generate and db:migrate.`,
       );
     } else {
       deps.log(
@@ -7476,6 +7614,32 @@ async function addOne(
               : `left ${config.path} unchanged: already present.`,
         );
       }
+      // The database files this run writes beside the registration it wired:
+      // the schema the tables are exported from, and the client module the
+      // registration calls. Create-only — they are the application's own from
+      // here on, like the schema-tool config above them. The refusals above
+      // guarantee the dialect is one this task scaffolds.
+      if (drizzleFiles) {
+        const dialect = schemaDialect as DatabaseDialect;
+        createOnlyPaths.add(joinPath(dir, DATABASE_SCHEMA_PATH));
+        edits.push({
+          path: joinPath(dir, DATABASE_SCHEMA_PATH),
+          contents: databaseSchemaFile(dialect).contents,
+        });
+        createOnlyPaths.add(joinPath(dir, DATABASE_CLIENT_PATH));
+        edits.push({
+          path: joinPath(dir, DATABASE_CLIENT_PATH),
+          contents: databaseClientFile(dialect, runtime).contents,
+        });
+        deps.log(
+          `${DATABASE_SCHEMA_PATH} holds the tables; ${DATABASE_CLIENT_PATH} builds the options DatabasePlugin registers.`,
+        );
+        if (schemaDialect === 'postgresql')
+          deps.log('  Next: start the PostgreSQL service that DATABASE_URL names.');
+        deps.log(
+          `  Next: export a table from ${DATABASE_SCHEMA_PATH}, then run db:generate and db:migrate.`,
+        );
+      }
     }
   }
   let existingSources: string | undefined;
@@ -7731,12 +7895,24 @@ async function addOne(
   // rather than a choice: beside a registration that exists, there is none to print.
   const printedBackend = (): string | undefined =>
     configSource !== undefined &&
-    ((bare === 'mail-plugin' && backendArm === 'log' && mailOptions(configSource) !== undefined) ||
+    ((bare === 'database-plugin' &&
+      backendArm === 'drizzle' &&
+      // The drizzle registration this command writes stands beside its files:
+      // a second run names no registration to add for it.
+      drizzleRegistrationPresent(configSource)) ||
+      (bare === 'mail-plugin' && backendArm === 'log' && mailOptions(configSource) !== undefined) ||
       // Storage in memory is the default too, whichever way it is registered.
       (bare === 'storage-plugin' && backendArm === 'memory') ||
       (bare === 'audit-plugin' && args.flags.storage === undefined))
       ? undefined
       : backendRegistration(bare, backendArm, runtime);
+
+  // The dialect driver this run pinned itself (the database-files case) is not
+  // also an app-owned client the developer installs by hand.
+  const appOwnedClients = (): readonly string[] =>
+    appBackendPackages(bare, backendArm, schemaDialect).filter(
+      (name) => !drizzleDrivers.includes(name),
+    );
 
   // `setu add telemetry` hooks the project's database drivers in the
   // preload. The file is CLI-owned while it is byte-identical to one the CLI
@@ -8154,7 +8330,7 @@ async function addOne(
       deps.log(
         '  On Cloudflare Workers, WorkerPoolPlugin registers but every run() rejects: a Worker has no threads. The same config still deploys to Node, Deno and Bun.',
       );
-    const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
+    const appPackages = appOwnedClients();
     if (appPackages.length > 0)
       deps.log(`  App-owned clients (install them yourself): ${appPackages.join(' ')}`);
     printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
@@ -8283,9 +8459,7 @@ async function addOne(
     if (summary) {
       const manager = await detectPackageManager(deps.fs, dir);
       deps.log('Next:');
-      deps.log(
-        `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
-      );
+      deps.log(`  ${installCommand(runtime, manager, appOwnedClients())}`);
     }
     // The guidance comes from the same function the real run calls, with the
     // same options: the plan states each write it planned in the future tense.
@@ -8351,9 +8525,7 @@ async function addOne(
   if (summary) {
     const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
-    deps.log(
-      `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
-    );
+    deps.log(`  ${installCommand(runtime, manager, appOwnedClients())}`);
   }
   for (const notice of dotenvNotices) deps.log(notice);
   if (exposedNotice !== undefined) deps.log(exposedNotice);
