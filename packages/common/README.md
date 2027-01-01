@@ -519,6 +519,7 @@ allowlist for baggage before forwarding it.
 | `installRequestIdentityGuard`         | function  |
 | `ipv6ToBigInt`                        | function  |
 | `isAbortRejection`                    | function  |
+| `isClientAbort`                       | function  |
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
@@ -605,6 +606,7 @@ allowlist for baggage before forwarding it.
 | `serializeBaggage`                    | function  |
 | `serializeCookie`                     | function  |
 | `serializeError`                      | function  |
+| `servedStatusOf`                      | function  |
 | `serviceToken`                        | function  |
 | `setUpgradeIntent`                    | function  |
 | `shouldReturn304`                     | function  |

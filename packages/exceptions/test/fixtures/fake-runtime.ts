@@ -32,6 +32,8 @@ export interface FakeRequestOptions {
   path?: string;
   /** Initial headers as a record. */
   headers?: Record<string, string>;
+  /** The abort signal of the request, as the native one would carry. */
+  signal?: AbortSignal;
 }
 
 /** Create a fake `IRequest`. */
@@ -46,6 +48,7 @@ export function createFakeRequest(opts: FakeRequestOptions = {}): IRequest {
     url,
     path,
     headers,
+    ...(opts.signal === undefined ? {} : { signal: opts.signal }),
     json<T = unknown>(): Promise<T> {
       return Promise.resolve({} as T);
     },

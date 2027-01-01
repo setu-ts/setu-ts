@@ -33,6 +33,7 @@ import {
   CAPABILITIES,
   ERROR_RESPONDER_STATE_KEY,
   httpStatusHintOf,
+  isClientAbort,
   maskUrlUserinfo,
   optionChecks,
   resolveResponseStatus,
@@ -427,15 +428,24 @@ function logError(
   message: string,
   statusCode: number,
 ): void {
+  // A client that left before the answer is not an error of the service: the
+  // line drops to info with the access-log "client closed request" code, and
+  // without a logger nothing is written for it.
+  const clientAbort = isClientAbort(ctx, thrown);
+  const status = clientAbort ? 499 : statusCode;
   // A driver error's message can carry a connection URL with its password
   // (`postgres://u:pw@db`). The logger's redaction masks fields, not the
   // message, and the runtime sink masks nothing.
   const msg = maskUrlUserinfo(message);
-  const fields = requestErrorFields(ctx, thrown, statusCode);
+  const fields = requestErrorFields(ctx, thrown, status);
   if (ctx.services.has(CAPABILITIES.LOGGER)) {
     const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
-    logger[statusCode < 500 ? 'warn' : 'error'](msg, fields);
-  } else if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
+    if (clientAbort) {
+      logger.info(msg, fields);
+    } else {
+      logger[statusCode < 500 ? 'warn' : 'error'](msg, fields);
+    }
+  } else if (!clientAbort && statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
     ctx.services
       .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
       .reportError?.({ level: 'error', msg, ...fields });

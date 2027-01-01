@@ -132,18 +132,20 @@ middleware skips building arrival metadata; if no level is readable, it delegate
 `debug()`. Slow requests still add a `warn` entry and thrown errors retain their predicted
 completion status. Since 0.14.0 an accepted WebSocket upgrade is recorded as `status: 101`, and a
 request whose client left before the response (its signal aborted) as `status: 499` with
-`aborted: true`, whatever status the handler produced. The line of an answer that is no stream is
-written before the adapter sends anything, so a client that leaves later is logged with the real
-status. On Deno the first read of `request.signal` prints Deno's own notice once per process
-("Deno.serve: request.signal aborts on successful responses (legacy behavior)…"); request logging
-reads it, so the notice now appears in any Deno application that logs requests. Run Deno with
+`aborted: true`. A fault that is not that abort keeps its 5xx status, and a request nothing answered
+is logged `500`, as the client gets it. The line of an answer that is no stream is written before
+the adapter sends anything, so a client that leaves later is logged with the real status. On Deno
+the first read of `request.signal` prints Deno's own notice once per process ("Deno.serve:
+request.signal aborts on successful responses (legacy behavior)…"); request logging reads it, so the
+notice now appears in any Deno application that logs requests. Run Deno with
 `--unstable-no-legacy-abort` to remove it: Deno still aborts the signal when a client disconnects
 before the response (measured on Deno 2.9.6), which is all the logger and the kernel rely on.
 Durations use the monotonic clock (`runtime.hrtime()`), never a wall-clock epoch.
 
 An answer that is a stream gets its `request completed` line when the body ends, with
-`aborted: true` when the client left and `failed: true` when the body broke. `slow request` looks at
-the time until the answer started.
+`aborted: true` when the client left and `failed: true` when the body broke. A `HEAD` request on
+such a route is not marked `aborted` because the server drops its body. `slow request` looks at the
+time until the answer started.
 
 The request logger records `method` and the concrete `path` (no query string) on every record it
 writes: `request completed` at `info` (with `status` and `duration`), `request received` at `debug`,

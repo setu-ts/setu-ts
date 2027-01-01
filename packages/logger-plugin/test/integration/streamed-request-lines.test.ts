@@ -64,4 +64,23 @@ describe('the line of a streamed answer', () => {
       await app.stop();
     }
   });
+
+  it('does not mark a HEAD request aborted when the server drops the body itself', async () => {
+    const { app, completed, get } = await start();
+    try {
+      const control = await get('/feed');
+      expect(completed()).toEqual([]);
+      await control.body?.cancel();
+      // A cancelled GET is a client that left mid-body.
+      expect(completed().at(-1)).toMatchObject({ status: 200, aborted: true });
+      // A HEAD answer drops its body at the kernel: the stream ends
+      // 'cancelled' without the client leaving, so only its signal marks it.
+      await app.fetch(new Request('http://localhost/feed', { method: 'HEAD' }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(completed().at(-1)).toMatchObject({ status: 200, method: 'HEAD' });
+      expect(completed().at(-1)).not.toHaveProperty('aborted');
+    } finally {
+      await app.stop();
+    }
+  });
 });

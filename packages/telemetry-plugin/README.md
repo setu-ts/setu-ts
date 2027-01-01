@@ -279,7 +279,8 @@ logger plugin still boots, with nothing emitted.
 ## Propagation
 
 The request-span middleware reads and writes the W3C `traceparent` header, so traces join across
-services without extra configuration.
+services without extra configuration. An answer made from a thrown error carries the header too. The
+span of a streamed answer ends with its body, and is an error when the body broke.
 
 For outbound calls made with `@setu-ts/sdk`, add its `createTraceContextInterceptor(telemetry)` to
 the client's request interceptors. It reads this plugin's active span and carries the same trace to

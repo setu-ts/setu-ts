@@ -119,6 +119,7 @@
     "@opentelemetry/instrumentation-undici": "^0.36.1",
     "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.2",
+    "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/logger-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",

@@ -13,6 +13,7 @@ import {
   ERROR_RESPONDER_STATE_KEY,
   ERROR_TYPE_BASE,
   errorResponderOf,
+  isClientAbort,
   isPromiseLike,
   isWebSocketUpgradeRequest,
   optionChecks,
@@ -3433,12 +3434,18 @@ class Application implements IKernelApplication {
    */
   #reportUnhandledError(error: Error, ctx: IRequestContext, status: number): void {
     try {
-      const level = status < 500 ? 'warn' : 'error';
-      const fields = requestErrorFields(ctx, error, status);
+      // A client that left before the answer is not an error of the service:
+      // the line drops to info with the access-log "client closed request"
+      // code, and without a logger nothing is written for it.
+      const clientAbort = isClientAbort(ctx, error);
+      const level = clientAbort ? 'info' : status < 500 ? 'warn' : 'error';
+      const fields = requestErrorFields(ctx, error, clientAbort ? 499 : status);
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
-        this.#registry
-          .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
-          .reportError?.({ level, msg: 'Unhandled request error', ...fields });
+        if (!clientAbort) {
+          this.#registry
+            .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
+            .reportError?.({ level, msg: 'Unhandled request error', ...fields });
+        }
         return;
       }
       const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));

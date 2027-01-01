@@ -842,4 +842,178 @@ describe('telemetryMiddleware', () => {
     const W3C_REGEX = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
     expect(respHeader).toMatch(W3C_REGEX);
   });
+
+  // --- The span of a streamed answer covers its body ---
+
+  /** A streaming response context, as the kernel's builder holds one. */
+  function createStreamingContext(
+    method: string,
+    path: string,
+    source: ReadableStream<Uint8Array>,
+    responseStatus = 200,
+  ) {
+    const base = createMockContext(method, path, {}, responseStatus);
+    const state = { body: source, streams: 0 };
+    const headers = new Map<string, string>();
+    const response = {
+      snapshot: () => ({
+        streaming: true,
+        status: responseStatus,
+        headers: new Headers([...headers]) as Headers,
+        body: state.body,
+      }),
+      header: (name: string, value: string) => {
+        headers.set(name, value);
+      },
+      stream: (next: ReadableStream<Uint8Array>) => {
+        state.body = next;
+        state.streams++;
+      },
+    };
+    return { ctx: { ...base, response }, state };
+  }
+
+  /** A body that trickles four chunks of about 25 ms, about 100 ms overall. */
+  const trickling = (): ReadableStream<Uint8Array> => {
+    let part = 0;
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (part++ === 3) controller.close();
+        else controller.enqueue(new Uint8Array([97]));
+      },
+    });
+  };
+
+  /** A body whose source breaks. */
+  const breaking = (): ReadableStream<Uint8Array> =>
+    new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('source broke');
+      },
+    });
+
+  describe('the span of a streamed answer', () => {
+    it('covers the body, and lets the answer and its header leave before it ends', async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const { ctx, state } = createStreamingContext('GET', '/feed', trickling());
+      const started = performance.now();
+      await middleware(ctx as never, async () => {});
+      const answeredAt = performance.now();
+      // The answer is ready while the body still streams: the span is open.
+      expect(recordedSpans).toHaveLength(0);
+      expect(answeredAt - started).toBeLessThan(90);
+      // The traceparent header left with the answer, before the body ended.
+      expect(ctx.response.snapshot().headers.get('traceparent')).toMatch(/^00-/);
+      await new Response(state.body).text();
+      // The span ends only once the body has: at least the body's length.
+      expect(recordedSpans).toHaveLength(1);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(90);
+      expect(recordedSpans[0]!.ended).toBe(true);
+    });
+
+    it('marks a body that broke an error, and ends the span once', async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const { ctx, state } = createStreamingContext('GET', '/feed', breaking());
+      const pending = middleware(ctx as never, async () => {});
+      // The middleware wraps the body as its callback resumes; read only
+      // then, as the client reads a streamed answer after the handler
+      // returned.
+      while (state.streams === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+      await expect(new Response(state.body).text()).rejects.toThrow('source broke');
+      await pending;
+      expect(recordedSpans).toHaveLength(1);
+      expect(recordedSpans[0]!.status).toBe('error');
+      expect(recordedSpans[0]!.ended).toBe(true);
+
+      // The same stream through the REAL TelemetryService: withSpan owns
+      // end() exactly once, so a second end from the middleware would show.
+      let endCount = 0;
+      const spanHandle = {
+        setAttribute: () => undefined,
+        setAttributes: () => undefined,
+        setStatus: (_status: { readonly code: number }) => undefined,
+        recordException: (_error: Error) => undefined,
+        end: () => {
+          endCount++;
+        },
+        spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: '01' }),
+      };
+      const host = {
+        startSpan: () => spanHandle,
+        extractContext: () => ({ _opaque: TELEMETRY_CONTEXT_OPAQUE }),
+        injectContext: () => ({}),
+        shutdown: async () => {},
+        forceFlush: async () => {},
+      } as never;
+      const real = telemetryMiddleware(new TelemetryService(host), host);
+      const streamed = createStreamingContext('GET', '/feed', breaking());
+      const pendingReal = real(streamed.ctx as never, async () => {});
+      while (streamed.state.streams === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+      await new Response(streamed.state.body).text().catch(() => undefined);
+      await pendingReal;
+      expect(endCount).toBe(1);
+    });
+
+    it('ends the span of a stream the client cancelled, and marks no error', async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const { ctx, state } = createStreamingContext('GET', '/feed', trickling());
+      await middleware(ctx as never, async () => {});
+      await state.body.cancel('gone');
+      expect(recordedSpans).toHaveLength(1);
+      expect(recordedSpans[0]!.status).toBe('ok');
+      expect(recordedSpans[0]!.ended).toBe(true);
+    });
+
+    it('ends the span of a buffered answer by the time the middleware returns (control)', async () => {
+      const { service, recordedSpans } = createFakeService();
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const ctx = createMockContext('GET', '/plain', {}, 200);
+      await middleware(ctx as never, async () => {});
+      expect(recordedSpans).toHaveLength(1);
+      expect(recordedSpans[0]!.status).toBe('ok');
+      expect(recordedSpans[0]!.ended).toBe(true);
+    });
+
+    it('absorbs a rejection of the span after the answer has left', async () => {
+      const span = {
+        _attrs: {} as Record<string, unknown>,
+        _status: null as string | null,
+        setAttribute(key: string, value: unknown) {
+          this._attrs[key] = value;
+          return this;
+        },
+        setAttributes(attrs: Record<string, unknown>) {
+          for (const [k, v] of Object.entries(attrs)) this._attrs[k] = v;
+          return this;
+        },
+        setStatus(status: string) {
+          this._status = status;
+        },
+        recordException: () => undefined,
+        end: () => undefined,
+        spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: '01' }),
+      };
+      const service = {
+        async withSpan(_name: string, fn: (span: ISpan) => Promise<unknown>): Promise<unknown> {
+          await fn(span as ISpan);
+          // A host that fails once the callback has settled: the answer is
+          // already on its way, so the middleware must be done with it.
+          throw new Error('host failed after the callback settled');
+        },
+      } as unknown as ITelemetryService;
+      const middleware = telemetryMiddleware(service, createFakeTracerHost());
+      const { ctx, state } = createStreamingContext('GET', '/feed', trickling());
+      await middleware(ctx as never, async () => {});
+      // The answer left with its header while the body was still streaming.
+      expect(ctx.response.snapshot().headers.get('traceparent')).toMatch(/^00-/);
+      await new Response(state.body).text();
+      // The rejection after the callback settled is absorbed; a run that
+      // leaves it unhandled fails.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  });
 });
