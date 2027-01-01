@@ -1221,6 +1221,9 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — `setu check` reports `setu.W013` when a `getRepository` call names no entry
   of the Drizzle table map. Not breaking
   ([upgrade step](docs/upgrading.md#check-the-repository-names-setuw013-names)).
+- **cli** (PR pending) — `setu add auth --sign-in` writes the ready-made password sign-in of the
+  full-stack template: the users table, the account module, the pages and guards, and the `auth` and
+  `pagePolicies` wiring, with a `user:add` script for the first user.
 
 ### Changed
 

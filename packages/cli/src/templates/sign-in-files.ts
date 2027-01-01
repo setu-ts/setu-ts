@@ -320,7 +320,7 @@ export function accountModuleIndexFile(): GeneratedFile {
 /**
  * The command the manifest records the user-add script under. It loads the
  * dotenv files the way the `start:dev` script does, so a variable the shell set
- * wins. The Deno task asks for the environment, its own files and what the
+ * wins. On Deno the command asks for the environment, its own files and what the
  * database driver needs: the network, or a native library for SQLite.
  *
  * @param runtime - The project's runtime

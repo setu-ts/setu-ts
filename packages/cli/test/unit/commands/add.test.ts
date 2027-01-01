@@ -9081,7 +9081,9 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
     expect(await h.run(['auth', '--dir', '/app/shop', '--dry-run']), h.err.join('\n')).toBe(0);
     const out = h.out.join('\n');
     expect(out).toContain('would wire auth in setu.config.ts');
-    expect(out).toContain('The full-stack password sign-in recipe:');
+    expect(out).toContain(
+      'For a ready-made password sign-in, remove the auth entry from setu.config.ts',
+    );
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 

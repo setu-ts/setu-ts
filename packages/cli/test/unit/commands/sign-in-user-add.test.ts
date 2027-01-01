@@ -793,7 +793,7 @@ describe('the manifest entry the command records', () => {
     );
   });
 
-  it('a Deno task of that name that says something else refuses; an unreadable manifest is named', async () => {
+  it('on Deno an entry of that name that says something else refuses; an unreadable manifest is named', async () => {
     const h = await project('deno');
     const manifest = JSON.parse(h.read('deno.json')) as { tasks: Record<string, string> };
     manifest.tasks[ADD_USER_SCRIPT_NAME] = 'deno eval "1"';
@@ -858,7 +858,7 @@ describe('the manifest entry the command records', () => {
     expect(h.writesSince(writesBefore)).toBe(0);
   });
 
-  it('the Deno task asks for the dialect the project runs: ffi for a file, net for a server', async () => {
+  it('on Deno the command asks for what the dialect needs: ffi for a file, net for a server', async () => {
     const sqlite = await project('bun');
     expect(await sqlite.run(['add', 'auth', '--sign-in']), sqlite.err.text()).toBe(0);
     expect(sqlite.read('package.json')).toContain(`bun ${ADD_USER_PATH}`);

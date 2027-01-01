@@ -341,12 +341,16 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 24,
-    ts: 22,
-    compile: 22,
+    // 22/24 until the ready-made sign-in: the command section adds the users
+    // table, the registration service method and the pagePolicies entry as
+    // compiling fences, the placeholder recipe keeps its seven, and the
+    // command itself is one more skipped shell fence.
+    total: 28,
+    ts: 25,
+    compile: 25,
     external: 0,
     pseudocode: 0,
-    skipped: 2,
+    skipped: 3,
   },
   'docs/auth-tokens.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
   'docs/auth-limits-events.md': {
@@ -469,12 +473,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The database steps `setu add database` now does itself leave docs/tutorial.md
   // (-3 project files, -5 skipped).
   // The delete policy in docs/pages.md (+1 compiling).
-  total: 541,
-  ts: 379,
-  compile: 340,
+  // The ready-made sign-in command in docs/auth-sign-in.md (+3 compiling, +1
+  // skipped shell fence).
+  total: 545,
+  ts: 382,
+  compile: 343,
   external: 33,
   pseudocode: 0,
-  skipped: 162,
+  skipped: 163,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

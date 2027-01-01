@@ -265,16 +265,146 @@ So let a database error leave `toPrincipal`, and return `null` only to refuse th
 
 ### In the full-stack template
 
-The generated `/login` page is a placeholder: it stores the typed email in the session and checks no
-password. Replacing it touches six files. Change all six, or a signed-in user still looks signed out
-on the home page and every `/api` route a generated module writes answers 401:
+`setu add auth --sign-in` writes the ready-made password sign-in:
 
-1. `setu.config.ts` — add the `auth` arm below.
+```bash
+setu add auth --sign-in
+```
+
+It writes:
+
+- `src/database/user-table.ts` — the users table (`id`, `email` unique, `passwordHash`,
+  `createdAt`), exported at the end of `src/database/schema.ts`.
+- `src/modules/account/` — the address normalizer, the sign-in service the login page calls, the
+  session-stamp reader, and the module's token and index.
+- `src/modules/account/add-user.ts`, and the `user:add` script entry in the manifest.
+- the pages and guards: `app/routes/_auth/login.tsx`, `app/routes/_app/logout.tsx`,
+  `app/routes/_app/_index.tsx`, `app/server/require-user.server.ts`,
+  `src/shared/require-signed-in.ts`, and `test/support/sign-in.ts`.
+- the `auth` and `pagePolicies` wiring in `setu.config.ts`, `@setu-ts/auth-plugin` beside its peers
+  in the manifest's dependencies.
+
+Run `setu add database --type drizzle` first
+([all requirements](./cli-add.md#ready-made-sign-in-setu-add-auth---sign-in)). If one is missing, or
+you edited a file it replaces, the command says so and writes nothing. Afterwards, run the install
+command it prints, then:
+
+1. `db:generate` writes the users table's migration, and `db:migrate` applies it.
+2. `user:add you@example.com` creates the first user; it asks for the password.
+
+The application adds the rest itself: registration, password rules, password reset, roles, more user
+fields, and a limit per email, which can lock an owner out.
+
+#### The login limit
+
+The generated `pagePolicies` entry allows 20 posts to the login page's action in 15 minutes. A
+signed-out caller counts by address, a signed-in one by user. The count lives in this process: run
+one process, or give the middleware a shared store, `store: new RedisRateLimitStore(…)` — see
+[rate limiting](./auth-limits-events.md#rate-limiting).
+
+Behind a proxy every caller shares the proxy's count. Put your proxies' own addresses in
+`TRUSTED_PROXIES`, which the scaffold's dotenv file lists, so the request's address is the client's
+one — see [behind a reverse proxy](./deployment.md#behind-a-reverse-proxy).
+
+#### Sessions end when a user or a password goes
+
+The generated `auth` arm sets `signIn.sessionStamp` from the stored password hash, read in
+`src/modules/account/session-stamp.ts`. Deleting a user or changing a password ends that user's
+sessions.
+
+- It costs one database read for each request that carries a session.
+- While the database does not answer, a signed-in request answers 503 and keeps its session. The
+  login form itself answers 500 then: any fault in a page action reaches the page's error boundary
+  ([Pages](./pages.md)).
+- Signing in with a stored hash of another algorithm or a lower cost writes a fresh one. That ends
+  the user's other sessions once; the session this sign-in creates stays.
+- On a password change page, sign the user in again afterwards, or their own session ends too. The
+  recipe is under [Ending every session of a user](#ending-every-session-of-a-user).
+- To switch the check off, delete the `sessionStamp` setting and its import from `setu.config.ts`.
+
+#### Add a field to the user table
+
+Add the column to `src/database/user-table.ts`, then run `db:generate` and `db:migrate`:
+
+```typescript
+import { pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: text('id').primaryKey().$defaultFn(() => crypto.randomUUID()),
+  email: text('email').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  // The field you add, for example:
+  name: text('name'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+```
+
+To show it on a page, add it to the `claims` in `account.service.ts` and read it as the home page
+reads the email. `user:add` stores only the email and the password, so let the column be empty or
+give it a default.
+
+#### A registration page
+
+Give the account module a `register` function, and the account service a `register(email, password)`
+method that calls it with the request's context. The function normalizes the address with the
+module's `normalizeEmail`, hashes the password with `PasswordHasher.hash`, and stores the row
+through the `users` repository:
+
+```typescript
+import { PasswordHasher } from '@setu-ts/auth-plugin';
+import { CAPABILITIES, DuplicateKeyError } from '@setu-ts/common';
+import type { IRequestContext } from '@setu-ts/common';
+import { createRuntimeServices } from '@setu-ts/runtime';
+
+/** One hasher for the process: building it reads no secret and opens nothing. */
+const hasher = new PasswordHasher(createRuntimeServices());
+
+/**
+ * Stores one registration.
+ *
+ * @param ctx - The kernel request context
+ * @param email - The address as the form typed it
+ * @param password - The password as the form typed it
+ * @returns The message the form shows, or undefined when the user is stored
+ * @throws The database's own error
+ */
+export async function register(
+  ctx: IRequestContext,
+  email: string,
+  password: string,
+): Promise<string | undefined> {
+  const address = normalizeEmail(email);
+  if (address === undefined) return 'Enter a valid email address.';
+  if (password === '') return 'Enter a password.';
+  const users = ctx.services.get(CAPABILITIES.DATABASE).getRepository('users');
+  try {
+    await users.create({ email: address, passwordHash: await hasher.hash(password) });
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof DuplicateKeyError)) throw error;
+    return 'That address is already registered.';
+  }
+}
+```
+
+Call the method from the page's action with `getService(context, ACCOUNT)`, and give the form the
+hidden `_csrf` field the login form carries. Add your password rules before the hash. The unique
+index on `email` decides the answer: `DuplicateKeyError` means the address is already registered.
+
+#### Apply the changes by hand
+
+When the command refuses because you edited one of its files, make the same changes yourself. Change
+all seven files, or a signed-in user still looks signed out on the home page and every `/api` route
+a generated module writes answers 401:
+
+1. `setu.config.ts` — the `auth` arm below and the `pagePolicies` entry below.
 2. `app/routes/_auth/login.tsx` — call the account service with the email and password.
-3. `app/server/require-user.server.ts` — read the principal from `userContext`, not the session.
-4. `app/routes/_app/_index.tsx` — read the principal from `userContext`, not the session.
-5. `src/shared/require-signed-in.ts` — test `ctx.request.user`, not the session.
-6. `test/support/sign-in.ts` — post an email and a password of a user the test directory knows.
+3. `app/routes/_app/logout.tsx` — call the account service's `signOut`; the action is under
+   [Signing out](#signing-out).
+4. `app/server/require-user.server.ts` — read the principal from `userContext`, not the session.
+5. `app/routes/_app/_index.tsx` — read the principal from `userContext`, not the session.
+6. `src/shared/require-signed-in.ts` — test `ctx.request.user`, not the session.
+7. `test/support/sign-in.ts` — post an email and a password of a user the test directory knows.
 
 To sign in for real, give the starter's `auth` arm a password-only `signIn` and a `local.verify` —
 `signIn` alone satisfies the plugin's passive-strategy rule, and without `local.verify` the
@@ -298,6 +428,20 @@ export const auth: AuthPluginOptions = {
   // `request` is the one the sign-in service passes below. Under multi-tenancy, look the user up
   // within the request's tenant, or one tenant's user can sign in on another tenant's host.
   local: { verify: (email, password, request) => findUser(request?.tenant?.id, email, password) },
+};
+```
+
+The `pagePolicies` entry goes inside the starter's `reactRouter` arm in `setu.config.ts`. It is what
+the [login limit](#the-login-limit) above describes:
+
+```typescript
+import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
+
+const pagePolicies = {
+  'routes/_auth/login': {
+    on: 'action',
+    middleware: [rateLimitMiddleware({ policyName: 'login', windowMs: 15 * 60_000, max: 20 })],
+  },
 };
 ```
 
@@ -445,8 +589,8 @@ export const requireSignedIn: MiddlewareFunction = async (ctx, next) => {
 };
 ```
 
-`test/support/sign-in.ts` posts the placeholder form. Post an email and a password of a user
-`findUser` knows, with the same defaults in both places:
+`test/support/sign-in.ts` posts the login form. Post an email and a password of a user `findUser`
+knows, with the same defaults in both places:
 
 ```typescript
 /** Signs in through the login form and returns the rotated cookie. */

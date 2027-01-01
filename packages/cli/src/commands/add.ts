@@ -1267,22 +1267,22 @@ function printNodeRedisImportNote(
 }
 
 /**
- * The X89-3 full-stack password sign-in recipe: the starter's own login writes
- * `userEmail`, so a password-only sign-in needs the recipe, not the starter
- * README. Printed beside the guidance and beside the arm this run wrote. When
- * `--signed-values` was given and no registration sets it, the recipe's arm
- * carries `signedValues: {}` too, so every run names where to set it.
+ * The ready-made sign-in line and the by-hand recipe, printed for every
+ * `setu add auth` beside the full-stack starter's arm: the starter's own login
+ * writes `userEmail`, so a password sign-in needs one of the two. The command
+ * refuses beside an `auth` entry, which this run may just have written, so the
+ * line says to take it out first. When `--signed-values` was given and no
+ * registration sets it, the recipe's arm carries `signedValues: {}` too, so
+ * every run names where to set it.
  *
  * @param log - Where guidance goes
  * @param signedValues - Whether this run was given `--signed-values`, so the
  *   recipe's arm carries `signedValues: {}` as well
  */
 function printAuthSignInRecipe(log: (line: string) => void, signedValues = false): void {
-  log(
-    `  The full-stack password sign-in recipe: ${siteUrl(
-      'docs/auth-sign-in/#in-the-full-stack-template',
-    )}`,
-  );
+  log('  For a ready-made password sign-in, remove the auth entry from setu.config.ts and run');
+  log('  setu add auth --sign-in. To write one by hand:');
+  log(`  ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`);
   log(
     signedValues
       ? '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> }, signedValues: {} }'

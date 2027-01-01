@@ -890,7 +890,7 @@ export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
 }
 
-// Replace this placeholder sign-in action and its warning when you add a credential check.
+// A placeholder: \`setu add auth --sign-in\` replaces this action and its warning.
 let warnedAboutPlaceholder = false;
 
 /**
@@ -909,9 +909,9 @@ export async function action({ request, context }: { request: Request; context: 
   const form = await request.formData();
   const email = String(form.get('email') ?? '');
 
-  // Replace with a real credential check through a request-bound module service:
-  // getService(context, <TOKEN>). See "In the full-stack template" at
-  // https://setu-ts.dev/docs/auth-sign-in/.
+  // \`setu add auth --sign-in\` writes a real credential check. To write your own, call
+  // a request-bound module service: getService(context, <TOKEN>). See "In the
+  // full-stack template" at https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
   }
@@ -921,7 +921,7 @@ export async function action({ request, context }: { request: Request; context: 
     try {
       if (context.get(servicesContext)?.has(CAPABILITIES.LOGGER)) {
         getService(context, CAPABILITIES.LOGGER).warn(
-          'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+          'Placeholder sign-in accepts any password. Run setu add auth --sign-in, or write a check in the login action.',
         );
       }
     } catch {

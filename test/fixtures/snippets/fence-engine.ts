@@ -342,6 +342,9 @@ export const FRAGMENT_GLOBALS = new Set([
   'newUser',
   'drizzleDatabase',
   'drizzleTables',
+  // docs/auth-sign-in.md: the address normalizer the ready-made sign-in writes
+  // at src/modules/account/email.ts (must match APP_DECLARATIONS keys).
+  'normalizeEmail',
   // A type a README names in a cast without importing it.
   'IDurableObjectNamespace',
 ]);
@@ -619,6 +622,9 @@ const APP_DECLARATIONS: Readonly<Record<string, string>> = {
     'declare const drizzleDb: { transaction<T>(work: (transaction: { select(query?: unknown): { from(table: unknown): { innerJoin(table: unknown, on: unknown): Promise<unknown[]> } } }) => Promise<T>): Promise<T>; select(query?: unknown): { from(table: unknown): { innerJoin(table: unknown, on: unknown): Promise<unknown[]> } } }',
   drizzleDatabase: 'declare const drizzleDatabase: DrizzleDatabaseIdentity',
   drizzleTables: 'declare const drizzleTables: Record<string, unknown>',
+  // docs/auth-sign-in.md: the address normalizer the ready-made sign-in writes
+  // at src/modules/account/email.ts, exactly as that template renders it.
+  normalizeEmail: 'declare function normalizeEmail(value: string): string | undefined',
   newUser: 'declare const newUser: Partial<User>',
 };
 

@@ -444,7 +444,10 @@ describe('setu add auth --sign-in', () => {
     expect(config).not.toContain('sessionStamp');
     expect(config).not.toContain('pagePolicies');
     expect(config).not.toContain('providers: []');
-    expect(h.out.text()).toContain('The full-stack password sign-in recipe:');
+    expect(h.out.text()).toContain(
+      'For a ready-made password sign-in, remove the auth entry from setu.config.ts',
+    );
+    expect(h.out.text()).toContain(siteUrl('docs/auth-sign-in/#in-the-full-stack-template'));
     expect(h.out.text()).toContain(
       'Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
     );

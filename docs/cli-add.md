@@ -6,14 +6,15 @@ the backend needs.
 
 ## Quick reference
 
-| Task                              | Command                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------- |
-| Add a package                     | `setu add validation`                                                        |
-| Add several at once               | `setu add mail database --provider smtp --type drizzle --dialect postgresql` |
-| Pick a backend                    | `setu add cache --store redis`                                               |
-| Preview without writing           | `setu add database --type prisma --dry-run`                                  |
-| Add server-rendered, styled views | `setu add view`                                                              |
-| Add the view engine only          | `setu add view --plugin-only`                                                |
+| Task                                | Command                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------- |
+| Add a package                       | `setu add validation`                                                        |
+| Add several at once                 | `setu add mail database --provider smtp --type drizzle --dialect postgresql` |
+| Pick a backend                      | `setu add cache --store redis`                                               |
+| Add the ready-made password sign-in | `setu add auth --sign-in`                                                    |
+| Preview without writing             | `setu add database --type prisma --dry-run`                                  |
+| Add server-rendered, styled views   | `setu add view`                                                              |
+| Add the view engine only            | `setu add view --plugin-only`                                                |
 
 ## Add a package
 
@@ -76,6 +77,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add openapi`                                         | `OpenApiPlugin` with the project's name as the title; a bare `OpenApiPlugin()` is kept                                 |
 | `add messaging`                                       | `MessagingPlugin`, and in a functional project the registration of the handlers `g subscription` writes                |
 | `add auth`                                            | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed          |
+| `add auth --sign-in`                                  | the ready-made password sign-in of the full-stack template; see [below](#ready-made-sign-in-setu-add-auth---sign-in)   |
 | `add websocket`                                       | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                               |
 | `add telemetry`                                       | `TelemetryPlugin` without spans for `/live`, `/ready`, `/health` and `/metrics`                                        |
 | `add vector-store --dimensions <n>`                   | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                    |
@@ -111,6 +113,57 @@ setu add session --remember 2592000
 - `setu add auth` prints the
   [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
   recipe; the CLI generates no accounts, because the directory is the application's user table.
+
+## Ready-made sign-in (`setu add auth --sign-in`)
+
+```bash
+setu add auth --sign-in
+```
+
+It writes the password sign-in of the full-stack template: the users table, the account module, the
+login and sign-out pages, the guards, the `auth` and `pagePolicies` wiring, and the
+[`user:add` script](#create-the-first-user-useradd). What it writes, how to extend it and how to do
+the same by hand: [In the full-stack template](./auth-sign-in.md#in-the-full-stack-template).
+
+It needs:
+
+- the functional full-stack template: `setu new <name> --template full-stack`, or
+  `setu generate app <name> --template full-stack` for a workspace member
+- the database files `setu add database --type drizzle` writes
+
+It refuses, writing nothing, and names the file or the missing step, when:
+
+- a workspace root runs it: pass `--dir <member directory>`
+- the project targets Workers: it writes a Drizzle user table, and a Worker keeps its database in D1
+- `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
+- `setu.config.ts` already registers auth
+- `src/modules/account/` or `src/database/user-table.ts` already exists
+- one of the pages and guards no longer holds what the CLI wrote: the run names them and links the
+  by-hand guide
+- the manifest already has a `user:add` entry that says something else
+
+A run that finds its own work already in place says so, writes nothing and exits 0. `--dry-run`
+lists the same files and writes none. Run the printed install command afterwards, then `db:generate`
+and `db:migrate` for the users table.
+
+### Create the first user (`user:add`)
+
+The command adds a `user:add` script. Run it with the email; it asks for the password:
+
+```bash
+npm run user:add -- you@example.com
+```
+
+On Deno, run `deno task user:add you@example.com`. At a terminal it asks twice, without showing what
+is typed. In a script, give it the password on standard input, from a file or a secret store:
+
+```bash
+npm run user:add -- you@example.com < password.txt
+```
+
+Do not type the password into the command line, not even for `echo`: the shell keeps it in its
+history. The exit code is 0 when the user was added, 1 when not (one line says why), 2 for a wrong
+command line and 130 when you cancel.
 
 ## Document bearer sign-in
 
