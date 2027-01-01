@@ -145,7 +145,7 @@ describe('generated module page form', () => {
       }),
       modulePagePath(deriveNames('items')),
     );
-    const checkboxLabel = page.slice(page.indexOf('Active'));
+    const checkboxLabel = page.slice(page.indexOf('Active\n'));
     expect(checkboxLabel.startsWith(`Active\n            <input type='checkbox'`)).toBe(true);
     expect(page.match(new RegExp(`<label className='${CHECKBOX_LABEL_CLASS}'`, 'g'))).toHaveLength(
       1,
@@ -690,11 +690,25 @@ describe('generated page test', () => {
     expect(test).toContain(
       "await submitForm(\n        server.baseUrl,\n        '/articles?index',\n        await page.text(),\n        { name: unique },",
     );
-    expect(test).toContain('created.status, 303');
-    expect(test).toContain(`/data-list="articles"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
-    expect(test).toContain("list.includes('>' + unique + '</li>')");
+    expect(test).toContain('createdResponse.status, 303');
+    expect(test).toContain(
+      `/data-list="articles"[^>]*>([\\s\\S]*?)<\\/table>/.exec(html)?.[1] ?? ''`,
+    );
+    expect(test).toContain("list.includes('>' + unique + '</a>')");
     expect(test).not.toContain('postForm(');
     expect(test).not.toContain("(await read.text()).includes('Example')");
+    // The record is opened by the id the value lookup found, and every record
+    // is deleted through its delete form, even when an assertion fails.
+    expect(test).toContain(
+      'const record = loaded.items.find((item) => String(item.name) === unique);',
+    );
+    expect(test).toContain('const detail = await fetch(server.baseUrl');
+    expect(test).toContain("'/articles/' + record.id + '/edit'");
+    expect(test).toContain('missing.status, 404');
+    expect(test).toContain('for (const { id, cookie } of created)');
+    expect(test).toContain(
+      'const deleted = await submitForm(server.baseUrl, path, html, {}, { cookie });',
+    );
   });
 
   it('checks the refusal inside role="alert", not anywhere in the page', () => {
@@ -715,7 +729,7 @@ describe('generated page test', () => {
     expect(test).toContain("unsigned.headers.get('location'), '/login'");
     expect(test).toContain("'/articles.data?index'");
     expect(test).toContain('data.status < 400');
-    expect(test).toContain('pageData<{ items: readonly { name: string }[] }>');
+    expect(test).toContain('pageData<{ items: readonly { id: string; name: string }[] }>');
   });
 
   it('submits an invalid value through submitForm for --fields', () => {
@@ -730,6 +744,9 @@ describe('generated page test', () => {
     expect(test).toContain("title: '', price: '1'");
     expect(test).toContain("alertText, 'A non-empty title is required.'");
     expect(test).toContain('const invalid = await submitForm(');
-    expect(test).toContain('created.status, 303');
+    expect(test).toContain('createdResponse.status, 303');
+    // The edit form edits the asserted field and the record is found by value.
+    expect(test).toContain("{ title: editedValue, price: '1' }");
+    expect(test).toContain("const editedValue = unique + ' edited';");
   });
 });

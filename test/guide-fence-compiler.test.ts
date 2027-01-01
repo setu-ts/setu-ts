@@ -378,7 +378,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
   // invite form that names its intent beside the CSRF token.
   // +1 compiling: storing a page's records in PostgreSQL.
-  'docs/pages.md': { total: 11, ts: 11, compile: 11, external: 0, pseudocode: 0, skipped: 0 },
+  'docs/pages.md': { total: 12, ts: 12, compile: 12, external: 0, pseudocode: 0, skipped: 0 },
   'docs/cli-generate.md': { total: 9, ts: 3, compile: 3, external: 0, pseudocode: 0, skipped: 6 },
 };
 
@@ -468,9 +468,10 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Storing one credentials value in docs/cli-build.md (+1 skipped shell fence).
   // The database steps `setu add database` now does itself leave docs/tutorial.md
   // (-3 project files, -5 skipped).
-  total: 540,
-  ts: 378,
-  compile: 339,
+  // The delete policy in docs/pages.md (+1 compiling).
+  total: 541,
+  ts: 379,
+  compile: 340,
   external: 33,
   pseudocode: 0,
   skipped: 162,

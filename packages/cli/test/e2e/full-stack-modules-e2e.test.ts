@@ -17,6 +17,16 @@ import { createCommandRunner } from '../../src/utils/run-command.ts';
 import { npmInstall, npmRun, startOverlay, withNodeServer } from '../fixtures/node-project.ts';
 
 /** Cookie header from a response's Set-Cookie lines. */
+/** The CSRF token of the first form in a page, or an empty string. */
+function csrfTokenIn(html: string): string {
+  return new RegExp('name="_csrf"\\s+value="([^"]+)"').exec(html)?.[1] ?? '';
+}
+
+/** The id of the record whose link in the page's list has this text, or an empty string. */
+function recordLinkedAs(html: string, module: string, text: string): string {
+  return new RegExp(`href="/${module}/([^"]+)"[^>]*>${text}</a>`).exec(html)?.[1] ?? '';
+}
+
 function cookiesOf(response: Response): string {
   return response.headers
     .getSetCookie()
@@ -85,6 +95,21 @@ it(
         output.join('\n'),
       ).toBe(0);
 
+      // A module with every field shape: the record pages are driven by hand below.
+      expect(
+        await cli([
+          'g',
+          'module',
+          'tasks',
+          '--page',
+          '--fields',
+          'title:string,done:boolean?,note:string?',
+          '--dir',
+          project,
+        ]),
+        output.join('\n'),
+      ).toBe(0);
+
       // The project's own gates: setu check is part of `check`.
       const checked = await npmRun(project, 'check');
       expect(checked.code, checked.output).toBe(0);
@@ -100,6 +125,17 @@ it(
         (route) => route.id === 'routes/_app/articles._index',
       );
       expect(articleRoute?.id).toBe('routes/_app/articles._index');
+      // The built manifest holds every page a module writes: list, record, edit.
+      const routeIds = Object.values(build.routes as Record<string, { id: string }>).map(
+        (route) => route.id,
+      );
+      for (const name of ['articles', 'tasks']) {
+        for (const suffix of ['._index', '.$id._index', '.$id.edit']) {
+          expect(routeIds, `routes/_app/${name}${suffix}`).toContain(
+            `routes/_app/${name}${suffix}`,
+          );
+        }
+      }
       process.stdout.write(`Built manifest route id: ${articleRoute!.id}\n`);
       // (1, X91-2) The generated module tests pass with no hand edit: they sign a
       // session and send its CSRF token.
@@ -130,7 +166,7 @@ it(
         expect(await summary.json()).toEqual({ items: [] });
         // Sign in through /login; regeneration invalidates this anonymous form token.
         const loginPage = await fetch(`${origin}/login`);
-        const token = /name="_csrf"\s+value="([^"]+)"/.exec(await loginPage.text())?.[1] ?? '';
+        const token = csrfTokenIn(await loginPage.text());
         const submitted = await fetch(`${origin}/login`, {
           method: 'POST',
           redirect: 'manual',
@@ -149,7 +185,7 @@ it(
         });
         await stale.body?.cancel();
         const freshForm = await fetch(`${origin}/login`, { headers: { cookie } });
-        const freshToken = /name="_csrf"\s+value="([^"]+)"/.exec(await freshForm.text())?.[1] ?? '';
+        const freshToken = csrfTokenIn(await freshForm.text());
         expect(freshToken).not.toBe('');
         expect(freshToken).not.toBe(token);
         cookie = cookiesOf(freshForm) || cookie;
@@ -210,10 +246,141 @@ it(
         await direct.text();
         const articlesPage = await fetch(`${origin}/articles`, { headers: { cookie } });
         expect(articlesPage.status).toBe(200);
-        expect(await articlesPage.text()).toContain('Article from action');
+        const articlesHtml = await articlesPage.text();
+        expect(articlesHtml).toContain('Article from action');
+        // The table links to the record, which shows it and edits through its form.
+        const articleId = recordLinkedAs(articlesHtml, 'articles', 'Article from action');
+        expect(articleId).not.toBe('');
+        const articleDetail = await fetch(`${origin}/articles/${articleId}`, {
+          headers: { cookie },
+        });
+        expect(articleDetail.status).toBe(200);
+        expect(await articleDetail.text()).toContain('<dd>Article from action</dd>');
+        const articleEditPage = await fetch(`${origin}/articles/${articleId}/edit`, {
+          headers: { cookie },
+        });
+        expect(articleEditPage.status).toBe(200);
+        const articleEditHtml = await articleEditPage.text();
+        expect(articleEditHtml).toContain('value="Article from action"');
+        const articleEdited = await fetch(`${origin}/articles/${articleId}/edit`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            name: 'Article, edited',
+            _csrf: csrfTokenIn(articleEditHtml),
+          }),
+        });
+        expect(articleEdited.status).toBe(303);
+        expect(articleEdited.headers.get('location')).toBe(`/articles/${articleId}`);
+        await articleEdited.text();
+        const articleReread = await fetch(`${origin}/articles/${articleId}`, {
+          headers: { cookie },
+        });
+        expect(await articleReread.text()).toContain('<dd>Article, edited</dd>');
+        const articleMissing = await fetch(`${origin}/articles/no-such-record`, {
+          headers: { cookie },
+        });
+        expect(articleMissing.status).toBe(404);
+        await articleMissing.text();
         const noArticleApi = await fetch(`${origin}/api/articles`);
         expect(noArticleApi.status).toBe(404);
         await noArticleApi.text();
+
+        // The tasks pages drive every field shape: create, read, clear an
+        // optional field, untick the checkbox, delete, and refuse.
+        const tasksPage = await fetch(`${origin}/tasks`, { headers: { cookie } });
+        expect(tasksPage.status).toBe(200);
+        const tasksHtml = await tasksPage.text();
+        const tasksToken = csrfTokenIn(tasksHtml);
+        const taskTitle = `Task ${crypto.randomUUID()}`;
+        const taskCreated = await fetch(`${origin}/tasks?index`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            title: taskTitle,
+            note: 'Keep me',
+            done: 'on',
+            _csrf: tasksToken,
+          }),
+        });
+        expect(taskCreated.status).toBe(303);
+        expect(taskCreated.headers.get('location')).toBe('/tasks');
+        await taskCreated.text();
+        const taskListHtml = await (await fetch(`${origin}/tasks`, { headers: { cookie } })).text();
+        const taskId = recordLinkedAs(taskListHtml, 'tasks', taskTitle);
+        expect(taskId).not.toBe('');
+        const taskDetail = await fetch(`${origin}/tasks/${taskId}`, { headers: { cookie } });
+        expect(taskDetail.status).toBe(200);
+        const taskDetailHtml = await taskDetail.text();
+        expect(taskDetailHtml).toContain('<dd>Keep me</dd>');
+        expect(taskDetailHtml).toContain('<dd>Yes</dd>');
+        const taskEditPage = await fetch(`${origin}/tasks/${taskId}/edit`, {
+          headers: { cookie },
+        });
+        expect(taskEditPage.status).toBe(200);
+        const taskEditHtml = await taskEditPage.text();
+        expect(taskEditHtml).toContain('value="Keep me"');
+        expect(taskEditHtml).toMatch(/name="done"[^>]*checked/);
+        const taskEditToken = csrfTokenIn(taskEditHtml);
+        // The edit sends every field: an emptied note clears and a missing
+        // checkbox saves false.
+        const taskEdited = await fetch(`${origin}/tasks/${taskId}/edit`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ title: taskTitle, note: '', _csrf: taskEditToken }),
+        });
+        expect(taskEdited.status).toBe(303);
+        expect(taskEdited.headers.get('location')).toBe(`/tasks/${taskId}`);
+        await taskEdited.text();
+        const taskReread = await fetch(`${origin}/tasks/${taskId}`, { headers: { cookie } });
+        const taskRereadHtml = await taskReread.text();
+        expect(taskRereadHtml).toContain('<dd></dd>');
+        expect(taskRereadHtml).toContain('<dd>No</dd>');
+        // A refused edit keeps what the user typed, without JavaScript.
+        const taskRefused = await fetch(`${origin}/tasks/${taskId}/edit`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ title: '', note: 'Typed', _csrf: taskEditToken }),
+        });
+        expect(taskRefused.status).toBe(200);
+        const taskRefusedHtml = await taskRefused.text();
+        expect(taskRefusedHtml).toMatch(/name="note"[^>]*value="Typed"/);
+        expect(taskRefusedHtml).toContain('A non-empty title is required.');
+        // Delete through the delete form; the record is gone afterwards.
+        const taskDeletePage = await fetch(`${origin}/tasks/${taskId}`, { headers: { cookie } });
+        const taskDeleteHtml = await taskDeletePage.text();
+        const taskDeleted = await fetch(`${origin}/tasks/${taskId}`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            _csrf: csrfTokenIn(taskDeleteHtml),
+          }),
+        });
+        expect(taskDeleted.status).toBe(303);
+        expect(taskDeleted.headers.get('location')).toBe('/tasks');
+        await taskDeleted.text();
+        const taskGone = await fetch(`${origin}/tasks/${taskId}`, { headers: { cookie } });
+        expect(taskGone.status).toBe(404);
+        await taskGone.text();
+        // An unsafe page post without the token is refused; signed out, the
+        // page itself redirects to /login.
+        const taskNoToken = await fetch(`${origin}/tasks?index`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ title: 'Refused' }),
+        });
+        expect(taskNoToken.status).toBe(403);
+        await taskNoToken.text();
+        const taskSignedOut = await fetch(`${origin}/tasks`, { redirect: 'manual' });
+        expect(taskSignedOut.status).toBe(302);
+        expect(taskSignedOut.headers.get('location')).toBe('/login');
+        await taskSignedOut.text();
         const page = await fetch(`${origin}/notes`, { headers: { cookie } });
         const html = await page.text();
         // (3) The API returns the same list.

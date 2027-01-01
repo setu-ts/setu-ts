@@ -24,6 +24,7 @@ import ts from 'typescript';
 import { deriveNames } from '../../../src/utils/names.ts';
 import { parseFields } from '../../../src/utils/fields.ts';
 import { PARSE_LOCAL_NAMES } from '../../../src/schematics/module-full-stack.ts';
+import { moduleRecordPagePath } from '../../../src/schematics/module-record-pages.ts';
 import { parseArgs } from '../../../src/args.ts';
 import { runGenerateCommand } from '../../../src/commands/generate.ts';
 import {
@@ -447,7 +448,7 @@ describe('generateModule in a full-stack project', () => {
         "redirect('/articles', 303)",
         "'routes/_app/articles._index'",
         "on: 'action'",
-        "<Form ref={formRef} method='post'>",
+        "<Form ref={formRef} method='post' className='space-y-4'>",
         "name='_csrf'",
         'useActionData<typeof action>()',
       ])
@@ -456,9 +457,10 @@ describe('generateModule in a full-stack project', () => {
         "'/articles.data?index'",
         'A non-empty name is required.',
         'session.token',
-        "created.headers.get('location')",
-        "name: unique + ' data', _csrf: session.token",
-        "(await afterData.text()).includes(unique + ' data'), true",
+        "createdResponse.headers.get('location')",
+        // The .data request creates a record of its own, found by its value.
+        '...{ name: uniqueData }, _csrf: session.token',
+        'dataRecord !== undefined, true',
         'import { anonymousSession, signedInSession }',
         'unsigned.status, 302',
         "unsigned.headers.get('location'), '/login'",
@@ -466,13 +468,13 @@ describe('generateModule in a full-stack project', () => {
         "(await afterUnsigned.text()).includes('Anonymous refusal'), false",
       ])
         expect(test).toContain(fragment);
-      expect(test).toContain("created.headers.get('location'), '/articles'");
+      expect(test).toContain("createdResponse.headers.get('location'), '/articles'");
       expect(test).toContain(
         "import { pageData, submitForm } from '../../../test/support/pages.ts';",
       );
       expect(test).toContain("submitForm(\n        server.baseUrl,\n        '/articles?index',");
       expect(test).toContain("'routes/_app/articles._index',\n        session,");
-      expect(test).toContain('loadedNames.includes(unique)');
+      expect(test).toContain('String(item.name) === unique');
       for (const request of ['refused', 'unsigned']) {
         expect(test).toContain(
           `const ${request} = await fetch(server.baseUrl + '/articles?index',`,
@@ -724,9 +726,9 @@ describe('full-stack module --fields', () => {
     expect(service).toContain('a.title.localeCompare(b.title)');
   });
 
-  it('the e2e reads the module list, not the first item a layout renders', () => {
+  it('the e2e reads the module table, not the first row a layout renders', () => {
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain("<ul data-list='articles'");
+    expect(page).toContain("<table data-list='articles'");
     const e2e = byPath(files, 'src/modules/articles/articles.e2e.test.ts');
     const source = /(\/data-list=[^\n]*?\/)\.exec\(html\)/.exec(e2e)?.[1];
     expect(source).toBeDefined();
@@ -734,8 +736,8 @@ describe('full-stack module --fields', () => {
     const pattern = new RegExp(body);
     const html =
       '<nav><ul><li>Dashboard</li></ul></nav>' +
-      '<ul data-list="articles" class="list-disc"><li>Example</li></ul>';
-    expect(pattern.exec(html)?.[1]).toBe('<li>Example</li>');
+      '<table data-list="articles" class="w-full text-sm"><tr><td><a href="/articles/x">Example</a></td></tr></table>';
+    expect(pattern.exec(html)?.[1]).toBe('<tr><td><a href="/articles/x">Example</a></td></tr>');
   });
 
   it('page renders one input per field and passes them to parse', () => {
@@ -752,7 +754,7 @@ describe('full-stack module --fields', () => {
     expect(page).toContain(
       "service.parse({ title: form.get('title'), price: form.get('price'), active: form.get('active') ?? undefined })",
     );
-    expect(page).toContain('{String(item.title)}');
+    expect(page).toContain('>{item.title}</Link>');
   });
 
   it('type-checks the types and service under strict + exactOptionalPropertyTypes', () => {
@@ -1104,13 +1106,13 @@ describe('full-stack module --fields rendering arms', () => {
     const files = render('note:string?,count:number', { page: true, api: true });
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain("count: '1'");
-    // The asserted value is read OUT of the rendered list row, so a heading
+    // The asserted value is read OUT of the rendered table row, so a heading
     // that merely contains the same digits cannot satisfy the assertion.
     expect(e2e).toContain('const html = await read.text();');
-    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
+    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/table>/.exec(html)?.[1] ?? ''`);
     expect(e2e).toContain('const unique = String(1 + Math.floor(Math.random() * 2_000_000_000));');
     expect(e2e).toContain('{ count: unique }');
-    expect(e2e).toContain("list.includes('>' + unique + '</li>')");
+    expect(e2e).toContain("list.includes('>' + unique + '</a>')");
     expect(e2e).toContain('String(item.count)');
     expect(e2e).not.toContain("(await read.text()).includes('1')");
     expect(e2e).not.toContain("note: '");
@@ -1122,10 +1124,10 @@ describe('full-stack module --fields rendering arms', () => {
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain("note: 'Example'");
     expect(e2e).toContain('const html = await read.text();');
-    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? ''`);
+    expect(e2e).toContain(`/data-list="items"[^>]*>([\\s\\S]*?)<\\/table>/.exec(html)?.[1] ?? ''`);
     expect(e2e).toContain("const unique = 'Example ' + crypto.randomUUID();");
     expect(e2e).toContain('{ note: unique }');
-    expect(e2e).toContain("list.includes('>' + unique + '</li>')");
+    expect(e2e).toContain("list.includes('>' + unique + '</a>')");
     expect(e2e).toContain('String(item.note)');
     expect(e2e).not.toContain("(await read.text()).includes('Example')");
   });
@@ -1137,7 +1139,7 @@ describe('full-stack module --fields rendering arms', () => {
     expect(service).not.toContain('localeCompare');
     const files = render('n:number,b:boolean', { page: true, api: true });
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain('{String(item.n)}');
+    expect(page).toContain('>{item.n}</Link>');
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).toContain("n: '1'");
     expect(e2e).toContain("b: 'on'");
@@ -1151,11 +1153,16 @@ describe('full-stack module --fields rendering arms', () => {
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');
     expect(e2e).not.toContain('A non-empty');
     expect(e2e).not.toContain('A number is required');
-    // A boolean has no value of its own, so any item showing it will do.
-    expect(e2e).not.toContain('unique');
-    expect(e2e).toContain("list.includes('>true</li>')");
+    // A boolean has no value of its own, so the created record is the id the
+    // list did not hold before.
+    expect(e2e).not.toContain('const unique');
+    expect(e2e).toContain("list.includes('>Yes</a>')");
+    expect(e2e).toContain('const known = new Set(before.items.map((item) => item.id));');
+    expect(e2e).toContain('loaded.items.find((item) => !known.has(item.id))');
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain('{String(item.b)}');
+    expect(page).toContain("{item.b ? 'Yes' : 'No'}</Link>");
+    // The record page shows the boolean as Yes, not as the stored value.
+    expect(byPath(files, moduleRecordPagePath(names))).toContain("{record.b ? 'Yes' : 'No'}");
   });
 
   it('a list whose only field is optional sorts and displays it guardedly', () => {
@@ -1163,7 +1170,7 @@ describe('full-stack module --fields rendering arms', () => {
     expect(service).toContain("(a.so ?? '').localeCompare(b.so ?? '')");
     const files = render('so:string?', { page: true, api: true });
     const page = byPath(files, modulePagePath(names));
-    expect(page).toContain("{String(item.so ?? '')}");
+    expect(page).toContain('>{item.so || item.id}</Link>');
     const flat = page.replace(/\s+/g, ' ');
     expect(flat).toContain(
       "<input name='so' maxLength={200} readOnly={submitting} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",

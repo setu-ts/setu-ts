@@ -12,9 +12,38 @@ client needs a bearer check added to `requireSignedIn`, as the guard in
 [the full-stack template](auth-sign-in.md#in-the-full-stack-template) does.
 
 The `full-stack` template and the [full-stack example](../apps/full-stack/README.md) follow this
-guide. `setu generate module <name> --page` writes a page with a loader, an action and a CSRF form.
-Its action uses `pageAction` to show service refusals in the form. `setu check` warns when a module
-under `app/` calls `fetch` on a path under `/api/`.
+guide. `setu generate module <name> --page` writes three pages, each with a loader, an action and a
+CSRF form. Every action uses `pageAction` to show service refusals in the form. `setu check` warns
+when a module under `app/` calls `fetch` on a path under `/api/`.
+
+## The pages a module generates
+
+| Page                             | Address            | Route file              | `pagePolicies` key              |
+| -------------------------------- | ------------------ | ----------------------- | ------------------------------- |
+| the list, with its create form   | `/<name>`          | `<name>._index.tsx`     | `routes/_app/<name>._index`     |
+| one record, with its delete form | `/<name>/:id`      | `<name>.$id._index.tsx` | `routes/_app/<name>.$id._index` |
+| the edit form, filled in         | `/<name>/:id/edit` | `<name>.$id.edit.tsx`   | `routes/_app/<name>.$id.edit`   |
+
+All three are under `app/routes/_app/` and guarded by `requireUser`. A missing record answers 404.
+The generated actions name their `pagePolicies` key in a comment. Any signed-in user may delete, as
+on the generated `DELETE /api/<name>/:id` route. To limit who may, register a policy under the
+starter's `reactRouter.pagePolicies` with the record page's key:
+
+```ts
+import { requireRole } from '@setu-ts/auth-plugin';
+import type { PagePolicy } from '@setu-ts/react-router-plugin';
+
+/** Only an admin may delete a record. */
+export const deletePolicy: PagePolicy = {
+  on: 'action',
+  middleware: [requireRole('admin')],
+};
+```
+
+`requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
+With the template's placeholder sign-in it refuses everyone.
+
+To take deleting out, remove the delete form and the delete action from `<name>.$id._index.tsx`.
 
 ## Forms: an action and `pageAction`
 

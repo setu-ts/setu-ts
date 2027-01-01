@@ -1216,6 +1216,8 @@ All notable changes to this project are documented here. The format follows
   driver in the project's dependencies.
 - **database-plugin** (PR pending) — Drizzle options take `onClose`, called once after the adapter
   has disconnected, and an empty `drizzleTables` starts.
+- **cli** (PR pending) — `setu g module --page` writes the record and edit pages beside the list
+  page, and the list shows every field in a table.
 - **cli** (PR pending) — `setu check` reports `setu.W013` when a `getRepository` call names no entry
   of the Drizzle table map. Not breaking
   ([upgrade step](docs/upgrading.md#check-the-repository-names-setuw013-names)).
