@@ -597,6 +597,14 @@ jobs:
         if: matrix.shard == 'packages'
         run: pnpm test:coverage --no-tooling --skip cli --skip messaging-plugin
 
+      # The suites that read the bare `POSTGRES_URL` and need no Prisma client.
+      # Set for this step only: the Prisma suites guard on the same variable.
+      - name: PostgreSQL suites of database-plugin and audit-plugin
+        if: matrix.shard == 'packages'
+        env:
+          POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres
+        run: SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run data-change-hooks-postgres nested-transaction-postgres real-paging tenant-database-postgres tenant-precondition-postgres tenant-schema-postgres tenant-store-race-real && SETU_TEST_MEMBER=packages/audit-plugin pnpm exec vitest run audit-in-transaction auto-record-postgres
+
       # script-entrypoints runs `check-deploy.ts --render`, which compares the
       # committed manifests with `helm template`. Pinned to the deploy job's
       # version: the runner image's own helm moves with the image, and the
