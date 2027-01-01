@@ -108,6 +108,9 @@ files answer **400**. That includes a body the runtime refused before this middl
 serves that hint rather than reporting a malformed multipart. To take larger files on one route, set
 `maxBodyBytes` on that route: it replaces the application's limits there.
 
+An incomplete multipart body with no closing boundary can still reach the handler. Check that the
+required file is present before using it.
+
 The multipart parser is implemented in this package — no dependency.
 
 ## Options
@@ -280,6 +283,10 @@ rejects by name (except an Azure client with its own `getSignedUrl`, which needs
 name and uses the client's own host; a client without an account key (a SAS connection string,
 managed identity) is refused. GCS signs with the credentials the SDK finds
 (`GOOGLE_APPLICATION_CREDENTIALS`).
+
+Use printable ASCII for upload `contentType`, with no leading or trailing space. Invalid text
+answers 400 before a write or upload signature is created. The rule applies to `put`, `putStream`
+and signed uploads, including Workers R2 storage.
 
 ## Signed upload URLs
 

@@ -47,6 +47,7 @@ import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts'
 import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
+  assertStorableContentType,
   assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
@@ -745,6 +746,7 @@ export class GcsProvider implements StorageProvider {
     // caller using `.catch()` reaches the refusal (the key refusal above does
     // the same).
     try {
+      assertStorableContentType(options?.contentType);
       assertStorableMetadata(options?.metadata);
     } catch (error) {
       return Promise.reject(error);

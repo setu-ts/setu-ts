@@ -22,7 +22,7 @@ import {
   StorageOperationUnsupportedError,
   withHttpStatusHint,
 } from '@setu-ts/common';
-import { assertStreamOptions } from './upload-options.ts';
+import { assertStorableContentType, assertStreamOptions } from './upload-options.ts';
 import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
 import { assertByteRange, resolveRangeEnd } from '../services/storage-range.ts';
 
@@ -356,12 +356,13 @@ export class LocalStorageProvider implements StorageProvider {
    *
    * @param path - Object path/key
    * @param data - Object bytes
-   * @param _options - Accepted for interface parity; see above
+   * @param options - Upload attributes. The content type is validated before writing.
    * @throws {Error} When the key is not usable (a `400` status hint)
    * @throws {StorageOperationUnsupportedError} When the file system has no
    *   `rename`
    */
-  async put(path: string, data: Uint8Array, _options?: PutObjectOptions): Promise<void> {
+  async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
+    assertStorableContentType(options?.contentType);
     const refusal = this.#keyRefusal(path);
     if (refusal !== undefined) throw refusal;
     const target = await this.#resolvePath(path);
