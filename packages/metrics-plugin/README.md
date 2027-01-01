@@ -54,9 +54,9 @@ signups.inc(1);
 ## Instruments
 
 `counter`, `gauge`, `histogram`, and `summary`, all over a shared base. A recorded value is a finite
-number; a counter value is at least `0`. Bucket boundaries are finite numbers of at least `0`, or
-`Infinity`. Quantiles are from `0` to `1`. `maxSamples` is a whole number of at least `1`. `help` is
-any text.
+number; a counter value is at least `0`. A histogram accepts negative values, so its `_sum` can go
+down between scrapes. Bucket boundaries are finite numbers of at least `0`, or `Infinity`. Quantiles
+are from `0` to `1`. `maxSamples` is a whole number of at least `1`. `help` is any text.
 
 A metric name has letters, digits, `_` and `:`; a label name has letters, digits and `_`. Another
 name throws where the metric is created, because one such name makes Prometheus refuse the whole
@@ -71,10 +71,11 @@ decrements the active-requests gauge rather than leaking it.
 
 HTTP series have the labels `method`, `status` and `route`. `route` is the pattern, never the
 address, so ids do not make new series. A request that reached no route, or that a global middleware
-answered, has `unmatched`. A streamed answer is measured when its body ends. The case-sensitive
-known methods are `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and
-`PATCH`; every other method uses `_OTHER`, including on thrown-error paths. This bounds method-label
-cardinality.
+answered, has `unmatched`. A streamed answer is measured when its body ends. `status` is the status
+the client gets: `499` when it left before the answer, `101` for an accepted WebSocket upgrade and
+`500` when nothing answered. The case-sensitive known methods are `GET`, `HEAD`, `POST`, `PUT`,
+`DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`; every other method uses `_OTHER`, including on
+thrown-error paths. This bounds method-label cardinality.
 
 ## OTLP export and OpenMetrics scrapes
 

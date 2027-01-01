@@ -882,6 +882,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common** (#PENDING) — `servedStatusOf()` tells middleware which status the client gets after
+  `next()`, and `isClientAbort()` whether an error is only the client leaving.
 - **kernel** (#674) — One warning at start lists the routes whose pattern an earlier route already
   has, such as `/users/:name` after `/users/:id`.
 - **decorator-plugin** (#674) — `@Inject` and `Optional` accept tokens from `createToken()` when
@@ -1430,6 +1432,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **logger-plugin, metrics-plugin, telemetry-plugin** (#PENDING) — The request line, the HTTP
+  metrics and the span have the status the client gets: 500 when nothing answered, 499 when the
+  client left first, 101 for an accepted WebSocket upgrade.
+- **exceptions, kernel** (#PENDING) — A handler stopped because its client left is logged at `info`
+  with 499, not as an error. Any other failure is still an error.
+- **logger-plugin** (#PENDING) — A `HEAD` request on a streaming route is no longer marked
+  `aborted`.
+- **telemetry-plugin** (#PENDING) — The span of a streamed answer ends with its body and is an error
+  when the body broke. An answer made from a thrown error carries `traceparent`. A recorded gRPC
+  error has its name as `exception.type`, not a number.
+- **audit-plugin** (#PENDING) — A stored record with an unknown or repeated field, or a body that is
+  no JSON object, is reported as unreadable.
+- **grpc-plugin** (#PENDING) — The warning about methods without a handler is logged at the start,
+  not with the first request. `gRPC handler failed` lines carry `requestId`.
+- **cli** (#PENDING) — The README of a gRPC workspace member says how a `.proto` file reaches a
+  caller.
 - **mcp-plugin** (#PENDING) — MCP tools accept named Zod schemas produced by generated modules and
   advertise the create route's result schema.
 - **database-plugin** (#PENDING) — A commit that loses its answer with `EHOSTUNREACH` or
