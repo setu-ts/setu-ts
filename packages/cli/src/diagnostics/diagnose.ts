@@ -68,6 +68,8 @@ import {
   registeredInAnotherFile,
   unlistedGateways,
 } from './project-sources.ts';
+import { drizzleTables, type DrizzleTables } from './drizzle-tables.ts';
+import { unknownRepositoryFindings } from './unknown-repository.ts';
 import { workersPluginFindings } from './workers-plugins.ts';
 import {
   composedElsewhere,
@@ -105,6 +107,19 @@ export type Finding =
       readonly path: string;
       readonly symbol: string;
       readonly line: number;
+    }
+  | {
+      /** A `getRepository` call naming an entry the Drizzle table map lacks. */
+      readonly kind: 'unknown-repository';
+      /** The project-relative file holding the call. */
+      readonly path: string;
+      readonly line: number;
+      /** The name the call asks for. */
+      readonly name: string;
+      /** Every table name the map was read to hold, sorted. */
+      readonly known: readonly string[];
+      /** Where the known names were read: the config's map, or the schema module's exports. */
+      readonly origin: 'map' | 'schema';
     }
   | {
       readonly kind: 'plugin-registered-twice';
@@ -885,16 +900,26 @@ export async function diagnoseProject(
   for (const call of pages.fetches) findings.push({ kind: 'page-fetches-own-api', ...call });
   for (const path of await findUnlistedRouteFiles(fs, dir, parseBudget).catch(recordTimeout))
     findings.push({ kind: 'route-file-unlisted', path });
-  for (const [path, reason] of timeouts)
-    if (!pageTimeouts.has(path))
-      findings.push({ kind: 'config-unreadable', path, reason, timedOut: true });
   const elsewhere = composedElsewhere(configAst);
   if (configRead.kind === 'source') {
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
     for (const finding of workersPluginFindings(configAst)) findings.push(finding);
     const unregistered = unregisteredPluginFindings(configAst, installed);
-    // Reading every source file is only worth it when one of these checks needs them.
-    if (unregistered.length > 0 || mode === 'class-based') {
+    // The repository check asks for the sources only when the configuration
+    // alone answers its one database registration's table map; the other two
+    // checks name their own conditions, and one walk serves all three.
+    let tables: DrizzleTables = { kind: 'unknown' };
+    if (elsewhere === undefined)
+      tables = await drizzleTables(config, configAst, parseBudget).catch((cause: unknown) => {
+        recordTimeout(cause);
+        return { kind: 'unknown' } as const;
+      });
+    if (
+      tables.kind === 'map' ||
+      tables.kind === 'schema' ||
+      unregistered.length > 0 ||
+      mode === 'class-based'
+    ) {
       const sources = await readProjectSources(fs, dir);
       for (const finding of unregistered)
         if (!registeredInAnotherFile(finding, sources)) findings.push(finding);
@@ -903,8 +928,15 @@ export async function diagnoseProject(
           recordTimeout,
         ))
           findings.push(finding);
+      for (const finding of await unknownRepositoryFindings(tables, sources, parseBudget).catch(
+        recordTimeout,
+      ))
+        findings.push(finding);
     }
   }
+  for (const [path, reason] of timeouts)
+    if (!pageTimeouts.has(path))
+      findings.push({ kind: 'config-unreadable', path, reason, timedOut: true });
   const starter = configTimeout === undefined ? composingStarter(config) : undefined;
   if (elsewhere !== undefined) {
     // What this file registers itself, and what a starter used here registers, an

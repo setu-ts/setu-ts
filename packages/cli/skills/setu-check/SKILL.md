@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W012`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W013`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -498,6 +498,19 @@ What `setu check` saw:
 `<path>:<line> declares the gateway <class>, and no other file names it, so it is never served.` The
 generated ingress list takes one class per file, so a second `@Gateway` in the same file is not in
 it. `setu generate ws-route <name>` writes such a file.
+
+### setu.W013
+
+Export the table the repository name stands for from `src/database/schema.ts` and run db:generate
+and db:migrate to apply it, or fix the spelling of the name in the call. If the call is deliberate,
+silence setu.W013 in `.setu-ts/check.json`.
+
+What `setu check` saw:
+`<path>:<line> asks for the repository <name>, and the Drizzle table map has no such entry.` with
+`Known names: …` under it, and `Did you mean …?` when one is near. The map is read from one
+registration of type `'drizzle'` that sets no `name` and whose tables the check can read whole: an
+object literal in `setu.config.ts`, or the generated `databaseOptions()` of
+`src/database/client.ts`. A map the check cannot read whole is never reported against.
 
 ### setu.W009
 

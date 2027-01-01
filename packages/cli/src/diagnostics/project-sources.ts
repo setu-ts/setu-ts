@@ -18,7 +18,7 @@ const MAX_FILES = 2_000;
 const MAX_DEPTH = 16;
 
 /** The project's sources, and whether every file was read. */
-interface ProjectSources {
+export interface ProjectSources {
   readonly files: ReadonlyMap<string, string>;
   readonly complete: boolean;
 }

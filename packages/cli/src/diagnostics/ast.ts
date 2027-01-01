@@ -127,6 +127,36 @@ export function unwrapValue(node: AstNode | undefined): AstNode | undefined {
   return current;
 }
 
+/** Fields of a parsed node that hold no child nodes a scan reads. */
+const NON_NODE_FIELDS: ReadonlySet<string> = new Set([
+  'loc',
+  'start',
+  'end',
+  'leadingComments',
+  'innerComments',
+  'trailingComments',
+]);
+
+/**
+ * Visits `node` and every node inside it, depth-first in field order: each
+ * field of each node is followed when it is a node or a list of nodes. A scan
+ * that needs one shape anywhere in a file (a call, a declaration) walks with
+ * this instead of hand-rolling its own recursion. A visitor that answers
+ * `false` keeps the walk out of that node.
+ *
+ * @param node - A parsed node, a field of one, or a list field of one
+ * @param visit - Called once per node, the outermost first
+ * @since 0.15.0
+ */
+export function visitNodes(node: unknown, visit: (node: AstNode) => unknown): void {
+  if (!isNode(node) || visit(node) === false) return;
+  for (const [key, value] of Object.entries(node)) {
+    if (NON_NODE_FIELDS.has(key)) continue;
+    if (Array.isArray(value)) for (const entry of value) visitNodes(entry, visit);
+    else visitNodes(value, visit);
+  }
+}
+
 const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
   'TSAsExpression',
   'TSSatisfiesExpression',

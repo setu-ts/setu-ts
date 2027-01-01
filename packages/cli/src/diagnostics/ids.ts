@@ -36,6 +36,7 @@ export const FINDING_IDS = {
   'route-file-unlisted': 'setu.W010',
   'plugin-unsupported': 'setu.W011',
   'gateway-unlisted': 'setu.W012',
+  'unknown-repository': 'setu.W013',
 } as const;
 
 /** Looks up an identity without parsing rendered prose. */

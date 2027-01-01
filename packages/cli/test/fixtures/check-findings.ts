@@ -138,4 +138,12 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     symbol: 'FeedGateway',
     line: 4,
   },
+  {
+    kind: 'unknown-repository',
+    path: 'src/modules/orders/orders.service.ts',
+    line: 7,
+    name: 'usr',
+    known: ['orders', 'users'],
+    origin: 'schema',
+  },
 ];
