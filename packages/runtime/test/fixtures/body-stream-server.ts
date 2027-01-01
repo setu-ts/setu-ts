@@ -29,5 +29,9 @@ app.router.post('/upload', async (ctx) => {
   }
   return ctx.response.json({ total });
 });
+app.router.post('/bytes', async (ctx) =>
+  ctx.response.json({ total: (await ctx.request.bytes()).byteLength }),
+);
+app.router.post('/decline', (ctx) => ctx.response.status(413).send());
 await app.start({ port: Number(process.argv[2]), hostname: '127.0.0.1' });
 process.stdout.write('{"msg":"ready"}\n');

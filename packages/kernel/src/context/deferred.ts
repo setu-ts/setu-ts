@@ -250,21 +250,27 @@ export function wrapDeferredStream(
   }
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller): Promise<void> {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            // A consumer's cancel ends a pending read before the source's own
-            // cancel() settles: wait for it, so cleanups never run under it.
-            if (cancelling !== undefined) await cancelling.catch(() => {});
+      start(controller) {
+        void reader.closed.catch(async (error: unknown) => {
+          try {
             await once();
-            controller.close();
-          } else {
-            controller.enqueue(chunk.value);
+          } catch {
+            // Keep the source error if completion throws.
           }
-        } catch (error) {
-          await once();
           controller.error(error);
+        });
+      },
+      async pull(controller): Promise<void> {
+        const chunk = await reader.read().catch(() => undefined);
+        if (chunk === undefined) return;
+        if (chunk.done) {
+          // A consumer's cancel ends a pending read before the source's own
+          // cancel() settles: wait for it, so cleanups never run under it.
+          if (cancelling !== undefined) await cancelling.catch(() => {});
+          await once();
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
         }
       },
       async cancel(reason: unknown): Promise<void> {

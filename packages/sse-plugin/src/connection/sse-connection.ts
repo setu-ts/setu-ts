@@ -17,7 +17,7 @@ import type {
   SseMessage,
   TimerHandle,
 } from '@setu-ts/common';
-import { optionChecks } from '@setu-ts/common';
+import { optionChecks, withHttpStatusHint } from '@setu-ts/common';
 import { encodeSseComment, encodeSseMessage } from '../utils/sse-frame.ts';
 import { SSE_HWM_BYTES, SSE_MAX_BACKLOG_BYTES } from '../channels/channel-registry.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
@@ -30,6 +30,12 @@ import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 type CloseCause = 'normal' | 'backpressure' | 'error';
 
 const checks = optionChecks('sse-plugin');
+
+/** Ends the stream of a client that reads too slowly. The kernel logs it as the client's fault. */
+function slowClientError(): Error {
+  const detail = 'SSE closed for a client that reads too slowly';
+  return withHttpStatusHint(new Error(detail), { status: 408, title: 'Request Timeout', detail });
+}
 
 /**
  * Decodes a `Last-Event-ID` header value that arrived as one character per
@@ -130,11 +136,10 @@ export class SseConnection implements IConn {
     );
     this.#controller = captured;
 
-    // Set SSE response headers.
+    // No `connection` header: the server answers what the client asked for.
     ctx.response
       .header('content-type', 'text/event-stream')
       .header('cache-control', 'no-cache')
-      .header('connection', 'keep-alive')
       .header('x-accel-buffering', 'no');
 
     // Obtain the HandlerResult — the stream body is NOT consumed here.
@@ -255,7 +260,8 @@ export class SseConnection implements IConn {
     } finally {
       if (this.#controller) {
         try {
-          this.#controller.close();
+          if (cause === 'backpressure') this.#controller.error(slowClientError());
+          else this.#controller.close();
         } catch {
           // Already closed.
         }

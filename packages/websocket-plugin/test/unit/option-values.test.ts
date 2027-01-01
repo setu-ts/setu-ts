@@ -472,6 +472,36 @@ function settled(): Promise<void> {
 }
 
 describe('route handlers', () => {
+  it('reports a handler failure through the runtime when no logger is registered', async () => {
+    const records: Readonly<Record<string, unknown>>[] = [];
+    const runtime = {
+      ...createFakeRuntime(),
+      reportError: (record: Readonly<Record<string, unknown>>) => void records.push(record),
+    };
+    const ws = new WebSocketService(runtime, resolveOptions(), true);
+    ws.route('/ws', {
+      onMessage: () => {
+        throw new Error('message rejected');
+      },
+    });
+    const sink = await accept(ws);
+    sink.onOpen(createFakeTransport());
+    try {
+      sink.onMessage('hello');
+      await settled();
+      expect(records).toEqual([
+        expect.objectContaining({
+          level: 'error',
+          msg: 'websocket: handler failed',
+          path: '/ws',
+          error: expect.stringContaining('message rejected'),
+        }),
+      ]);
+    } finally {
+      ws.closeAll();
+    }
+  });
+
   it('logs a failure of onError itself, instead of leaving it nowhere', async () => {
     const logger = createFakeLogger();
     const ws = new WebSocketService(createFakeRuntime(), resolveOptions(), true, logger);

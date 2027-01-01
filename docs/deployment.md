@@ -477,6 +477,9 @@ at startup and fails in an air-gapped deployment. The same `deno install --froze
 diagnostic outside a build, on any checkout whose lockfile may be stale: it exits non-zero instead
 of changing it.
 
+To refresh a stale `deno.lock`, run `deno install` without `--frozen` at the workspace root, commit
+the new file, and rebuild the image.
+
 For an existing generated workspace, regenerate the managed Dockerfile and `.dockerignore` with
 `setu devtool enable <member>` or `setu workspace ports --reallocate`, then rebuild the image. New
 member generation also refreshes these files. For a Dockerfile maintained by hand, keep the

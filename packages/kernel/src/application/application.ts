@@ -22,6 +22,7 @@ import {
   fallbackErrorHint,
   httpStatusHintOf,
   maskUrlUserinfo,
+  fallbackErrorStatus,
   requestErrorFields,
   setUpgradeIntent,
   upgradeIntentOf,
@@ -2866,10 +2867,11 @@ class Application implements IKernelApplication {
       body,
       this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
       (error) => {
-        // The client has the status already, but the failure is the server's:
-        // the line keeps its stack.
-        this.#logSafely('error', 'Response stream failed', {
-          ...requestErrorFields(ctx, error, 500),
+        // The client has the status already, so the error's own status only says
+        // whose fault it is: a client's is a warning, a server's keeps its stack.
+        const fault = fallbackErrorStatus(error);
+        this.#logSafely(fault < 500 ? 'warn' : 'error', 'Response stream failed', {
+          ...requestErrorFields(ctx, error, fault),
           status,
         });
       },

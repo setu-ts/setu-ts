@@ -88,23 +88,26 @@ describe('DenoHttpAdapter upgrade order (M70a)', () => {
     expect(handlerOrder).toEqual(['framework-handler']);
   });
 
-  it.each([
+  // A loop: the Deno lane's test shim has no `it.each`.
+  for (const row of [
     { webSockets: true, status: 400, handled: false },
     { webSockets: false, status: 200, handled: true },
-  ])('answers a POST handshake with $status (WebSockets: $webSockets)', async (row) => {
-    const adapter = new DenoHttpAdapter({ serve: () => ({ shutdown: () => Promise.resolve() }) });
-    if (row.webSockets) adapter.setUpgradeRouter({} as WebSocketUpgradeRouter);
-    let handled = false;
-    adapter.setHandler(() => {
-      handled = true;
-      return {
-        snapshot: () => ({ status: 200, headers: new Headers(), body: null, streaming: false }),
-      } as IResponse;
+  ]) {
+    it(`answers a POST handshake with ${row.status} (WebSockets: ${row.webSockets})`, async () => {
+      const adapter = new DenoHttpAdapter({ serve: () => ({ shutdown: () => Promise.resolve() }) });
+      if (row.webSockets) adapter.setUpgradeRouter({} as WebSocketUpgradeRouter);
+      let handled = false;
+      adapter.setHandler(() => {
+        handled = true;
+        return {
+          snapshot: () => ({ status: 200, headers: new Headers(), body: null, streaming: false }),
+        } as IResponse;
+      });
+      const request = new Request(upgradeRequest(), { method: 'POST' });
+      expect((await adapter.fetch(request)).status).toBe(row.status);
+      expect(handled).toBe(row.handled);
     });
-    const request = new Request(upgradeRequest(), { method: 'POST' });
-    expect((await adapter.fetch(request)).status).toBe(row.status);
-    expect(handled).toBe(row.handled);
-  });
+  }
 
   it('reads the signal before the handler only for an upgrade', async () => {
     for (const request of [upgradeRequest(), new Request('http://localhost/')]) {

@@ -11,7 +11,7 @@
  */
 
 import type { CliCommandHandler, IApplication, IFileSystem } from '@setu-ts/common';
-import { readWorkersEnv } from '../utils/workers-env.ts';
+import { applyWorkersVariables, readWorkersEnv } from '../utils/workers-env.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -140,6 +140,11 @@ export async function withStartedApp<T>(
   // `${VAR}` expansion. A shell value wins.
   await loadProjectDotenv(deps, dir, config);
   const env = await readWorkersEnv(deps.fs, dir, deps.error);
+  // This boot runs on Node, where `RuntimePlugin` reads the process environment
+  // and ignores the `env` option, so the declared variables are assigned there:
+  // what `wrangler dev` would hand the Worker is what a plugin that resolves a
+  // secret from the environment reads here. The shell wins.
+  applyWorkersVariables(env.variables);
   const app = await awaitInterruptibly(
     () => loadApp(dir, config, deps.loadApp, purpose, env),
     deps.interrupt,

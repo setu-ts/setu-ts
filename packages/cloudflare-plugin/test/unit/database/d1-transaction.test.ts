@@ -37,16 +37,17 @@ describe('D1Adapter transactions — commit', () => {
     const { adapter } = await connected();
 
     await expect(adapter.beginTransaction({ isolation: 'serializable' })).rejects.toThrow(
-      "D1 does not support 'serializable' transaction isolation",
+      CloudflareUnsupportedError,
     );
   });
 
   it.each([
+    ['a string', 'first line\nsecond line', 'first line'],
     ['a list that holds a string', ['read committed'], 'read committed'],
     ['a symbol', Symbol('serializable'), 'serializable'],
     ['a promise', Promise.resolve('read committed'), 'read committed'],
   ])(
-    'refuses a non-string isolation (%s) by naming only its kind, never its contents',
+    'refuses a supplied isolation (%s) by naming only its kind, never its contents',
     async (_label, isolation, hidden) => {
       const { adapter } = await connected();
       let caught: unknown;
@@ -58,7 +59,7 @@ describe('D1Adapter transactions — commit', () => {
       expect(caught, _label).toBeInstanceOf(CloudflareUnsupportedError);
       const message = (caught as Error).message;
       expect(message, _label).toBe(
-        `D1 does not support ${describeValueKind(isolation)} transaction isolation. ` +
+        `D1 does not support transaction isolation. Received ${describeValueKind(isolation)}. ` +
           'Its deferred batch transaction has no isolation-level surface.',
       );
       // The value's contents stay out of the message.

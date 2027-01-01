@@ -12,6 +12,7 @@
  * @since 0.15.0
  */
 
+import { withHttpStatusHint } from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /** The largest message a queue producer accepts, in bytes. */
@@ -41,9 +42,12 @@ export function oversizedMessageError(
   }
   if (typeof text !== 'string') return undefined;
   if (new TextEncoder().encode(text).byteLength <= QUEUE_MAX_MESSAGE_BYTES) return undefined;
-  return new CloudflareUnsupportedError(
-    `the message is larger than the ${QUEUE_MAX_MESSAGE_BYTES} bytes ` +
-      '(128 KB) a queue message takes. Send a smaller message.',
-    { cause: failure },
-  );
+  const detail =
+    `The message exceeds the ${QUEUE_MAX_MESSAGE_BYTES} bytes ` +
+    '(128 KB) a queue message takes. Send a smaller message.';
+  return withHttpStatusHint(new CloudflareUnsupportedError(detail, { cause: failure }), {
+    status: 400,
+    title: 'Bad Request',
+    detail,
+  });
 }

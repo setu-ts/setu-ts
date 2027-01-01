@@ -7,6 +7,7 @@
 import { lstat, mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
+import { httpStatusHintOf } from '@setu-ts/common';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { LocalStorageProvider } from '../../src/providers/local-provider.ts';
 
@@ -254,6 +255,45 @@ describe('LocalStorageProvider', () => {
     await expect(provider.exists('../escape')).rejects.toThrow(
       "a key has a '.' or '..' path segment",
     );
+  });
+
+  it('a key with a NUL character is refused with 400 before any write', async () => {
+    const { fs, store } = makeFakeFs();
+    const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
+    await provider.connect();
+    for (const operation of [
+      () => provider.put('a\0b', new Uint8Array([1])),
+      () => provider.get('a\0b'),
+      () => provider.exists('a\0b'),
+    ]) {
+      const error = await operation().then(
+        () => undefined,
+        (raised: unknown) => raised as Error,
+      );
+      expect(httpStatusHintOf(error)?.status).toBe(400);
+      expect(error!.message).not.toContain('\0');
+    }
+    expect(store.size).toBe(0);
+  });
+
+  it('a key with a part past the 255-byte name limit is refused with 400', async () => {
+    const { fs, store } = makeFakeFs();
+    const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
+    await provider.connect();
+    const limit = 'x'.repeat(255);
+    // A part of exactly the limit is storable.
+    await provider.put(limit, new Uint8Array([1]));
+    expect(await provider.exists(limit)).toBe(true);
+    for (const key of ['x'.repeat(256), `part/${'x'.repeat(256)}`]) {
+      const error = await provider.put(key, new Uint8Array([1])).then(
+        () => undefined,
+        (raised: unknown) => raised as Error,
+      );
+      expect(httpStatusHintOf(error)?.status).toBe(400);
+      expect(error!.message).not.toContain(key);
+      await expect(provider.get(key)).rejects.toMatchObject({});
+      expect(store.has(`/root/${key}`)).toBe(false);
+    }
   });
 
   it('put → get with rootDir="./" uses relative path', async () => {

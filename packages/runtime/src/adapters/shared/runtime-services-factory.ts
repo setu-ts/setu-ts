@@ -103,7 +103,7 @@ export interface CreateRuntimeServicesOptions {
    *
    * @since 0.2.0
    */
-  readonly env?: Readonly<Record<string, unknown>>;
+  readonly env?: object;
   /**
    * The platform's `waitUntil` on Cloudflare Workers, from `import { waitUntil }
    * from 'cloudflare:workers'`; becomes {@linkcode IRuntimeServices.waitUntil}.

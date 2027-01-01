@@ -33,6 +33,7 @@ import {
   upgradeIntentOf,
 } from '@setu-ts/common';
 import {
+  bodyReceived,
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
@@ -531,15 +532,19 @@ export function destroyOnSourceError(
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>(
     {
+      start(controller) {
+        void reader.closed
+          .catch(async () => {
+            // Let a read that already received bytes hand them on.
+            await Promise.resolve();
+            destroy();
+            controller.close();
+          })
+          .catch(() => {});
+      },
       async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
-        try {
-          next = await reader.read();
-        } catch {
-          destroy();
-          controller.close();
-          return;
-        }
+        const next = await reader.read().catch(() => undefined);
+        if (next === undefined) return;
         if (next.done) controller.close();
         else controller.enqueue(next.value);
       },
@@ -965,8 +970,20 @@ export class NodeHttpServerHandle {
 
     const snapshot = frameworkResponse.snapshot();
     const outgoing = env?.outgoing;
-    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
     const incoming = env?.incoming;
+    if (
+      snapshot.status === 413 &&
+      incoming !== undefined &&
+      !isHttp2Stream(incoming) &&
+      request.bodyUsed &&
+      !bodyReceived(frameworkRequest)
+    ) {
+      const response = this.#writeResponse(frameworkRequest, snapshot, outgoing);
+      response.headers.set('connection', 'close');
+      return response;
+    }
+
+    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
     if (this.#draining && outgoing !== undefined && incoming !== undefined) {
       const closes = isHttp2Stream(incoming)
         ? false

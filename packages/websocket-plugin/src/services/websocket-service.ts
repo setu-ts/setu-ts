@@ -953,14 +953,22 @@ export class WebSocketService implements IWebSocketService {
       source: Pick<HandlerFailure, 'event' | 'fromSocket'> = {},
     ): void => {
       if (handlers.onError === undefined) {
-        logHandlerFailure(this.#logger, { ...source, error: err, connection: target });
+        logHandlerFailure(this.#logger, this.#runtime, {
+          ...source,
+          error: err,
+          connection: target,
+        });
         return;
       }
       const error = toError(err);
       observeCallback(
         () => handlers.onError?.(target, error),
         (failure: unknown) =>
-          logHandlerFailure(this.#logger, { ...source, error: failure, connection: target }),
+          logHandlerFailure(this.#logger, this.#runtime, {
+            ...source,
+            error: failure,
+            connection: target,
+          }),
       );
     };
 

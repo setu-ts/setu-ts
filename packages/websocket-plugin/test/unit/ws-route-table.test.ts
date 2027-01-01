@@ -64,6 +64,26 @@ describe('WsRouteTable', () => {
     expect(() => table.add(encodeURI('/ws/日本/ü'), {})).toThrow(/already registered/);
   });
 
+  it.each([
+    ['/ws/日本 x', '/ws/%E6%97%A5%E6%9C%AC%20x'],
+    ['/ws/ü', '/ws/%c3%bc'],
+    ['/ws/%c3%bc', '/ws/%C3%BC'],
+    ['/ws/a^b', '/ws/a%5Eb'],
+  ])('matches a route registered as %s when requested as %s', (registered, requested) => {
+    const table = new WsRouteTable();
+    table.add(registered, {});
+    const match = table.match(upgradeRequest(`http://localhost${requested}`));
+    expect(match?.matched === true && match.route.path).toBe(registered);
+  });
+
+  it('keeps distinct exact spellings when both are registered', () => {
+    const table = new WsRouteTable();
+    table.add('/ws/%C3%BC', {});
+    table.add('/ws/%c3%bc', {});
+    const match = table.match(upgradeRequest('http://localhost/ws/%c3%bc'));
+    expect(match?.matched === true && match.route.path).toBe('/ws/%c3%bc');
+  });
+
   it('ignores the query string when matching', () => {
     const table = new WsRouteTable();
     table.add('/ws/chat', {});

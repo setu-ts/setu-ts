@@ -238,6 +238,7 @@ describe('sendStaticFile', () => {
     );
     expect(c.status).toBe(200);
     expect(c.headers.get('etag')).toBeNull();
+    expect(c.headers.get('accept-ranges')).toBeNull();
     expect(c.headers.get('content-encoding')).toBeNull();
     expect(c.body?.length).toBe(20);
   });

@@ -28,6 +28,9 @@ import { assertByteRange, resolveRangeEnd } from '../services/storage-range.ts';
 
 const checks = optionChecks('storage-plugin');
 
+/** The longest single name a local filesystem stores: 255 bytes (NAME_MAX). */
+const MAX_LOCAL_PART_BYTES = 255;
+
 /** Reads the local provider's root directory. @since 0.15.0 */
 export function readLocalRoot(options?: LocalStorageProviderOptions): string {
   const config = checks.object('options', options);
@@ -40,9 +43,10 @@ export function readLocalRoot(options?: LocalStorageProviderOptions): string {
  * Paths are contained under `runtime.fs` root — `..` escape is prevented by
  * joining through `runtime.fs.realPath` (when available) or lexical normalization.
  *
- * Every key is refused when the shared service rule rejects it, or when it has
- * an empty path part (`a/`, `/a`, `a//b`): the join would silently drop the
- * empty part, so the stored location would not be the key the caller wrote.
+ * Every key is refused when the shared service rule rejects it, when it has
+ * an empty path part (`a/`, `/a`, `a//b`), when it contains a NUL character,
+ * or when a part of it is longer than 255 bytes: none of these names a file a
+ * local filesystem can store at the key the caller wrote.
  *
  * Downloads stream through `runtime.fs.readStream` when it exists, and
  * degrade to one buffered read when it does not. A path that is missing, is a
@@ -195,8 +199,10 @@ export class LocalStorageProvider implements StorageProvider {
    * every provider. On top of it, a key with an empty path part is refused:
    * `/` names the root directory itself, and in `a/` or `a//b` the join would
    * silently drop the empty part, so the stored location would not be the key
-   * the caller wrote. The message does not quote the key: it is caller input,
-   * and a refusal is logged.
+   * the caller wrote. A key with a NUL character, or with a part past the
+   * filesystem's 255-byte name limit, is refused for the same reason: no
+   * local operation can store it. The message does not quote the key: it is
+   * caller input, and a refusal is logged.
    *
    * @param path - The object key
    * @returns An `Error` with a `400` status hint, or `undefined`
@@ -204,6 +210,26 @@ export class LocalStorageProvider implements StorageProvider {
   #keyRefusal(path: string): Error | undefined {
     const shared = storageKeyRefusal(path);
     if (shared !== undefined) return shared;
+    if (path.includes('\0')) {
+      return withHttpStatusHint(new Error('storage-plugin: a local key contains a NUL character'), {
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A key in local storage may not contain a NUL character.',
+      });
+    }
+    const tooLong = path
+      .split('/')
+      .some((part) => new TextEncoder().encode(part).length > MAX_LOCAL_PART_BYTES);
+    if (tooLong) {
+      return withHttpStatusHint(
+        new Error('storage-plugin: a local key has a part longer than 255 bytes'),
+        {
+          status: 400,
+          title: 'Bad Request',
+          detail: 'A part of a key in local storage may not exceed 255 bytes.',
+        },
+      );
+    }
     if (!/^\/|\/$|\/\//.test(path)) return undefined;
     return withHttpStatusHint(
       new Error('storage-plugin: a local key names a path with an empty part'),
@@ -414,7 +440,6 @@ export class LocalStorageProvider implements StorageProvider {
   ): Promise<void> {
     const refusal = this.#keyRefusal(path);
     if (refusal !== undefined) throw refusal;
-    if (path.includes('\\')) throw new Error('Local storage keys must use forward slashes');
     assertStreamOptions(options);
     const fs = this.#fs;
     if (!fs || !fs.writeStream || !fs.rename) {

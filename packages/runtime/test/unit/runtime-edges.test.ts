@@ -294,6 +294,44 @@ describe('failed response stream (V13-256)', () => {
     expect(destroyed).toBe(1);
   });
 
+  it('ends a response whose source fails before the writer reads again', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    let ended = false;
+    const response = destroyOnSourceError(body, () => {
+      ended = true;
+    });
+    const reader = response.getReader();
+    source.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    source.error(new Error('SSE closed for a client that reads too slowly'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ended).toBe(true);
+  });
+
+  it('Bun: ends a response whose source fails before the writer reads again', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    let ended = false;
+    const response = abortSilentlyOnSourceError(body, () => {
+      ended = true;
+    });
+    const reader = response.getReader();
+    source.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    source.error(new Error('SSE closed for a client that reads too slowly'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ended).toBe(true);
+  });
+
   it('Bun: errors the body with undefined, which Bun does not print', async () => {
     const reader = abortSilentlyOnSourceError(failingStream()).getReader();
     await reader.read();

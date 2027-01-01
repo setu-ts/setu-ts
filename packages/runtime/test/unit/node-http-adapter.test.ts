@@ -17,6 +17,25 @@ import type { ServerHandle } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestContext } from '@setu-ts/testing';
 
+describe('Node body refusal response', () => {
+  it('closes only an HTTP/1 connection whose body read was refused', async () => {
+    const handle = new NodeHttpServerHandle(undefined, { maxBodyBytes: 1 });
+    handle.setHandler(async (request) => {
+      await request.bytes().catch(() => undefined);
+      return createTestContext().response.status(413);
+    });
+    const fetch = handle.createFetchHandler();
+    const post = (body: string) => new Request('http://localhost/', { method: 'POST', body });
+    const http1 = { incoming: {} };
+    const http2 = { incoming: { stream: {} } };
+
+    expect((await fetch(post('ab'), http1)).headers.get('connection')).toBe('close');
+    expect((await fetch(post('ab'), http2)).headers.has('connection')).toBe(false);
+    expect((await fetch(post('ab'))).headers.has('connection')).toBe(false);
+    expect((await fetch(post('a'), http1)).headers.has('connection')).toBe(false);
+  });
+});
+
 describe('Node socket peer', () => {
   it('reads incoming.socket.remoteAddress and tolerates absent env members', async () => {
     const handle = new NodeHttpServerHandle();

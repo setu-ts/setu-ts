@@ -7,7 +7,7 @@
  * @since 0.15.0
  */
 
-import type { ILogger, IWebSocketConnection } from '@setu-ts/common';
+import type { ILogger, IRuntimeServices, IWebSocketConnection } from '@setu-ts/common';
 import {
   describeError,
   fallbackErrorStatus,
@@ -50,36 +50,45 @@ export interface HandlerFailure {
  * and stack can quote it, as they can for an HTTP error.
  *
  * @param logger - The application's logger, when one is registered
+ * @param runtime - The fallback sink for warnings and errors
  * @param failure - What failed, and where
  * @since 0.15.0
  */
-export function logHandlerFailure(logger: ILogger | undefined, failure: HandlerFailure): void {
-  if (logger === undefined) return;
+export function logHandlerFailure(
+  logger: ILogger | undefined,
+  runtime: IRuntimeServices,
+  failure: HandlerFailure,
+): void {
   const { error, connection, event } = failure;
   try {
     const where = {
-      path: connection.path,
-      ...(event === undefined ? {} : { event: event.slice(0, MAX_LOGGED_EVENT_LENGTH) }),
+      path: maskUrlUserinfo(connection.path),
+      ...(event === undefined
+        ? {}
+        : { event: maskUrlUserinfo(event).slice(0, MAX_LOGGED_EVENT_LENGTH) }),
     };
     if (failure.fromSocket === true) {
-      logger.debug('websocket: socket error', { ...where, error: describeError(error) });
+      logger?.debug('websocket: socket error', { ...where, error: describeError(error) });
       return;
     }
     const notOpen = error instanceof ConnectionNotOpenError;
     if (notOpen && error.isFor(connection)) {
-      logger.debug('websocket: the client left before a handler finished', where);
+      logger?.debug('websocket: the client left before a handler finished', where);
       return;
     }
-    if (notOpen || fallbackErrorStatus(error) < 500) {
-      logger.warn('websocket: handler failed', { ...where, error: describeError(error) });
-      return;
-    }
-    const { stack } = serializeError(error);
-    logger.error('websocket: handler failed', {
+    const level = notOpen || fallbackErrorStatus(error) < 500 ? 'warn' : 'error';
+    const { stack } = level === 'error' ? serializeError(error) : {};
+    const msg = 'websocket: handler failed';
+    const fields = {
       ...where,
       error: describeError(error),
       ...(stack === undefined ? {} : { stack: maskUrlUserinfo(stack) }),
-    });
+    };
+    if (logger !== undefined) {
+      logger[level](msg, fields);
+    } else {
+      runtime.reportError?.({ ...fields, level, msg });
+    }
   } catch {
     // A logger that throws must not break the socket's event dispatch.
   }
