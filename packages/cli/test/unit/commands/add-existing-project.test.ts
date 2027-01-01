@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { runCli } from '../../../src/cli.ts';
 import { cliProject, type CliProject } from '../../fixtures/cli-project.ts';
 
 const put = (project: CliProject, path: string, text: string): Promise<void> =>
@@ -71,6 +72,81 @@ describe('setu add on a project that already has the files', () => {
       expect((await cliProject('--template', template)).read('setu.config.ts')).toContain(
         "title: 'shop'",
       );
+  });
+
+  it.each([[[]], [['health']]] as const)(
+    'writes CDN assets when adding OpenAPI to Workers with %j',
+    async (other) => {
+      const project = await cliProject('--runtime', 'cloudflare-workers');
+      expect(await project.run('add', 'openapi', ...other), project.output()).toBe(0);
+      const config = project.read('setu.config.ts');
+      expect(config).toContain("OpenApiPlugin({ title: 'shop', swagger: { assets: 'cdn' } })");
+      const writes = project.fs.projectWrites.length;
+      expect(await project.run('add', 'openapi', ...other), project.output()).toBe(0);
+      expect(project.read('setu.config.ts')).toBe(config);
+      expect(project.fs.projectWrites).toHaveLength(writes);
+    },
+  );
+
+  it('keeps an existing Workers registration and says which option it needs', async () => {
+    const project = await cliProject('--runtime', 'cloudflare-workers');
+    expect(await project.run('add', 'openapi'), project.output()).toBe(0);
+    const path = 'setu.config.ts';
+    const source = project
+      .read(path)
+      .replace("title: 'shop', swagger: { assets: 'cdn' }", "title: 'My API'");
+    await put(project, path, source);
+    const writes = project.fs.projectWrites.length;
+    expect(await project.run('add', 'openapi'), project.output()).toBe(0);
+    expect(project.read(path)).toBe(source);
+    expect(project.output()).toContain("set swagger.assets to 'cdn' for Workers");
+    expect(project.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it.each(['node', 'deno', 'bun'])('keeps the registration text on %s', async (platform) => {
+    const project = await cliProject('--runtime', platform);
+    expect(await project.run('add', 'openapi'), project.output()).toBe(0);
+    expect(
+      project
+        .read('setu.config.ts')
+        .split('\n')
+        .find((line) => line.includes('OpenApiPlugin(')),
+    ).toBe("      OpenApiPlugin({ title: 'shop' }),");
+  });
+
+  it.each(['rest', 'class-based', 'microservice', 'full-stack'])(
+    'configures CDN assets in the Workers %s template',
+    async (template) => {
+      const project = await cliProject('--runtime', 'cloudflare-workers', '--template', template);
+      expect(project.read('setu.config.ts')).toContain("swagger: { assets: 'cdn' }");
+    },
+  );
+
+  it('keeps the standard registration when adding OpenAPI to a Node workspace member', async () => {
+    const project = await cliProject('--runtime', 'node', '--workspace');
+    expect(
+      await project.run('generate', 'app', 'billing', '--template', 'rest'),
+      project.output(),
+    ).toBe(0);
+    const path = 'apps/billing/setu.config.ts';
+    const config = project.read(path);
+    const source = config
+      .replace(/^import \{ OpenApiPlugin \}.*\n/m, '')
+      .replace(/^[ \t]*OpenApiPlugin\([\s\S]+?\),\n/m, '');
+    expect(source).not.toContain('OpenApiPlugin');
+    await put(project, path, source);
+    const output: string[] = [];
+    expect(
+      await runCli(['add', 'openapi'], {
+        fs: project.fs,
+        cwd: '/work/shop/apps/billing',
+        now: () => 0,
+        log: (line) => output.push(line),
+        error: (line) => output.push(line),
+      }),
+      output.join('\n'),
+    ).toBe(0);
+    expect(project.read(path)).toContain("OpenApiPlugin({ title: 'billing' })");
   });
 
   it('adds the missing service to an existing Compose file', async () => {

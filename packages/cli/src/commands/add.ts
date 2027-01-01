@@ -697,6 +697,8 @@ const AGENT_RUNS_IMPORT: readonly LocalImport[] = [
   { symbols: [AGENT_RUNS_FACTORY], from: `./${AGENT_RUNS_MODULE_PATH}` },
 ];
 
+const WORKERS_OPENAPI_SWAGGER = "{ assets: 'cdn' }";
+
 /** The concrete registration to show when configuration belongs to the application. */
 function registrationLine(
   bare: string,
@@ -708,6 +710,8 @@ function registrationLine(
   // printed is the text this command writes where it can.
   if (runtime !== undefined && (bare === 'http-security-plugin' || bare === 'config-plugin'))
     return backendCallRegistration(bare, '', runtime);
+  if (bare === 'openapi-plugin' && runtime === 'cloudflare-workers')
+    return `OpenApiPlugin({ swagger: ${WORKERS_OPENAPI_SWAGGER} })`;
   if (bare === 'validation-plugin') return VALIDATION_CALL;
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
@@ -1688,6 +1692,19 @@ function printWiringNote(
     factory !== undefined &&
     factoryCallsProvider(source, bare, factory)
   ) {
+    if (bare === 'openapi-plugin' && runtime === 'cloudflare-workers') {
+      const configured = providerCallArguments(source, bare, factory).some((args) => {
+        const swagger = starterLiteralEntries(args)?.find(([key]) => key === 'swagger')?.[1];
+        return (
+          swagger === 'false' ||
+          (swagger !== undefined &&
+            starterLiteralEntries(swagger)?.some(([key]) => key === 'assets') === true)
+        );
+      });
+      if (!configured)
+        log(`  In the existing ${factory} call, set swagger.assets to 'cdn' for Workers.`);
+      return;
+    }
     // The options this command would give the call. Beside agent-runs the run
     // wants the transactional write: the comparison and the printed call use the
     // transactional call's arguments, never the bare call a definition with
@@ -4061,6 +4078,7 @@ const WORKERS_COMPLETE_CALLS: ReadonlySet<string> = new Set([
   'di-plugin',
   'feature-flags-plugin',
   'validation-plugin',
+  'openapi-plugin',
 ]);
 
 /**
@@ -6452,7 +6470,7 @@ async function addOne(
                 : bare === 'agent-runs-plugin' && databaseRegistered
                   ? AGENT_RUNS_CALL
                   : bare === 'openapi-plugin'
-                    ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
+                    ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}'${runtime === 'cloudflare-workers' ? `, swagger: ${WORKERS_OPENAPI_SWAGGER}` : ''} })`
                     : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
@@ -7868,6 +7886,7 @@ async function addOne(
         signedValuesRequested &&
         wiringFactSource === 'none' &&
         composingStarter(configSource) !== undefined) ||
+      (bare === 'openapi-plugin' && runtime === 'cloudflare-workers') ||
       (backendLine === undefined && armGiven)
     ) {
       if (transactionalNote) {
