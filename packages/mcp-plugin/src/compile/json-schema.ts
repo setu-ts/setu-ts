@@ -24,6 +24,18 @@ export function toJsonSchema(schema: unknown, io: 'input' | 'output'): JsonSchem
       unrepresentable: 'throw',
     });
     if (!isRecord(result)) throw new Error('Invalid JSON Schema');
+    // Zod puts a named root in $defs and points to it from the top level.
+    // Keep those definitions available for references inside the object.
+    const ref = typeof result.$ref === 'string' ? /^#\/\$defs\/([^/]+)$/.exec(result.$ref) : null;
+    if (ref !== null && isRecord(result.$defs)) {
+      const key = decodeURIComponent(ref[1]!).replaceAll('~1', '/').replaceAll('~0', '~');
+      const root = Object.hasOwn(result.$defs, key) ? result.$defs[key] : undefined;
+      if (isRecord(root)) {
+        const document = { ...result };
+        delete document.$ref;
+        return { ...root, ...document };
+      }
+    }
     return result;
   } catch {
     throw new McpPluginConfigurationError('MCP could not convert the route schema.');

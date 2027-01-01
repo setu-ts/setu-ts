@@ -422,3 +422,19 @@ describe('tool compiler', () => {
     expect(() => compileTools([declaration], [route])).toThrow('boom');
   });
 });
+
+it('exposes a named Zod root while retaining the definitions its fields use', () => {
+  const child = z.object({ id: z.string() }).meta({ id: 'ChildToolRecord' });
+  const record = z.object({ child }).meta({ id: 'ParentToolRecord' });
+  expect(toJsonSchema(record, 'output')).toMatchObject({
+    type: 'object',
+    properties: { child: { $ref: '#/$defs/ChildToolRecord' } },
+    $defs: { ChildToolRecord: { type: 'object' } },
+  });
+});
+
+it('leaves a schema with an external reference for the object check to refuse', () => {
+  const remote = { toJSONSchema: () => ({ $ref: 'https://example.test/schema' }) };
+  expect(toJsonSchema(remote, 'input')).toEqual({ $ref: 'https://example.test/schema' });
+  expect(() => mergeInput('/', new Map([['body', remote]]))).toThrow('must be an object');
+});
