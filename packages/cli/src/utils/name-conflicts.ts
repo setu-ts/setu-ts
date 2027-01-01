@@ -110,7 +110,7 @@ export interface NameConflict {
  * @param artifacts - Artifact names already present, by schematic name
  * @param modules - Domain module names already present
  * @param module - Feature scope, when the supplied artifacts are module-local
- * @param withPage - Whether this `module` run writes a page at `/<name>`
+ * @param withPage - Whether this `module` run writes pages at and below `/<name>`
  * @returns The conflict, or `undefined` when the name is free
  */
 export function findNameConflict(

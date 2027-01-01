@@ -441,16 +441,54 @@ describe('setu add database --type drizzle writes the database files', () => {
     expect(second.out.text().split('Next:\n')[1]).not.toContain('pg');
   });
 
-  it('rule 4: writes none of the files when a file under src/ registers the database', async () => {
+  it.each([
+    [
+      'by name',
+      "import { DatabasePlugin } from '@setu-ts/database-plugin';\nexport const database = DatabasePlugin();\n",
+    ],
+    [
+      'through a namespace',
+      "import * as db from '@setu-ts/database-plugin';\nexport const database = db.DatabasePlugin();\n",
+    ],
+  ])(
+    'rule 4: writes none of the files when a file under src/ registers the database %s',
+    async (_how, source) => {
+      const h = await project('--template', 'rest');
+      await h.write('src/plugins/database.ts', source);
+      expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+      expect(h.read('setu.config.ts')).not.toContain('DatabasePlugin');
+      expect(await h.has(DATABASE_CLIENT_PATH)).toBe(false);
+      expect(h.out.text()).toContain(
+        'A file under src/ already names DatabasePlugin, so this run wrote no registration and no src/database/ files.',
+      );
+      expect(h.out.text()).not.toContain('In setu.config.ts: DatabasePlugin');
+      expect(h.out.text()).toContain('npm install pg');
+      expect(h.out.text()).toContain('create it using');
+    },
+  );
+
+  it('rule 4: a mention in a comment under src/ does not stop the files (control)', async () => {
     const h = await project('--template', 'rest');
     await h.write(
-      'src/plugins/database.ts',
-      "import { DatabasePlugin } from '@setu-ts/database-plugin';\nexport const database = DatabasePlugin();\n",
+      'src/notes.ts',
+      '// DatabasePlugin() is registered in setu.config.ts\nexport {};\n',
     );
     expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
-    expect(h.read('setu.config.ts')).not.toContain('DatabasePlugin');
-    expect(h.out.text()).toContain('npm install pg');
-    expect(h.out.text()).toContain('create it using');
+    expect(await h.has(DATABASE_CLIENT_PATH)).toBe(true);
+    expect(h.out.text()).not.toContain('A file under src/ already names');
+  });
+
+  it('rule 4: writes none of the files when a file under src/ cannot be read', async () => {
+    const h = await project('--template', 'rest');
+    await h.write('src/blocked.ts', 'export {};\n');
+    const read = h.fs.readFile.bind(h.fs);
+    h.fs.readFile = (path) =>
+      String(path).endsWith('src/blocked.ts')
+        ? Promise.reject(new Error('EACCES: permission denied'))
+        : read(path);
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(await h.has(DATABASE_CLIENT_PATH)).toBe(false);
+    expect(h.out.text()).toContain('In setu.config.ts: DatabasePlugin');
   });
 
   it('names the schema as read, not as a file to create, once it is written', async () => {
@@ -506,6 +544,9 @@ describe('setu add database --type drizzle writes the database files', () => {
       "In setu.config.ts: DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } })",
     );
     expect(other.out.text()).toContain('left drizzle.config.ts unchanged: already present.');
+    expect(other.out.text()).toContain(
+      'Schema migrations read the schema drizzle.config.ts names. ',
+    );
   });
 
   it('rule 8: a second run changes nothing and prints no registration to add (control: the first does)', async () => {

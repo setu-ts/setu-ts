@@ -404,6 +404,20 @@ describe('setu add backend guidance', () => {
     expect(next).not.toContain('@libsql/client');
   });
 
+  it('asks for the driver in a batch when the manifest only mentions its name', async () => {
+    const p = await project();
+    const manifest = JSON.parse(p.read('package.json')) as Record<string, unknown>;
+    await p.fs.writeFile(
+      '/work/shop/package.json',
+      new TextEncoder().encode(JSON.stringify({ ...manifest, keywords: ['pg'] }, null, 2)),
+    );
+    expect(
+      await p.run(['add', 'vector-store', 'cache', '--adapter', 'pgvector']),
+      p.err.text(),
+    ).toBe(0);
+    expect(p.out.text().split('Next:\n')[1]).toMatch(/npm install .*\bpg\b/);
+  });
+
   it('says when an existing drizzle.config.ts is kept, and when its dialect differs', async () => {
     const p = await project();
     expect(

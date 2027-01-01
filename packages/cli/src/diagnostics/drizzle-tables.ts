@@ -195,11 +195,13 @@ export async function drizzleTables(
   const starterLocals = new Set<string>();
   const optionsFactories = new Set<string>();
   for (const binding of valueImports(parsed.program)) {
-    // A project file outside src/ is not read, and may register a second database; app/
-    // holds the full-stack template's pages and their context keys.
+    // A project file outside src/ is not read, and may register a second database. The
+    // full-stack template's context keys do not.
     if (
       binding.specifier.startsWith('.') &&
-      !resolveCandidates('', binding.specifier).some((path) => /^(?:src|app)\//.test(path))
+      !resolveCandidates('', binding.specifier).some(
+        (path) => path.startsWith('src/') || path === 'app/server/context-keys.server.ts',
+      )
     )
       return UNKNOWN;
     const pkg = packageOf(binding.specifier);

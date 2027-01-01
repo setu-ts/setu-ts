@@ -487,6 +487,13 @@ describe('the unknown-repository finding', () => {
       }),
     ],
     [
+      'rule 2: a config that imports a file of its own under app/',
+      projectOf({
+        config: `import { reports } from './app/server/reports.server.ts';\n${MAP_CONFIG}`,
+        files: { 'src/orders.service.ts': CALL_FILE },
+      }),
+    ],
+    [
       'rule 2: a map in the configuration beside a client module that sets up a database',
       mapProject({}, { [DATABASE_CLIENT_PATH]: CLIENT_TEXT }),
     ],

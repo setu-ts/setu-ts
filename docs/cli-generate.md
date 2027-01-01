@@ -318,7 +318,7 @@ full file extensions, and define aliases in `deno.json`. Run it from inside the 
   `routes/_app/<name>.$id.edit` on the edit page; the generated actions name their key in a comment.
   Any signed-in user may delete, as on the generated `DELETE /api/<name>/:id` route. To take
   deleting out, remove the delete form, the `action`, and the `useActionData` result with its alert
-  from `<name>.$id._index.tsx`.
+  from `<name>.$id._index.tsx`, then the imports and variables the linter reports as unused.
 - `requireSignedIn` is create-only. An anonymous GET, or an unsafe request from a session that has
   not signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs. A
   client outside the browser signs in.

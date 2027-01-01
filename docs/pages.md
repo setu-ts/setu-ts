@@ -44,7 +44,7 @@ export const deletePolicy: PagePolicy = {
 With the template's placeholder sign-in it refuses everyone.
 
 To take deleting out, edit `<name>.$id._index.tsx`: remove the delete form, the `action`, and the
-`useActionData` result with its alert.
+`useActionData` result with its alert, then the imports and variables the linter reports as unused.
 
 ## Forms: an action and `pageAction`
 

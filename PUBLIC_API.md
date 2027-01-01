@@ -16138,14 +16138,14 @@ export function schematic(
 `DerivedNames` carries `raw`, `kebab`, `camel`, `pascal`, and `screaming`. `SchematicOptions`
 carries the target `runtime`, the detected `plugins` set, `now()` — an injected clock, so
 timestamped output stays deterministic — and `modules?`, the domain modules already present under
-`src/modules/`. Optional `page?` selects a full-stack page with loader, action and CSRF form; `api?`
-adds its API controller and requires `page: true`. Both options require functional full-stack
-generation. With `--module`, it also carries `targetModule?` — the admitted feature module receiving
-a `service`, `controller`, `route` or `schema` — and `moduleArtifacts?`, the registrars already
-present inside that module (the per-module counterpart of `artifacts?`), which the `route` and
-`controller` schematics read to regenerate the module's `index.ts`. Schematics perform no I/O; the
-command layer gathers the project state they need and writes what they return, which is what makes
-`--dry-run` exact.
+`src/modules/`. Optional `page?` selects the full-stack list, record and edit pages, with loaders,
+actions and CSRF forms; `api?` adds its API controller and requires `page: true`. Both options
+require functional full-stack generation. With `--module`, it also carries `targetModule?` — the
+admitted feature module receiving a `service`, `controller`, `route` or `schema` — and
+`moduleArtifacts?`, the registrars already present inside that module (the per-module counterpart of
+`artifacts?`), which the `route` and `controller` schematics read to regenerate the module's
+`index.ts`. Schematics perform no I/O; the command layer gathers the project state they need and
+writes what they return, which is what makes `--dry-run` exact.
 
 `modules` is optional so that a harness written before it existed still compiles; `setu generate`
 always supplies it. `targetModule` and `moduleArtifacts` are optional for the same
