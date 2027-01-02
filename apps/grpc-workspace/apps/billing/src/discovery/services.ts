@@ -43,6 +43,12 @@ export const SERVICE_ENDPOINTS = {
   ],
 };
 
+/** The options of the static provider, which a local member uses. */
+interface StaticDiscovery {
+  readonly provider: 'static';
+  readonly services: typeof SERVICE_ENDPOINTS;
+}
+
 /** The options of the DNS provider, which a deployed member uses. */
 interface DnsDiscovery {
   readonly provider: 'dns';
@@ -63,8 +69,7 @@ interface DnsDiscovery {
  *
  * @returns The options object
  */
-export function discoveryOptions():
-  { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS } | DnsDiscovery {
+export function discoveryOptions(): StaticDiscovery | DnsDiscovery {
   if (process.env.SETU_DISCOVERY === 'dns') {
     const namespace = process.env.POD_NAMESPACE ?? '';
     if (namespace === '') {
