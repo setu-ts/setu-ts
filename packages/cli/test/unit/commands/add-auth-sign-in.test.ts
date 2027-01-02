@@ -929,6 +929,12 @@ export const orders = (ctx: IRequestContext) =>
       "/* People\n*/ export const people = pgTable(`users`, { id: text('id') });\n",
       '',
     ],
+    [
+      'a typed name and its',
+      "export const people = pgTable('users' as const, { id: text('id') });\n",
+      '',
+    ],
+    ['an optional call and its', "export const people = pgTable?.('users', {});\n", ''],
   ])('a schema that already has users through %s table refuses', async (_, schema, people) => {
     const h = await accepted();
     const head = "import { pgTable, text } from 'drizzle-orm/pg-core';\n";
@@ -964,6 +970,20 @@ export const orders = (ctx: IRequestContext) =>
     const writes = h.fs.projectWrites.length;
     expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
     expect(h.err.text()).toContain('  setu.config.ts');
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it.each([
+    ['cannot be parsed', "export const people = pgTable('people', {;\n"],
+    ['is past the parse budget', `/* ${'x'.repeat(900_000)} */\n`],
+  ])('a file with tables that %s refuses, and nothing is written', async (_, text) => {
+    const h = await accepted();
+    const big = text.length > 1000;
+    for (let index = 0; index < (big ? 19 : 1); index += 1)
+      await h.write(`src/tables/t${index}.ts`, `// pgTable\n${text}`);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toMatch(/Cannot read src\/tables\/t\d+\.ts to look for a users table/);
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 

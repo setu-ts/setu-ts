@@ -138,7 +138,7 @@ It refuses, writing nothing, and names the file or the missing step, when:
 - `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
 - `setu.config.ts` already registers auth, already has a policy for the login page, may get
   `pagePolicies` through a spread, or has a shape the command cannot edit
-- the project already has a `users` table
+- the project already has a `users` table, or a file with Drizzle tables cannot be read
 - `src/modules/account/` or `src/database/user-table.ts` already exists
 - one of the pages and guards, or `src/modules/index.ts`, no longer holds what the CLI wrote: the
   run names them and links the by-hand guide

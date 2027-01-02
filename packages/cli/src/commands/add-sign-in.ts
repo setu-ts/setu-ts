@@ -57,6 +57,7 @@ import {
   isNode,
   nodeList,
   stringLiteral,
+  unwrapValue,
   visitNodes,
   type AstNode,
 } from '../diagnostics/ast.ts';
@@ -349,11 +350,18 @@ export async function runAddSignIn(
   const tables = await schemaTableNames(sources, createConfigParseBudget());
   const usersTable =
     tables.known && tables.names.includes('users')
-      ? DATABASE_SCHEMA_PATH
+      ? { path: DATABASE_SCHEMA_PATH, read: true }
       : await fileNamingUsersTable(sources.files);
+  if (usersTable?.read === false) {
+    deps.error(
+      `Cannot read ${escapeName(usersTable.path)} to look for a users table, so nothing was ` +
+        'written. Correct the file, then run the command again.',
+    );
+    return EXIT_ERROR;
+  }
   if (usersTable !== undefined) {
     deps.error(
-      `${escapeName(usersTable)} already has a users table, the name the sign-in table takes, so ` +
+      `${escapeName(usersTable.path)} already has a users table, the name the sign-in table takes, so ` +
         `nothing was written. To sign in with your own table, write the sign-in by hand: ${GUIDE_LINK}`,
     );
     return EXIT_ERROR;
@@ -751,23 +759,27 @@ function mayHoldPolicies(value: unknown): boolean {
 
 /**
  * The first file that names a Drizzle table function and holds a call that
- * starts with 'users'.
+ * starts with 'users', or that cannot be read to find out.
  */
 async function fileNamingUsersTable(
   files: ReadonlyMap<string, string>,
-): Promise<string | undefined> {
+): Promise<{ readonly path: string; readonly read: boolean } | undefined> {
   const parser = await loadConfigParser();
   const budget = createConfigParseBudget();
   for (const [path, source] of files) {
-    if (!/\b(?:pg|sqlite)Table/.test(source) || !reserveConfigParseBytes(budget, source)) continue;
+    if (!/\b(?:pg|sqlite)Table/.test(source)) continue;
+    const parsed = reserveConfigParseBytes(budget, source)
+      ? parseFile(parser, source, path.endsWith('x'), path)
+      : undefined;
+    if (parsed === undefined) return { path, read: false };
     let found = false;
-    visitNodes(parseFile(parser, source, path.endsWith('x'), path)?.program, (node) => {
-      if (node.type !== 'CallExpression') return;
-      const [first] = nodeList(node.arguments);
-      if (first === undefined) return;
+    visitNodes(parsed.program, (node) => {
+      if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return;
+      const first = unwrapValue(nodeList(node.arguments)[0]);
+      if (!isNode(first)) return;
       found ||= /^(['"`])users\1$/.test(source.slice(Number(first.start), Number(first.end)));
     });
-    if (found) return path;
+    if (found) return { path, read: true };
   }
   return undefined;
 }
