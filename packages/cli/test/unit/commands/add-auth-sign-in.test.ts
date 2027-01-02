@@ -69,6 +69,11 @@ const CLIENT_MISSING =
 const SCHEMA_MISSING =
   'Run setu add database --type drizzle first: it writes src/database/schema.ts, the file the users table is exported from.';
 
+/** What to do when that command writes neither file. */
+const DATABASE_FILES_ADVICE =
+  'If that command wrote neither file, remove the database registration from setu.config.ts ' +
+  'and move aside whichever of the two files is left, then run it again.';
+
 /** The paths a refusal must leave byte-identical, absence included. */
 const WATCHED: readonly string[] = [
   'setu.config.ts',
@@ -301,7 +306,9 @@ describe('setu add auth --sign-in', () => {
       const before = snapshotOf(h);
       const writesBefore = h.fs.projectWrites.length;
       expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
-      expect(h.err.lines).toEqual([message]);
+      expect(h.err.lines).toEqual(
+        change.startsWith('missing') ? [message, DATABASE_FILES_ADVICE] : [message],
+      );
       expectTreeUnchanged(h, before, writesBefore);
     },
   );
@@ -963,6 +970,7 @@ export const orders = (ctx: IRequestContext) =>
     ['a condition', '...(strict ? { pagePolicies: {} } : {}),'],
     ['a computed key', "...{ ['page' + 'Policies']: {} },"],
     ['a spread inside a literal', '...{ streamTimeout: 1, ...sharedPages },'],
+    ['a computed key of the arm', '[policyKey]: existingPolicies,'],
   ])('policies that may arrive through %s refuse, and nothing is written', async (_, spread) => {
     const h = await accepted();
     const config = h.read('setu.config.ts');
@@ -1049,6 +1057,34 @@ export const orders = (ctx: IRequestContext) =>
       expectTreeUnchanged(broken, brokenBefore, brokenWrites);
     },
   );
+
+  it('a Deno user:add task in object form refuses, and stays as it was', async () => {
+    const h = await accepted('--runtime', 'deno');
+    const manifest = JSON.parse(h.read('deno.json')) as Record<string, Record<string, unknown>>;
+    manifest.tasks!['user:add'] = { command: 'deno run mine.ts', description: 'Mine' };
+    await h.write('deno.json', JSON.stringify(manifest));
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'deno.json already has a user:add task that says something else',
+    );
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('follows its own advice after a database that is not Drizzle', async () => {
+    const h = await project('--template', 'full-stack');
+    expect(await h.run(['add', 'database', '--type', 'memory']), h.err.text()).toBe(0);
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines).toEqual([CLIENT_MISSING, SCHEMA_MISSING, DATABASE_FILES_ADVICE]);
+    const config = h.read('setu.config.ts');
+    const without = config.replace(/^ *database: \{ type: 'memory' \},\n/m, '');
+    expect(without).not.toBe(config);
+    await h.write('setu.config.ts', without);
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.text()).toBe(0);
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+  });
 
   it('a manifest that is not JSON refuses, and nothing is written', async () => {
     const h = await accepted();

@@ -213,7 +213,10 @@ describe.skipIf(livePgUrl === undefined)('the generated sign-in over a live Post
       expect(await cli(['add', 'auth', '--sign-in', '--dir', project])).toBe(0);
       expect((await npmInstall(project, overlay!)).code).toBe(0);
       await nodeFs.writeFile(`${project}/.tmp-pg-fixtures.mjs`, PG_FIXTURES);
-      proxy = await startDatabaseProxy({ host: target.hostname, port: Number(target.port) });
+      proxy = await startDatabaseProxy({
+        host: target.hostname,
+        port: Number(target.port || 5432),
+      });
       databaseUrl = `postgres://${target.username}:${target.password}@127.0.0.1:${proxy.port}/${DATABASE_NAME}`;
       const dotenv = await nodeFs.readFile(`${project}/.env`, 'utf8');
       await nodeFs.writeFile(

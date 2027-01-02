@@ -266,6 +266,12 @@ export async function runAddSignIn(
         'the file the users table is exported from.',
     );
   }
+  if (runtime !== 'cloudflare-workers' && (clientText === undefined || schemaText === undefined)) {
+    refusals.push(
+      'If that command wrote neither file, remove the database registration from setu.config.ts ' +
+        'and move aside whichever of the two files is left, then run it again.',
+    );
+  }
 
   if (
     config !== undefined &&
@@ -434,7 +440,8 @@ export async function runAddSignIn(
       entries !== null && typeof entries === 'object' && !Array.isArray(entries)
         ? (entries as Record<string, unknown>)[ADD_USER_SCRIPT_NAME]
         : undefined;
-    if (typeof command === 'string' && command !== wantedScript) {
+    // An entry in object form is the developer's as well.
+    if (command !== undefined && command !== wantedScript) {
       scriptRefusal =
         `${escapeName(file)} already has a ${ADD_USER_SCRIPT_NAME} ` +
         `${runtime === 'deno' ? 'task' : 'script'} that says something else, so nothing was ` +

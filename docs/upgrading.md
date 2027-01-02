@@ -75,7 +75,8 @@ The same rule applies to Workers R2 storage.
 
 - `setu check` reports `setu.W013` when a `getRepository('<name>')` call names no entry of the
   application's Drizzle table map. Correct the spelling, or export the table the name stands for
-  from `src/database/schema.ts` and run `db:generate` and `db:migrate`.
+  from `src/database/schema.ts`, add it under that name when you wrote the table map by hand, and
+  run `db:generate` and `db:migrate`.
 - When the call is deliberate, silence it in `.setu-ts/check.json`. It stops a build only under
   `setu check --strict`; the generated `check` script does not pass that flag.
 

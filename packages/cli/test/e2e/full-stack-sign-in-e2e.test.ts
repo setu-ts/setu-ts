@@ -395,7 +395,7 @@ it(
 );
 
 it(
-  'rule 7: a deleted user and a user whose password changed are signed out, and a renewed old hash ends the older session',
+  'rule 7: a deleted user and a user whose password changed are signed out, and a sign-in renews an old hash',
   { timeout: 300_000 },
   async () => {
     const victim = {
@@ -468,15 +468,19 @@ it(
     await stillSignedIn(control.password, passwordControl);
     await signedOutOnApi('the user whose password changed, again', passwordChanged);
 
-    // A user with a pbkdf2$ hash of another day signs in: an earlier session of
-    // the same user exists from before, the old hash signs in, the renewal the
-    // sign-in writes ends that earlier session, and the new one works on the
-    // next request.
+    // A user with a pbkdf2$ hash of another day signs in. The sign-in stores a
+    // renewed hash, and its own session still works on the next request. The
+    // earlier session ends because its stamp was the hash the fixture replaced.
     const olderSession = await signInAs(victim.oldHash, oldHashPassword);
     await stillSignedIn(victim.oldHash, olderSession);
     const oldHashControl = await signInAs(control.oldHash, oldHashControlPassword);
     await fixture('set-old-hash', [victim.oldHash, oldHashPassword]);
+    const oldHash = (await fixture('get-hash', [victim.oldHash])).trim();
+    expect(oldHash).toMatch(/^pbkdf2\$/);
     const renewedSession = await signInAs(victim.oldHash, oldHashPassword);
+    const renewedHash = (await fixture('get-hash', [victim.oldHash])).trim();
+    expect(renewedHash).toMatch(/^[a-z0-9-]+\$/);
+    expect(renewedHash === oldHash, 'the sign-in kept the old hash').toBe(false);
     await stillSignedIn(victim.oldHash, renewedSession);
     await signedOutOnPage('the session from before the old-hash sign-in', olderSession);
     await signedOutOnApi('the session from before the old-hash sign-in', olderSession);

@@ -503,9 +503,10 @@ it. `setu generate ws-route <name>` writes such a file.
 
 ### setu.W013
 
-Export the table the repository name stands for from `src/database/schema.ts` and run db:generate
-and db:migrate to apply it, or fix the spelling of the name in the call. If the call is deliberate,
-silence setu.W013 in `.setu-ts/check.json`.
+Export the table the repository name stands for from `src/database/schema.ts`, add it under that
+name to the table map when the map is written by hand, and run db:generate and db:migrate to apply
+it, or fix the spelling of the name in the call. If the call is deliberate, silence setu.W013 in
+`.setu-ts/check.json`.
 
 What `setu check` saw:
 `<path>:<line> asks for the repository <name>, and the Drizzle table map has no such entry.` with

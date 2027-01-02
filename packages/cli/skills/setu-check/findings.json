@@ -241,7 +241,7 @@
     "id": "setu.W013",
     "severity": "warning",
     "trigger": "A call of a member named `getRepository` whose first argument is a string literal or a template without `${}`, and the name is not an entry of the application's Drizzle table map. The map is read from one database registration of literal type `'drizzle'` that sets no `name`, whose tables are an object literal without spreads, or the generated `databaseOptions()` of an unedited `src/database/client.ts`, where every value `src/database/schema.ts` exports counts as an entry. Test files, files that import no `@setu-ts/` package, projects that declare their own `getRepository`, name `DatabasePlugin` or `drizzleTables` in another file under `src/` (with the generated client, its own two files, `database/client.ts` and `modules/account/add-user.ts`, do not count), or import one of their own files outside `src/` into `setu.config.ts`, and projects whose sources were not all read are left out",
-    "repair": "Export the table the repository name stands for from `src/database/schema.ts` and run db:generate and db:migrate to apply it, or fix the spelling of the name in the call.",
+    "repair": "Export the table the repository name stands for from `src/database/schema.ts`, add it under that name to the table map when the map is written by hand, and run db:generate and db:migrate to apply it, or fix the spelling of the name in the call.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw013"
   }
 ]

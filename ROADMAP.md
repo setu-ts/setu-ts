@@ -19243,13 +19243,13 @@ record, and its schema after the first version.
 
 **Deliverables:**
 
-- [ ] Detail, edit and delete pages
-- [ ] Ready-made sign-in
-- [ ] Database files and the two checks
-- [ ] Tests that undo their writes
-- [ ] Known-issues page
+- [x] Detail, edit and delete pages
+- [x] Ready-made sign-in
+- [x] Database files and the two checks
+- [x] Tests that undo their writes
+- [x] Known-issues page
 - [ ] Coding-agent benchmark
-- [ ] **ROADMAP.md**: this section and the Progress Tracking row `154`
+- [x] **ROADMAP.md**: this section and the Progress Tracking rows `154a` to `154c`
 
 ---
 
@@ -19576,4 +19576,6 @@ record, and its schema after the first version.
 | 152c      | ✅     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
 | 152d      | ✅     | cli, create, website — CLI; 47 rows (security-audited)                                                                                                                                                                                                                                    |
 | 153       | ⬜     | queue + scheduler + auth + cache + messaging + common — functions outside reviews found missing; proposed, order not decided                                                                                                                                                              |
-| 154       | ⬜     | cli + docs + website — generated pages, sign-in, database files and tests, two `setu check` findings, known-issues page, coding-agent benchmark; proposed, order not decided                                                                                                              |
+| 154a      | ✅     | cli + database + docs + website — database files, record and edit pages, tests that clean up, `setu.W013`, known-issues page                                                                                                                                                              |
+| 154b      | ✅     | cli + docs — ready-made password sign-in and `user:add` for the full-stack template (security-audited)                                                                                                                                                                                    |
+| 154c      | ⬜     | coding-agent benchmark, in a repository of its own; follows the `0.15.0` release                                                                                                                                                                                                          |

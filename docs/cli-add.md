@@ -137,7 +137,7 @@ It refuses, writing nothing, and names the file or the missing step, when:
 - the project targets Workers: it writes a Drizzle user table, and a Worker keeps its database in D1
 - `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
 - `setu.config.ts` already registers auth, already has a policy for the login page, may get
-  `pagePolicies` through a spread, or has a shape the command cannot edit
+  `pagePolicies` through a spread or a computed key, or has a shape the command cannot edit
 - the project already has a `users` table, a file with Drizzle tables cannot be parsed, or not every
   TypeScript file under `src/` can be read: over 1 MiB, no access, a linked file or folder, more
   than 16 levels deep, or more than 2,000 files (this refusal names no file)

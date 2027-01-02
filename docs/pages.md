@@ -26,8 +26,8 @@ when a module under `app/` calls `fetch` on a path under `/api/`.
 
 All three are under `app/routes/_app/` and guarded by `requireUser`. A missing record answers 404.
 The generated actions name their `pagePolicies` key in a comment. Any signed-in user may delete, as
-on the generated `DELETE /api/<name>/:id` route. To limit who may, register a policy under the
-starter's `reactRouter.pagePolicies` with the record page's key:
+on the `DELETE /api/<name>/:id` route that `--api` adds. To limit who may on the page, register a
+policy under the starter's `reactRouter.pagePolicies` with the record page's key:
 
 ```ts
 import { requireRole } from '@setu-ts/auth-plugin';
@@ -39,6 +39,10 @@ export const deletePolicy: PagePolicy = {
   middleware: [requireRole('admin')],
 };
 ```
+
+The policy covers the page's delete form only. To limit the API route too, add the same check to it
+in `src/modules/<name>/<name>.controller.ts`: `middleware: [requireSignedIn, requireRole('admin')]`
+on `router.delete`.
 
 `requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
 The placeholder sign-in and the ready-made one give nobody a role, so until you add roles it refuses
