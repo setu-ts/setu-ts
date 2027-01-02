@@ -43,6 +43,14 @@ export const SERVICE_ENDPOINTS = {
   ],
 };
 
+/** The options of the DNS provider, which a deployed member uses. */
+interface DnsDiscovery {
+  readonly provider: 'dns';
+  readonly mode: 'srv';
+  readonly domainTemplate: string;
+  readonly cacheTtlMs?: number;
+}
+
 /**
  * The discovery options setu.config.ts registers.
  *
@@ -56,13 +64,7 @@ export const SERVICE_ENDPOINTS = {
  * @returns The options object
  */
 export function discoveryOptions():
-  | { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS }
-  | {
-      readonly provider: 'dns';
-      readonly mode: 'srv';
-      readonly domainTemplate: string;
-      readonly cacheTtlMs?: number;
-    } {
+  { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS } | DnsDiscovery {
   if (process.env.SETU_DISCOVERY === 'dns') {
     const namespace = process.env.POD_NAMESPACE ?? '';
     if (namespace === '') {
