@@ -372,10 +372,10 @@ describe('password reset', () => {
     built.mailer.fail = true;
     await flowsOf(built).requestPasswordReset('alice@example.com');
     await vi.waitFor(() => expect(logger.lines).toHaveLength(1));
-    // The cause is logged once, with the recipient's address stripped: the
-    // fixture mailer's own error text echoes the envelope's `to`.
+    // Only the error's name is logged: the fixture mailer's own error text echoes
+    // the envelope's `to`.
     expect(logger.lines[0]).toContain(
-      'password reset delivery failed {"stage":"send","error":"Error: smtp refused <hidden>"}',
+      'password reset delivery failed {"stage":"send","error":"Error"}',
     );
     expect(logger.lines.join('\n')).not.toContain('alice');
     built.directory.findByEmail = () => Promise.reject(new Error('db down for alice@example.com'));

@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { CAPABILITIES, describeError, describeValueKind, guardLogger } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, guardLogger } from '@setu-ts/common';
 import type {
   AccountFlowCallOptions,
   EmailVerificationOutcome,
@@ -155,17 +155,15 @@ export class AccountFlowsService implements IAccountFlows {
     }
     // Detached, so a known and an unknown address answer alike and at once: the lookup starts on a
     // later task, so even a directory doing synchronous work before its promise cannot delay the
-    // answer. A failed lookup logs its stage only. A failed send logs its cause too, without the
-    // addresses, the token and the link: a mailer's error can repeat the message it was given.
+    // answer. A failed lookup logs its stage only. A failed send adds the error's name and code,
+    // never its text: a mailer's error can repeat the address, the token or the link.
     let stage: 'lookup' | 'send' = 'lookup';
-    const hidden: string[] = [email];
     const job: Promise<void> = new Promise<void>((resolve) => {
       this.#deps.runtime.setTimeout(resolve, 0);
     })
       .then(() =>
-        this.#deliverReset(flow, email, scope, (value) => {
+        this.#deliverReset(flow, email, scope, () => {
           stage = 'send';
-          hidden.push(value);
         }),
       )
       .then(
@@ -180,9 +178,7 @@ export class AccountFlowsService implements IAccountFlows {
               ? this.#warn(REFUSED_RESET_LINK, { stage: 'configuration' })
               : this.#warn(
                   'password reset delivery failed',
-                  stage === 'send'
-                    ? { stage, error: withoutValues(describeError(error), hidden) }
-                    : { stage },
+                  stage === 'send' ? { stage, ...nameAndCodeOf(error) } : { stage },
                 ),
       );
     const tracked = job.finally(() => this.#pending.delete(tracked));
@@ -410,7 +406,7 @@ export class AccountFlowsService implements IAccountFlows {
     flow: ResolvedAccountFlow,
     email: string,
     scope: AccountScope,
-    hide: (value: string) => void,
+    onSend: () => void,
   ): Promise<void> {
     const record = this.#accountOf(
       await callStore('auth-plugin: account directory', () =>
@@ -419,8 +415,8 @@ export class AccountFlowsService implements IAccountFlows {
       scope,
     );
     if (record === null) return;
-    hide(record.email);
-    await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE, hide);
+    onSend();
+    await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE);
   }
 
   /** Signs a token bound to the record and mails its link. */
@@ -430,7 +426,6 @@ export class AccountFlowsService implements IAccountFlows {
     record: AccountRecord,
     scope: AccountScope,
     purpose: string,
-    hide?: (value: string) => void,
   ): Promise<void> {
     const bind =
       kind === 'password-reset' ? resetBinding(record, scope) : verificationBinding(record, scope);
@@ -439,7 +434,6 @@ export class AccountFlowsService implements IAccountFlows {
       { sub: record.id },
       { expiresIn: flow.expiresIn, bind },
     );
-    hide?.(token);
     const verified = await this.#deps.signer.verifyReserved<unknown>(purpose, token, { bind });
     // A token this service just signed verifies; its expiry is read back from it.
     // One that does not (its lifetime ran out in between) is never mailed.
@@ -450,8 +444,6 @@ export class AccountFlowsService implements IAccountFlows {
     }
     const expiresAt = verified.expiresAt;
     const link = flow.link(token, scope);
-    // It can carry the token in another form, such as base64.
-    hide?.(link);
     if (!isAbsoluteHttpUrl(link)) {
       // Named without the link: it carries the token.
       throw new AccountFlowConfigurationError(
@@ -479,11 +471,15 @@ export class AccountFlowsService implements IAccountFlows {
 
   /**
    * Logs a detached failure; a logger that fails cannot escape. Only the send
-   * stage carries an error text, without the addresses, the token and the link.
+   * stage names the error, and never with its text.
    */
   #warn(
     message: string,
-    metadata: { readonly stage: 'lookup' | 'send' | 'configuration'; readonly error?: string },
+    metadata: {
+      readonly stage: 'lookup' | 'send' | 'configuration';
+      readonly error?: string;
+      readonly code?: string | number;
+    },
   ): void {
     try {
       if (this.#deps.services.has(CAPABILITIES.LOGGER)) {
@@ -552,42 +548,37 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
 }
 
 /**
- * Replaces every occurrence of the given values in a text, whatever their letter case. Of an
- * address, the form with its domain in Punycode too, which is the one a mailer sends. Each form is
- * also found URL-encoded. A text that was cut loses its end, which may hold a part of a value.
+ * The class name of an error and its code (`ECONNREFUSED`, `550`), its own or its
+ * cause's. Only plain identifiers and numbers are taken, so neither can carry an
+ * address, a token or a link.
  */
-function withoutValues(text: string, values: readonly string[]): string {
-  let shown = text;
-  // The longest first: a link may contain the address and the token.
-  const hidden = values
-    .flatMap((given) => [given, asciiAddress(given)])
-    .flatMap((form) => [form, encodeForUrl(form)])
-    .sort((a, b) => b.length - a.length);
-  for (const value of hidden) {
-    if (value === '') continue;
-    const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    shown = shown.replace(new RegExp(literal, 'gi'), '<hidden>');
-  }
-  const cut = '… [truncated]';
-  if (!shown.endsWith(cut)) return shown;
-  return shown.slice(0, -(cut.length + (hidden[0]?.length ?? 0))) + cut;
+function nameAndCodeOf(error: unknown): { error: string; code?: string | number } {
+  const name = plainField(error, 'name');
+  const code = plainField(error, 'code') ?? plainField(causeOf(error), 'code');
+  return {
+    error: typeof name === 'string' ? name : 'Error',
+    ...(code === undefined ? {} : { code }),
+  };
 }
 
-/** The value as `encodeURIComponent` writes it; `''` when it cannot be encoded. */
-function encodeForUrl(value: string): string {
+/** The error's cause; `undefined` when it has none or reading it throws. */
+function causeOf(error: unknown): unknown {
   try {
-    return encodeURIComponent(value);
+    return (error as { cause?: unknown } | null | undefined)?.cause;
   } catch {
-    return '';
+    return undefined;
   }
 }
 
-/** The address with its domain in Punycode; `''` for a value that is no address. */
-function asciiAddress(value: string): string {
-  const at = value.lastIndexOf('@');
-  if (at < 1) return '';
-  const url = `http://${value.slice(at + 1)}`;
-  return URL.canParse(url) ? value.slice(0, at + 1) + new URL(url).hostname : '';
+/** A field that is a short identifier or an integer; `undefined` for anything else. */
+function plainField(value: unknown, field: 'name' | 'code'): string | number | undefined {
+  try {
+    const read = (value as Record<string, unknown> | null | undefined)?.[field];
+    if (typeof read === 'string') return /^[A-Za-z0-9_]{1,40}$/.test(read) ? read : undefined;
+    return Number.isSafeInteger(read) ? (read as number) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

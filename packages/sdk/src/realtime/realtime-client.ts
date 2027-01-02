@@ -25,12 +25,11 @@ const DEFAULT_RECONNECT_DELAY_MS = 1_000;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
 
 /**
- * The close codes a server refuses the connection with — a policy violation
- * (1008) and expired credentials (4401). Either stops the client for good
- * instead of reconnecting.
+ * The close code a server refuses the connection with: a policy violation. It
+ * stops the client for good instead of reconnecting. Codes from 4000 are the
+ * application's own, so none of them has a meaning here.
  */
-const REFUSED_CLOSE_CODE_POLICY = 1008;
-const REFUSED_CLOSE_CODE_CREDENTIALS = 4401;
+const REFUSED_CLOSE_CODE = 1008;
 
 /** Creates and immediately connects a portable WebSocket realtime client. */
 export function createRealtimeClient<TIncoming = unknown, TOutgoing = unknown>(
@@ -232,7 +231,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     socket.onclose = (event: CloseEvent) => {
       if (!this.#isCurrentSocket(socket)) return;
       const code = closeCodeOf(event);
-      if (code === REFUSED_CLOSE_CODE_POLICY || code === REFUSED_CLOSE_CODE_CREDENTIALS) {
+      if (code === REFUSED_CLOSE_CODE) {
         // A refusal repeats identically, so the client stops for good instead
         // of reconnecting.
         this.#reportFrameError(new Error(`Realtime connection refused with close code ${code}.`));

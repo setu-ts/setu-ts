@@ -20442,7 +20442,7 @@ Since 0.15.0:
   before every connection; one that fails counts as a failed connection.
 - The SSE client stops for good after a `204`, a `4xx` other than `408` and `429` (`onError` gets an
   `HttpClientError`), or an answer that is not `text/event-stream`. The WebSocket client stops after
-  close code `1008` or `4401`. `onError` gets the reason and the state becomes `closed`.
+  close code `1008`. `onError` gets the reason and the state becomes `closed`.
 - An SSE event whose data cannot be parsed, or one over 10,485,760 characters, is reported through
   `onError` and skipped. A `retry:` value below 100 ms counts as 100 ms.
 - Each reconnect wait of either client is multiplied by a random factor from 0.5 to 1.

@@ -114,7 +114,6 @@ export const EXAMPLE_MANIFEST: Readonly<
       '.env.example',
       '.prettierignore',
       '.prettierrc.json',
-      '.setu-ts/check.json',
       'Dockerfile',
       'README.md',
       'db-setup.ts',
@@ -279,7 +278,6 @@ export const EXAMPLE_MANIFEST: Readonly<
   teams: {
     files: [
       '.env.example',
-      '.setu-ts/check.json',
       'README.md',
       'main.ts',
       'package.json',
@@ -334,7 +332,6 @@ export const EXAMPLE_MANIFEST: Readonly<
   'teams-class-based': {
     files: [
       '.env.example',
-      '.setu-ts/check.json',
       'README.md',
       'main.ts',
       'package.json',

@@ -319,16 +319,10 @@ tenant without a service arrives at the bound:
 - On Cloudflare Workers, `acquireTimeoutMs` also limits the wait for a database that another request
   is opening; a wait for a slot counts too. Past it the request gets `DatabaseUnavailableError` with
   `reason: 'unreachable'`, a 503.
-- A close that has run for a second no longer counts as a slot about to come free: the pool closes
-  another idle service instead. So one stuck `onClose` costs one slot.
-- After a close has hung, the pool closes one service at a time for new tenants until a close
-  finishes. After two in a row have hung, it closes nothing for them until the older one has run for
-  10 seconds or a close finishes. Once more than half of `maxOpen` (rounded up) have hung in a row,
-  or hung closes hold every slot, it closes nothing more for them until a close finishes, and logs a
-  warning, at most once a minute. Meanwhile tenants with an open service are served, and others wait
-  until `acquireTimeoutMs`. A close counts as hung only after a second, so tenants that arrive
-  together before then can still cost one open service each, and a pool of 3 or fewer can lose every
-  service to one waiting tenant.
+- A close that runs longer than a second keeps its place until it ends, and the pool closes another
+  idle service instead. A warning says so, at most once a minute. So each stuck close leaves room
+  for one tenant fewer; once they hold every place, new tenants get the 503. If `onClose` can hang,
+  give it a time limit.
 
 A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
 each option needs `databases`.
