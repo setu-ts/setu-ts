@@ -46,7 +46,12 @@ import {
   withStarterOption,
 } from './starter-options.ts';
 import { sameButFormatted } from '../utils/test-secrets.ts';
-import { createConfigParseBudget, loadConfigParser, parseFile } from '../diagnostics/config-ast.ts';
+import {
+  createConfigParseBudget,
+  loadConfigParser,
+  parseFile,
+  reserveConfigParseBytes,
+} from '../diagnostics/config-ast.ts';
 import {
   identifierName,
   isNode,
@@ -120,13 +125,6 @@ import {
   type AddCommandDependencies,
   withDependency,
 } from './add.ts';
-
-/**
- * A call whose first argument is 'users', with or without comments before it.
- * The generated schema shows one in a comment, so comment lines do not count.
- */
-const USERS_CALL =
-  /^(?!\s*(?:\/\/|\*)).*\(\s*(?:(?:\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/.*\n)\s*)*(['"`])users\1/m;
 
 /** The guide section the command's refusals and output point at. */
 const GUIDE_LINK = `${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`;
@@ -352,9 +350,7 @@ export async function runAddSignIn(
   const usersTable =
     tables.known && tables.names.includes('users')
       ? DATABASE_SCHEMA_PATH
-      : [...sources.files].find(
-          ([, text]) => /\b(?:pg|sqlite)Table/.test(text) && USERS_CALL.test(text),
-        )?.[0];
+      : await fileNamingUsersTable(sources.files);
   if (usersTable !== undefined) {
     deps.error(
       `${escapeName(usersTable)} already has a users table, the name the sign-in table takes, so ` +
@@ -751,6 +747,29 @@ function mayHoldPolicies(value: unknown): boolean {
     const name = propertyName(property);
     return name === undefined || name === 'pagePolicies';
   });
+}
+
+/**
+ * The first file that names a Drizzle table function and holds a call that
+ * starts with 'users'.
+ */
+async function fileNamingUsersTable(
+  files: ReadonlyMap<string, string>,
+): Promise<string | undefined> {
+  const parser = await loadConfigParser();
+  const budget = createConfigParseBudget();
+  for (const [path, source] of files) {
+    if (!/\b(?:pg|sqlite)Table/.test(source) || !reserveConfigParseBytes(budget, source)) continue;
+    let found = false;
+    visitNodes(parseFile(parser, source, path.endsWith('x'), path)?.program, (node) => {
+      if (node.type !== 'CallExpression') return;
+      const [first] = nodeList(node.arguments);
+      if (first === undefined) return;
+      found ||= /^(['"`])users\1$/.test(source.slice(Number(first.start), Number(first.end)));
+    });
+    if (found) return path;
+  }
+  return undefined;
 }
 
 /** The name a property is written under, or `undefined` for a spread or a computed key. */

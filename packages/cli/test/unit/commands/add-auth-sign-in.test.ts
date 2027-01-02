@@ -919,6 +919,16 @@ export const orders = (ctx: IRequestContext) =>
       "export const people = pgTable(\n  // the SQL name\n  'users', { id: text('id') });\n",
       '',
     ],
+    [
+      'Windows line endings and its',
+      "export const people = pgTable(\r\n  // the SQL name\r\n  'users', { id: text('id') });\r\n",
+      '',
+    ],
+    [
+      'the end of a comment on the same line and its',
+      "/* People\n*/ export const people = pgTable(`users`, { id: text('id') });\n",
+      '',
+    ],
   ])('a schema that already has users through %s table refuses', async (_, schema, people) => {
     const h = await accepted();
     const head = "import { pgTable, text } from 'drizzle-orm/pg-core';\n";
