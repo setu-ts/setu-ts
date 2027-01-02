@@ -47,8 +47,9 @@ on its `routes.delete` call.
 `requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
 Then add the roles, which neither generated sign-in does:
 
-- Name them in the starter's `auth` option: `rbac: { roles: { admin: [] } }`. Without `rbac`,
-  `requireRole` [answers 501 to everyone](../packages/auth-plugin/README.md#guards-without-rbac).
+- Name them in the starter's `auth` option: `rbac: { roles: { admin: {} } }`. Without `rbac`,
+  `requireRole`
+  [answers 501 to every signed-in user](../packages/auth-plugin/README.md#guards-without-rbac).
 - Give them to the user at sign-in: pass `roles: ['admin']` beside the `id`. A user without the role
   gets 403.
 
