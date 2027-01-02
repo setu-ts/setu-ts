@@ -34,6 +34,9 @@ const ALLOWLIST = [
   'src/terminal-line.ts',
   'src/workspace/dev-runner.ts',
   'src/devtool/dev-entry.ts',
+  // Generated source only: the page's own confirm() and the user:add script.
+  'src/schematics/module-record-pages.ts',
+  'src/templates/sign-in-files.ts',
 ] as const;
 
 const SRC_DIR = new URL('../../src', import.meta.url).pathname.replace(/\/$/, '');
@@ -57,6 +60,8 @@ describe('the process boundary of packages/cli/src', () => {
       'src/bin.ts',
       'src/devtool/dev-entry.ts',
       'src/main.ts',
+      'src/schematics/module-record-pages.ts',
+      'src/templates/sign-in-files.ts',
       'src/terminal-keys.ts',
       'src/terminal-line.ts',
       'src/workspace/dev-runner.ts',

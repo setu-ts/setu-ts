@@ -52,19 +52,31 @@ npm test
 
 ## Save bookmarks in SQLite
 
-SQLite stores the records in a file. Drizzle maps the application's fields to database columns. Add
-the database plugin and install the SQLite client.
+SQLite stores the records in a file. Drizzle maps the application's fields to database columns.
 
 ```bash
 npx setu add database --type drizzle --dialect sqlite
-npm install @libsql/client
+npm install
 ```
 
-Create the schema file. Each bookmark has an ID, a title, a URL, and a note that can be empty. Add a
-users table now so the same database can store sign-ins in the next section.
+The command registers the database plugin in `setu.config.ts` and writes the files it needs. You
+work with two of them:
 
-```typescript
+- `src/database/schema.ts` holds the tables. The name you export a table under is the name the
+  service asks for.
+- `src/database/client.ts` opens the database that `DATABASE_URL` in `.env` names, and closes it
+  when the application stops.
+
+It also adds the SQLite client to the project's dependencies, which `npm install` installs.
+
+Add two tables. Each bookmark has an ID, a title, a URL, and a note that can be empty. The users
+table stores the sign-ins of a later section. In a block that changes part of a file, the second
+comment gives the exact line to find. Apply the lines below it as the comment says, and leave the
+rest of the file in place.
+
+```text
 // src/database/schema.ts
+// replace: export {};
 import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const bookmarks = sqliteTable('bookmarks', {
@@ -79,44 +91,6 @@ export const users = sqliteTable('users', {
   email: text('email').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
 });
-```
-
-Create the client file. The migration command and the app both use `DATABASE_URL`. The client falls
-back to a file called `local.db`. The table map lets the service look up a repository, the object
-that reads and writes rows for one kind of record.
-
-```typescript
-// src/database/client.ts
-import { createClient } from '@libsql/client';
-import { drizzle } from 'drizzle-orm/libsql';
-import { createDrizzleDatabase } from '@setu-ts/database-plugin';
-import { createRuntimeServices } from '@setu-ts/runtime';
-import { bookmarks, users } from './schema.ts';
-
-const { env } = createRuntimeServices();
-
-export const database = drizzle(createClient({ url: env.DATABASE_URL || 'file:./local.db' }));
-export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
-export const drizzleTables = { Bookmark: bookmarks, User: users };
-```
-
-In `setu.config.ts`, add these imports before the existing `ConfigPlugin` import. For each partial
-file block, its second comment gives the exact line to find. Apply the lines below that comment at
-the named position. Leave the rest of the file in place.
-
-```text
-// setu.config.ts
-// insert before: import { ConfigPlugin } from '@setu-ts/config-plugin';
-import { DatabasePlugin } from '@setu-ts/database-plugin';
-import { drizzleInstance, drizzleTables } from './src/database/client.ts';
-```
-
-In the same file, put the database plugin before the generated plugins in the `plugins` list.
-
-```text
-// setu.config.ts
-// insert before:       ...GENERATED_PLUGINS,
-      DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }),
 ```
 
 Generate a migration, a file that tells SQLite how to create the tables. Then apply it to the local
@@ -146,7 +120,7 @@ import type {
 function repository(services: IServiceRegistry): IRepository<BookmarkResponse, string> {
   return services
     .get<IDatabaseService>(CAPABILITIES.DATABASE)
-    .getRepository<BookmarkResponse, string>('Bookmark');
+    .getRepository<BookmarkResponse, string>('bookmarks');
 }
 
 export async function listBookmarks(services: IServiceRegistry, query: ListBookmarksQuery) {
@@ -343,7 +317,7 @@ const credentials = validateBody(Credentials);
 const limit = rateLimitMiddleware({ windowMs: 60_000, max: 20 });
 
 const users = (ctx: IRequestContext) =>
-  ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE).getRepository<User, string>('User');
+  ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE).getRepository<User, string>('users');
 const hasher = (ctx: IRequestContext) =>
   new PasswordHasher(ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME));
 const token = (ctx: IRequestContext, user: User) =>
@@ -450,52 +424,14 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 ## Sign in inside the tests
 
 The test scripts load `.env.test` and no other dotenv file. `setu add database` named the file
-`test.db` there. Point the database URL at `:memory:` instead, so each test process gets its own
-empty SQLite database. The last `DATABASE_URL` in the file wins, so one more line is enough. A
-`DATABASE_URL` set in your shell wins over the file, so unset it before you run the tests.
+`test.db` there, so the tests never write to the file your bookmarks live in. Apply your migrations
+to that database before the first test run, and again after every new migration.
 
 ```bash
-printf 'DATABASE_URL=:memory:\n' >> .env.test
+npm run db:migrate:test
 ```
 
-Create a helper that runs your migrations on that database. It replaces the `db:migrate:test`
-command, which prepares a test database that outlives the test process.
-
-```typescript
-// test/support/database.ts
-import { migrate } from 'drizzle-orm/libsql/migrator';
-import { database } from '../../src/database/client.ts';
-
-export async function migrateTestDatabase(): Promise<void> {
-  await migrate(database, { migrationsFolder: 'drizzle' });
-}
-```
-
-Import the helper in both generated support files and call it before building the app.
-
-```text
-// test/support/app.ts
-// insert before: import { createTestApp } from '@setu-ts/testing';
-import { migrateTestDatabase } from './database.ts';
-```
-
-```text
-// test/support/app.ts
-// insert before:   return createTestApp({ app: await createApp() });
-  await migrateTestDatabase();
-```
-
-```text
-// test/support/server.ts
-// insert before: import { createServer } from 'node:net';
-import { migrateTestDatabase } from './database.ts';
-```
-
-```text
-// test/support/server.ts
-// insert before:   for (let attempt = 0; ; attempt++) {
-  await migrateTestDatabase();
-```
+If `DATABASE_URL` is set in your shell to another database, the tests stop with an error. Unset it.
 
 Add helpers that register a fresh account and return the header for both kinds of test.
 
@@ -534,8 +470,8 @@ export async function signInOverHttp(baseUrl: string): Promise<{ authorization: 
 Each account counts toward the limit of 20 requests per minute, so a test file that registers more
 than 20 accounts gets 429 answers. Reuse one account across tests before you reach that.
 
-Replace the generated in-process test. It signs in before reading and writing bookmarks. It also
-checks that an unsigned request gets 401.
+Replace the generated in-process test. It signs in before reading and writing bookmarks, and deletes
+each bookmark it creates. It also checks that an unsigned request gets 401.
 
 ```typescript
 // src/modules/bookmarks/bookmarks.test.ts
@@ -564,6 +500,12 @@ describe('bookmarks module', () => {
       const read = await app.inject({ method: 'GET', url: `/bookmarks/${record.id}`, headers });
       assert.deepStrictEqual(read.statusCode, 200);
       assert.deepStrictEqual(read.json(), record);
+      const removed = await app.inject({
+        method: 'DELETE',
+        url: `/bookmarks/${record.id}`,
+        headers,
+      });
+      assert.deepStrictEqual(removed.statusCode, 204);
     } finally {
       await app.stop();
     }
@@ -588,6 +530,8 @@ describe('bookmarks module', () => {
       const read = await app.inject({ method: 'GET', url, headers });
       assert.deepStrictEqual(read.statusCode, 200);
       assert.deepStrictEqual(read.json<{ note?: unknown }>().note ?? null, null);
+      const removed = await app.inject({ method: 'DELETE', url, headers });
+      assert.deepStrictEqual(removed.statusCode, 204);
     } finally {
       await app.stop();
     }
@@ -631,6 +575,11 @@ describe('bookmarks e2e', () => {
       });
       assert.deepStrictEqual(read.status, 200);
       assert.deepStrictEqual(await read.json(), record);
+      const removed = await fetch(server.baseUrl + '/bookmarks/' + record.id, {
+        method: 'DELETE',
+        headers: { authorization },
+      });
+      assert.deepStrictEqual(removed.status, 204);
       const invalid = await fetch(server.baseUrl + '/bookmarks', {
         method: 'POST',
         headers: { authorization, 'content-type': 'application/json' },

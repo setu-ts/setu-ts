@@ -250,6 +250,8 @@ const ADD: ICommandFlagSpec = spec('add', [
   'signed-values',
   'remember',
   'dimensions',
+  // The ready-made sign-in of the full-stack template.
+  'sign-in',
 ]);
 
 /** Opt-in agent brief creation and read-only freshness checking. */

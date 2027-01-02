@@ -273,6 +273,24 @@ describe('config parser timeout', () => {
     expect(output).not.toMatch(/syntax error/i);
   });
 
+  it('names the source file that times out while its repository names are checked', async () => {
+    const p = project({
+      'setu.config.ts': [
+        "import { DatabasePlugin } from '@setu-ts/database-plugin';",
+        'export function createApp() {',
+        '  const app = createApplication();',
+        "  app.register(DatabasePlugin({ type: 'drizzle', options: { drizzleTables: { users } } }));",
+        '  return app;',
+        '}',
+      ].join('\n'),
+      'src/orders.service.ts': `${heldSource}\nexport const read = (db) => db.getRepository('user');\n`,
+    });
+    await p.run(['check']);
+    const output = p.output.join('\n');
+    expect(output).toContain('src/orders.service.ts');
+    expect(output).toContain(UNREADABLE);
+  });
+
   it('starts the timeout allowance again for a second CLI invocation', async () => {
     const first = project({ 'setu.config.ts': heldSource });
     const second = project({ 'setu.config.ts': heldSource });

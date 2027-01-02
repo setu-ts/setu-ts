@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W012`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W013`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -477,9 +477,10 @@ The warning covers installed providers: zero-config ones, and those whose regist
 prints (the database's Drizzle and Prisma arms, vector store, session and others); `auth-plugin` is
 exempt, its helpers work without the plugin, and `cloudflare-plugin` is reported only when the
 config imports `CloudflarePlugin`. A call in another file under `src/` that imports the package
-counts. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not
-asked for a plugin `setu add` refuses there, nor for `MessagingPlugin` when its `CloudflarePlugin`
-call already carries the messaging arm.
+counts, except in the `src/modules/account/add-user.ts` that `setu add auth --sign-in` writes. A
+workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for a
+plugin `setu add` refuses there, nor for `MessagingPlugin` when its `CloudflarePlugin` call already
+carries the messaging arm.
 
 ### setu.W011
 
@@ -499,6 +500,21 @@ What `setu check` saw:
 `<path>:<line> declares the gateway <class>, and no other file names it, so it is never served.` The
 generated ingress list takes one class per file, so a second `@Gateway` in the same file is not in
 it. `setu generate ws-route <name>` writes such a file.
+
+### setu.W013
+
+Export the table the repository name stands for from `src/database/schema.ts`, add it under that
+name to the table map when the map is written by hand, and run db:generate and db:migrate to apply
+it, or fix the spelling of the name in the call. If the call is deliberate, silence setu.W013 in
+`.setu-ts/check.json`.
+
+What `setu check` saw:
+`<path>:<line> asks for the repository <name>, and the Drizzle table map has no such entry.` with
+`Known names: …` or `src/database/schema.ts exports: …` under it, and `Did you mean …?` when one is
+near. The map is read from one registration of type `'drizzle'` that sets no `name` and whose tables
+the check can read whole: an object literal in `setu.config.ts`, or the generated
+`databaseOptions()` of `src/database/client.ts`. A map the check cannot read whole is never reported
+against.
 
 ### setu.W009
 

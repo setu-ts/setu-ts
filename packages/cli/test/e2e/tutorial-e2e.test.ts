@@ -164,7 +164,7 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
   const files = fences.filter((fence) => ['typescript', 'text'].includes(fence.lang));
   expect(commands).toHaveLength(14);
   expect(commands.flatMap(({ code }) => code.split('\\\n').join('').split('\n'))).toHaveLength(27);
-  expect(files).toHaveLength(24);
+  expect(files).toHaveLength(16);
   expect(fences).toHaveLength(commands.length + files.length);
 
   await mkdir(ROOT, { recursive: true });
@@ -261,7 +261,7 @@ it('follows every tutorial command and file block in order', { timeout: 900_000 
 
 it('reports the page line when a copied edit block has a broken anchor', async () => {
   const markdown = await readFile(join(REPO_ROOT, GUIDE), 'utf8');
-  const original = "import { createServer } from 'node:net';";
+  const original = "import { ConfigPlugin } from '@setu-ts/config-plugin';";
   const broken = markdown.replace(
     `// insert before: ${original}`,
     '// insert before: broken anchor',
@@ -271,11 +271,11 @@ it('reports the page line when a copied edit block has a broken anchor', async (
   await mkdir(ROOT, { recursive: true });
   const project = await tempDir({ prefix: 'tutorial-edit-', dir: ROOT });
   try {
-    const target = join(project, 'test/support/server.ts');
+    const target = join(project, 'setu.config.ts');
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, original + '\n');
     await expect(applyFile(project, fence)).rejects.toThrow(
-      `${location(fence)}: test/support/server.ts needs 1 matching line(s) for "broken anchor"; found 0`,
+      `${location(fence)}: setu.config.ts needs 1 matching line(s) for "broken anchor"; found 0`,
     );
     expect(await readFile(target, 'utf8')).toBe(original + '\n');
   } finally {

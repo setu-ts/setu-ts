@@ -93,7 +93,7 @@ describe('setu add agent-runs', () => {
     expect(h.out).toContain('left src/agent-runs.ts unchanged: already present.');
   });
 
-  it('writes the tables for Drizzle on PostgreSQL and prints the registration', async () => {
+  it('writes the tables for Drizzle on PostgreSQL and registers both plugins', async () => {
     const h = await project('--runtime', 'node');
     expect(
       await h.run(['add', 'database', 'agent-runs', '--type', 'drizzle']),
@@ -102,12 +102,20 @@ describe('setu add agent-runs', () => {
     const tables = h.read(TABLES);
     expect(tables.match(/ pgTable\(/g)).toHaveLength(4);
     expect(tables.match(/\bindex\(/g)).toHaveLength(7);
-    expect(h.read(SCHEMA)).toBe(EXPORT_LINE);
-    expect(h.read('setu.config.ts')).not.toContain(CALL);
+    // The database add wrote the schema module, and the runs' tables join it
+    // through the schema's own re-export.
+    expect(h.read(SCHEMA)).toContain(EXPORT_LINE);
+    const config = h.read('setu.config.ts');
+    expect(config).toContain(CALL);
+    expect(config).toContain("import { agentRuns } from './src/agent-runs.ts';");
+    expect(config).toContain("DatabasePlugin({ type: 'drizzle', options: databaseOptions() })");
     const out = h.out.join('\n');
-    expect(out).toContain(`Register ${CALL} in setu.config.ts.`);
-    expect(out).toContain('Register it after DatabasePlugin');
-    expect(out).toContain('...AGENT_RUN_TABLES');
+    expect(out).toContain(`setu.config.ts now registers ${CALL}.`);
+    expect(out).not.toContain('Register it after DatabasePlugin');
+    // The generated client module exists, so its map is where the tables join.
+    expect(out).toContain(
+      'add ...schema.AGENT_RUN_TABLES to drizzleTables in src/database/client.ts',
+    );
   });
 
   it('adds the export to a schema the project has, once', async () => {
@@ -125,9 +133,23 @@ describe('setu add agent-runs', () => {
 
   it('names the tables for a schema drizzle.config.ts keeps elsewhere', async () => {
     const h = await project('--runtime', 'node');
-    expect(await h.run(['add', 'database', '--type', 'drizzle'])).toBe(0);
-    const config = h.read('drizzle.config.ts');
-    await h.write('drizzle.config.ts', config.replace(SCHEMA, 'src/db/tables.ts'));
+    // Seeded before the add: a kept config that names another schema writes
+    // nothing of the database files, so there is no schema to append to.
+    await h.write(
+      'drizzle.config.ts',
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        'export default defineConfig({',
+        "  dialect: 'postgresql',",
+        "  schema: './src/db/tables.ts',",
+        "  out: './drizzle',",
+        '});',
+        '',
+      ].join('\n'),
+    );
+    expect(await h.run(['add', 'database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    expect(await h.has(SCHEMA)).toBe(false);
+    expect(await h.has('src/database/client.ts')).toBe(false);
     expect(await h.run(['add', 'agent-runs']), h.err.join('\n')).toBe(0);
     expect(await h.has(SCHEMA)).toBe(false);
     expect(await h.has(TABLES)).toBe(true);
@@ -156,7 +178,7 @@ describe('setu add agent-runs', () => {
     expect(h.out.filter((line) => /^ {2}(?:Register|Runs need|On a database)/.test(line))).toEqual(
       printed,
     );
-    if (template === undefined) expect(h.read(SCHEMA)).toBe(EXPORT_LINE);
+    if (template === undefined) expect(h.read(SCHEMA)).toContain(EXPORT_LINE);
     else expect(h.read('setu.config.ts')).toContain(CALL);
   });
 

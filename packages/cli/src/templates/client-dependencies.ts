@@ -56,6 +56,10 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   '@azure/storage-blob': '^12',
   '@google-cloud/storage': '^7.18.0',
   'drizzle-orm': '^0.45.2',
+  // The drivers the generated database client module imports: pg for
+  // PostgreSQL, at the line of its type declarations below, and libsql for SQLite.
+  pg: '^8.23.1',
+  '@libsql/client': '^0.18.0',
   mongodb: '^7.8.0',
   '@aws-sdk/client-dynamodb': '^3',
   '@azure/cosmos': '^4',

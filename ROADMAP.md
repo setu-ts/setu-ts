@@ -19049,9 +19049,10 @@ bug or a community's feature request." These reviews are not community requests,
 only add. Each one says how under **No breaking change**. If a plan finds a point that cannot be
 done without a break, it goes to the maintainer as a decision first.
 
-**Status:** proposed, for after `0.15.0`. **Order not decided.** The maintainer chooses the order
-and the scope, and may drop any item. Each milestone is one plan, one branch and one pull request.
-API names and designs are settled in the plan, after the listed decisions are made.
+**Status:** M154a and M154b are complete and ship in `0.15.0`. The rest is proposed, for after
+`0.15.0`. **Order not decided.** The maintainer chooses the order and the scope, and may drop any
+item. Each milestone is one plan, one branch and one pull request. API names and designs are settled
+in the plan, after the listed decisions are made.
 
 ---
 
@@ -19203,8 +19204,9 @@ where a function applies. The shared auth stores may also need `packages/databas
 - **Database files:** a first schema, the client, the registration and closing the pool, written by
   `setu add database`.
 - **Tests:** tests that leave the database as they found it.
-- **`setu check`:** two new findings, for a table that is missing from `drizzleTables` and for a
-  repository name that does not exist.
+- **`setu check`:** one new finding, for a repository name that does not exist. The second one
+  planned, for a table missing from `drizzleTables`, was dropped: the generated client takes every
+  table `schema.ts` exports.
 
 **Project pages**
 
@@ -19216,7 +19218,7 @@ where a function applies. The shared auth stores may also need `packages/databas
 ### Limits and Decisions of Milestone 154
 
 **No breaking change.** Only newly generated code changes; files a project already has stay as they
-are. The two new `setu check` findings start as warnings. The project pages change no package.
+are. The new `setu check` finding starts as a warning. The project pages change no package.
 
 **Stays with the application.** The fields of its user, its password rules, who may edit or delete a
 record, and its schema after the first version.
@@ -19243,13 +19245,13 @@ record, and its schema after the first version.
 
 **Deliverables:**
 
-- [ ] Detail, edit and delete pages
-- [ ] Ready-made sign-in
-- [ ] Database files and the two checks
-- [ ] Tests that undo their writes
-- [ ] Known-issues page
+- [x] Detail, edit and delete pages
+- [x] Ready-made sign-in
+- [x] Database files and the check for an unknown repository name
+- [x] Tests that undo their writes
+- [x] Known-issues page
 - [ ] Coding-agent benchmark
-- [ ] **ROADMAP.md**: this section and the Progress Tracking row `154`
+- [x] **ROADMAP.md**: this section and the Progress Tracking rows `154a` to `154c`
 
 ---
 
@@ -19576,4 +19578,6 @@ record, and its schema after the first version.
 | 152c      | ✅     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
 | 152d      | ✅     | cli, create, website — CLI; 47 rows (security-audited)                                                                                                                                                                                                                                    |
 | 153       | ⬜     | queue + scheduler + auth + cache + messaging + common — functions outside reviews found missing; proposed, order not decided                                                                                                                                                              |
-| 154       | ⬜     | cli + docs + website — generated pages, sign-in, database files and tests, two `setu check` findings, known-issues page, coding-agent benchmark; proposed, order not decided                                                                                                              |
+| 154a      | ✅     | cli + database + docs + website — database files, record and edit pages, tests that clean up, `setu.W013`, known-issues page                                                                                                                                                              |
+| 154b      | ✅     | cli + docs — ready-made password sign-in and `user:add` for the full-stack template (security-audited)                                                                                                                                                                                    |
+| 154c      | ⬜     | coding-agent benchmark, in a repository of its own; follows the `0.15.0` release                                                                                                                                                                                                          |

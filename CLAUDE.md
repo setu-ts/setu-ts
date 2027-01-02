@@ -1093,6 +1093,14 @@ here.
 - **Typed routes** (`common` + `kernel` + `cli` — `ctx.params` typed from the literal path,
   `setu types` generating the route names `urlFor` and `methodFor` accept, and Deno projects loaded
   by Deno itself; ships in `0.15.0`) — complete (PR #673).
+- **Milestone 154a** (`packages/cli` + `packages/database-plugin` + docs — `setu add database`
+  writes the Drizzle schema, client and registration, `g module --page` writes record and edit
+  pages, generated tests delete their records, `setu.W013` for an unknown repository name, `onClose`
+  for an application's own pool, and a known-issues page; ships in `0.15.0`) — complete (PR #679).
+- **Milestone 154b** (`packages/cli` — `setu add auth --sign-in` writes a password sign-in for the
+  full-stack template on Node, Deno and Bun, with a users table and a `user:add` script;
+  security-audited; ships in `0.15.0`, and M154c, the coding-agent benchmark, follows that release)
+  — complete (PR #679).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

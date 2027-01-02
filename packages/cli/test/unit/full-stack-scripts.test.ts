@@ -142,9 +142,9 @@ describe('full-stack development scripts', () => {
     }
   });
 
-  it('lists /login as accepting any password until its action check is replaced', () => {
+  it('lists /login as accepting any password, with the command that replaces it', () => {
     expect(contentsOf(rendered('node'), 'README.md')).toContain(
-      '- `/login` — the sign-in form, which accepts any password until the check in its action is replaced',
+      '- `/login` — the sign-in form, which accepts any password until you run `setu add auth --sign-in` (not on Workers) or write a check in its action',
     );
   });
 });

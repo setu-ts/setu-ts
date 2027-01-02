@@ -492,6 +492,7 @@ it('renders each stable id with its severity and strict counts', () => {
     'app/routes/orphan.tsx is not read by app/routes.ts, so it never becomes a route.',
     'SchedulerPlugin (line 12) cannot work on Cloudflare Workers: a Worker has no long-lived timer.',
     'src/gateways/feed.gateway.ts:4 declares the gateway FeedGateway, and no other file names it, so it is never served.',
+    'src/modules/orders/orders.service.ts:7 asks for the repository usr, and the Drizzle table map has no such entry.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {

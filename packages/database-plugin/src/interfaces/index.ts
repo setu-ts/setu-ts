@@ -1039,12 +1039,22 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
   readonly dialect?: SqlJsonDialect;
 
   /**
-   * Entity name → real Drizzle table definition. Required, and must hold at
-   * least one entry.
+   * Entity name → real Drizzle table definition. Required; an empty object
+   * starts. Asking for a repository of an entity that is not listed fails
+   * with the unknown-entity error.
    *
    * @since 0.2.0
    */
   readonly drizzleTables: Record<string, unknown>;
+
+  /**
+   * Called once after the adapter has disconnected: at shutdown, and when
+   * startup fails after the adapter was built. Use it to close a pool the
+   * application owns for this connection.
+   *
+   * @since 0.15.0
+   */
+  readonly onClose?: () => void | Promise<void>;
 
   /**
    * Per-entity overrides keyed by the entity name passed to

@@ -261,17 +261,19 @@ describe('generation refuses kernel routes that shadow React Router pages', () =
     expect(h.err.text()).toContain('Notice: cannot check React Router pages');
     expect(h.err.text()).toContain('React Router exited 127: missing CLI)');
     expect(h.err.text()).not.toContain('trace line');
-    expect(h.err.text()).toContain('/products and /products/:id');
+    expect(h.err.text()).toContain('/products, /products/:id against');
     expect(h.fs.projectWrites.length).toBeGreaterThan(0);
   });
-  it('prints no route notice for a page-only module, which writes no kernel route', async () => {
+  it('names the three page addresses for a page-only module, and the kernel routes with --api', async () => {
     const failing = () => Promise.resolve({ code: 127, stdout: '', stderr: '\nmissing CLI\n' });
     const pageOnly = harness(undefined, failing);
     expect(await pageOnly.run(['g', 'module', 'orders', '--page'])).toBe(0);
-    expect(pageOnly.err.text()).not.toContain('Notice: cannot check React Router pages');
+    expect(pageOnly.err.text()).toContain('check /orders, /orders/:id, /orders/:id/edit against');
     const withApi = harness(undefined, failing);
     expect(await withApi.run(['g', 'module', 'notes', '--page', '--api'])).toBe(0);
-    expect(withApi.err.text()).toContain('/api/notes and /api/notes/:id');
+    expect(withApi.err.text()).toContain(
+      'check /api/notes, /api/notes/:id, /notes, /notes/:id, /notes/:id/edit against',
+    );
   });
   it('never invokes React Router for projects without its plugin or unrelated schematics', async () => {
     for (const [plugins, schematic] of [

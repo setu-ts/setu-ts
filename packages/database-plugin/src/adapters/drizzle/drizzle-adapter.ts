@@ -16,6 +16,7 @@ import {
   InvalidCursorError,
   InvalidFieldValueError,
   EntityNotFoundError,
+  optionChecks,
 } from '@setu-ts/common';
 import type { SQL } from 'drizzle-orm';
 
@@ -83,6 +84,9 @@ import { keyValues, resolveKeyColumns } from '../../query/key-target.ts';
  */
 const DRIZZLE_SCHEMA_SYMBOL: symbol = Symbol.for('drizzle:Schema');
 const DRIZZLE_NAME_SYMBOL: symbol = Symbol.for('drizzle:Name');
+
+/** Reads the Drizzle adapter's options. */
+const drizzleAdapterChecks: ReturnType<typeof optionChecks> = optionChecks('DrizzleAdapter');
 
 import {
   UnknownPayloadFieldError,
@@ -371,6 +375,10 @@ export class DrizzleAdapter implements IDatabaseAdapter {
   #sqlModeRefused = false;
   /** Removes each guarded pool's `'connection'` listener (primary and replicas). */
   readonly #unguardPools: (() => void)[] = [];
+  /** The validated callback to run once after disconnect. */
+  #onClose: (() => void | Promise<void>) | undefined;
+  /** Shared in-flight or completed callback promise, so disconnect() runs it once. */
+  #closePromise: Promise<void> | undefined;
 
   private _db: DrizzleInstance | null = null;
   private _configuredDatabase: DrizzleDatabaseIdentity | null = null;
@@ -408,6 +416,8 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         "DrizzleAdapter: 'transactionTimeout' was renamed to 'transactionTimeoutMs'.",
       );
     }
+    const drizzleOptions = options as DrizzleAdapterOptions | undefined;
+    this.#onClose = drizzleAdapterChecks.func('onClose', drizzleOptions?.onClose);
     this._warn = warn;
     this._options = options ?? undefined;
     // An explicit application callback wins over inferred pg counters.
@@ -527,9 +537,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     const tables = (
       this._options as DatabaseAdapterOptions & { drizzleTables?: Record<string, unknown> }
     ).drizzleTables;
-    if (tables === undefined || Object.keys(tables).length === 0) {
+    if (tables === undefined) {
       throw new Error(
-        'DrizzleAdapter requires options.drizzleTables with at least one real Drizzle table definition.',
+        'DrizzleAdapter requires options.drizzleTables, a registry of real Drizzle table definitions.',
       );
     }
     // `IRepository.findById`/`update`/`delete` use the per-entity `primaryKey`
@@ -624,7 +634,15 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     this._db = null;
     this._configuredDatabase = null;
     this._transactionBridge = null;
-    return Promise.resolve();
+    this.#closePromise ??= this.#runOnClose();
+    return this.#closePromise;
+  }
+
+  /** Calls `onClose` once with the options object the application gave as `this`. */
+  async #runOnClose(): Promise<void> {
+    const onClose = this.#onClose;
+    if (onClose === undefined) return;
+    await onClose.call(this._options);
   }
 
   /** @inheritdoc */
@@ -919,9 +937,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * An entity whose key cannot be resolved keys to ITSELF, never to a
    * shared placeholder two entries could collide on: an entity outside the
    * registry; one whose registry entry is null or not an object — which
-   * `connect()` refuses, as it refuses an absent or empty `drizzleTables`;
-   * and one whose entry is an object that does not carry a string table
-   * name under drizzle-orm's name symbol, which nothing refuses.
+   * `connect()` refuses, as it refuses an absent `drizzleTables`; and one
+   * whose entry is an object that does not carry a string table name under
+   * drizzle-orm's name symbol, which nothing refuses.
    *
    * @param entity - The entity name passed to `getRepository()`
    * @returns The key of the table that entity resolves to

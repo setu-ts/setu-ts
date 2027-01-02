@@ -4,12 +4,17 @@ import { blockingLegacyRegistrations } from './legacy-registrations.ts';
 import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
 import { findingDocsUrl, findingRepairPath } from './pointers.ts';
+import { DATABASE_SCHEMA_PATH } from '../templates/database-module.ts';
 import { MESSAGING_BARREL } from '../seams/messaging.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 import { deriveNames, escapeName } from '../utils/names.ts';
+import { suggestName } from '../flags.ts';
 import { legacyLayoutNotice, legacyRegistrarNotice } from '../utils/legacy-layout.ts';
 import { routeRegistrarSymbol } from '../seams/http.ts';
+
+/** How many known names a repository finding lists before it counts the rest. */
+const MAX_KNOWN_NAMES = 10;
 
 /**
  * The pointer an E001 or E005 on a global middleware prints: a middleware used
@@ -281,6 +286,24 @@ function lines(finding: Finding): readonly string[] {
         `${escapeName(f.path)}:${f.line} declares the gateway ${escapeName(f.symbol)}, and no other file names it, so it is never served.`,
         '  Move it to an `.ingress.ts` file of its own (`setu generate ws-route <name>`), or add it to `DecoratorPlugin({ ingress: [...] })`.',
       ];
+    case 'unknown-repository': {
+      const head = `${escapeName(f.path)}:${f.line} asks for the repository ${escapeName(f.name)}, and the Drizzle table map has no such entry.`;
+      if (f.known.length === 0)
+        return [
+          head,
+          f.origin === 'schema'
+            ? `  No table is exported from ${DATABASE_SCHEMA_PATH} yet.`
+            : '  The table map is empty.',
+        ];
+      const shown = f.known.slice(0, MAX_KNOWN_NAMES);
+      const rest = f.known.length - shown.length;
+      const nearest = suggestName(f.name, f.known, false);
+      return [
+        head,
+        `  ${f.origin === 'schema' ? `${DATABASE_SCHEMA_PATH} exports` : 'Known names'}: ${shown.map(escapeName).join(', ')}${rest > 0 ? `, and ${rest} more` : ''}.` +
+          (nearest === undefined ? '' : ` Did you mean ${escapeName(nearest)}?`),
+      ];
+    }
     case 'plugin-registered-twice':
       return [
         `${escapeName(f.symbol)} is registered by hand at line ${f.line}, and ${escapeName(f.starter)} already registers it through its \`${escapeName(f.arm)}\` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).`,

@@ -69,6 +69,19 @@ Apps supplying upload content types now get 400 for characters outside printable
 either end. Clean and validate the value before passing it to `put`, `putStream` or a signed upload.
 The same rule applies to Workers R2 storage.
 
+### Check the repository names `setu.W013` names
+
+**Who:** Projects whose CI runs `setu check --strict` (`@setu-ts/cli`'s `setu check`).
+
+- `setu check` reports `setu.W013` when a `getRepository('<name>')` call names no entry of the
+  application's Drizzle table map. Correct the spelling, or export the table the name stands for
+  from `src/database/schema.ts`, add it under that name when you wrote the table map by hand, and
+  run `db:generate` and `db:migrate`.
+- When the call is deliberate, silence it in `.setu-ts/check.json`. It stops a build only under
+  `setu check --strict`; the generated `check` script does not pass that flag.
+
+See the [changelog](../CHANGELOG.md).
+
 ### Use `windowMs` and `timeoutMs` in policies
 
 **Who:** Apps with resilience or SDK policies.

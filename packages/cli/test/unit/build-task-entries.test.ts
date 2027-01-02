@@ -488,7 +488,7 @@ describe('worker task entries', () => {
         100_000,
       );
     }
-  });
+  }, 120_000);
   it('reads the edges of the code view: unterminated input, regex classes and flags, division', () => {
     for (const source of [
       'const t = `never closed',

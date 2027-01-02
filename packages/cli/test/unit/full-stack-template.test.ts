@@ -1424,7 +1424,7 @@ it('M139a executes the generated login with a real session and rotates its id', 
       )
     ).text();
     expect(warnings).toEqual([
-      'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+      'Placeholder sign-in accepts any password. Run setu add auth --sign-in (not on Workers), or write a check in the login action.',
     ]);
   } finally {
     await app.stop();

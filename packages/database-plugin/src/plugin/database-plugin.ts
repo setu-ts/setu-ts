@@ -94,6 +94,9 @@ const PROBE_TTL_MS = 5000;
 /** Per-probe timeout (M90b), in milliseconds. A slower probe counts as unreachable. */
 const PROBE_TIMEOUT_MS = 2000;
 
+/** How long a failed start waits for the adapter, and its `onClose`, to close. */
+const FAILED_START_CLOSE_TIMEOUT_MS = 5000;
+
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'database-plugin';
 
@@ -195,32 +198,38 @@ export async function constructDatabaseService(
     // answers instead of shared in-flight promises.
     runtime.platform() === 'cloudflare-workers',
   );
-  // Keyed by the adapter's entity key, which works before connect(). Stamps
-  // use the wall clock, while the service measures query durations
-  // monotonically.
-  const writeStamps = compileWriteStamps(
-    options?.stamps,
-    () => runtime.now(),
-    entityKeyFunctionOf(adapter),
-  );
-
-  // The per-entity encryption index is built BEFORE the adapter connects:
-  // two configured names the adapter keys alike refuse here — with
-  // the adapter's key function, which `entityKey` contract guarantees works
-  // before connect() — so a refused configuration never opens a connection
-  // and `applyFieldEncryption` reuses this index instead of rebuilding it.
-  // One value, defined exactly when encryption is: the caller's single
-  // defined check decides.
-  const fieldEncryption =
-    encryption === undefined
-      ? undefined
-      : { encryption, plansByKey: indexPlansByEntityKey(adapter, encryption.plans) };
-
-  // Connect the adapter.
-  await adapter.connect();
-
+  // Everything after the adapter exists is inside the clean-up. The Drizzle
+  // arm's `onClose` callback must run on any failed start after construction,
+  // including before connect() and when connect() itself rejects; other
+  // adapters keep their previous behaviour when connect() rejects.
   let stopPoolProgress: (() => void) | undefined;
+  let connected = false;
   try {
+    // Keyed by the adapter's entity key, which works before connect(). Stamps
+    // use the wall clock, while the service measures query durations
+    // monotonically.
+    const writeStamps = compileWriteStamps(
+      options?.stamps,
+      () => runtime.now(),
+      entityKeyFunctionOf(adapter),
+    );
+
+    // The per-entity encryption index is built BEFORE the adapter connects:
+    // two configured names the adapter keys alike refuse here — with
+    // the adapter's key function, which `entityKey` contract guarantees works
+    // before connect() — so a refused configuration never opens a connection
+    // and `applyFieldEncryption` reuses this index instead of rebuilding it.
+    // One value, defined exactly when encryption is: the caller's single
+    // defined check decides.
+    const fieldEncryption =
+      encryption === undefined
+        ? undefined
+        : { encryption, plansByKey: indexPlansByEntityKey(adapter, encryption.plans) };
+
+    // Connect the adapter.
+    await adapter.connect();
+    connected = true;
+
     // Every adapter — built-in or custom — exposes `createDataSource` on the
     // promoted port, so there is no per-type switch and no cast to a concrete
     // adapter class. That cast is what kept the seam closed.
@@ -258,17 +267,32 @@ export async function constructDatabaseService(
     );
     return { adapter, service, stopPoolProgress, fieldEncryption };
   } catch (error) {
-    try {
+    // A Drizzle adapter's onClose also runs when connect() itself failed.
+    if (connected || adapter instanceof DrizzleAdapter) {
+      let timer: TimerHandle | undefined;
       try {
-        stopPoolProgress?.();
-      } finally {
-        await adapter.disconnect();
-      }
-    } catch {
-      try {
-        logger?.warn('A database adapter failed to clean up after service construction failed.');
+        try {
+          stopPoolProgress?.();
+        } finally {
+          // A pool that never finishes closing must not hide the error below.
+          await Promise.race([
+            adapter.disconnect(),
+            new Promise<never>((_resolve, reject) => {
+              timer = runtime.setTimeout(
+                () => reject(new Error('The database adapter did not close in time.')),
+                FAILED_START_CLOSE_TIMEOUT_MS,
+              );
+            }),
+          ]);
+        }
       } catch {
-        // A failing logger must not replace the original construction error.
+        try {
+          logger?.warn('A database adapter failed to clean up after service construction failed.');
+        } catch {
+          // A failing logger must not replace the original construction error.
+        }
+      } finally {
+        if (timer !== undefined) runtime.clearTimeout(timer);
       }
     }
     throw error;
@@ -413,6 +437,12 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // connects and the key→plan index is built exactly once.
       const { adapter, service, stopPoolProgress, fieldEncryption } =
         await constructDatabaseService(options, ctx.runtime, logger, hooks, encryption);
+      // Registered before the remaining steps: a start that fails in one of
+      // them runs the close hooks, which must close this connection.
+      ctx.lifecycle.onClose(async () => {
+        stopPoolProgress?.();
+        await service.close();
+      });
       if (fieldEncryption !== undefined) {
         applyFieldEncryption(service, fieldEncryption.encryption, fieldEncryption.plansByKey);
       }
@@ -631,12 +661,6 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
               return service.isClosed ? indicator() : result;
             },
       );
-
-      // Register shutdown hook.
-      ctx.lifecycle.onClose(async () => {
-        stopPoolProgress?.();
-        await service.close();
-      });
     },
   };
 }
@@ -746,6 +770,13 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
   carry('relationMode');
   carry('drizzleInstance');
   carry('drizzleTables');
+  // The Drizzle arm's close callback is carried through bound to the options
+  // object the application gave, so a method that reads `this` still sees the
+  // original object rather than this copied bag.
+  const onClose = anyOpts?.['onClose'];
+  if (onClose !== undefined) {
+    result['onClose'] = typeof onClose === 'function' ? onClose.bind(opts) : onClose;
+  }
   // The Drizzle arm's explicit SQL dialect. Without this carry the option was
   // dropped at the plugin boundary and the class-name detection decided alone,
   // so `dialect: 'mysql'` on an undetectable instance never selected the MySQL

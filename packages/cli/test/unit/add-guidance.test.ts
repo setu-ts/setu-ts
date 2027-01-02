@@ -68,13 +68,12 @@ describe('setu add database guidance', () => {
     expect(text).not.toContain('BIGTABLE_EMULATOR_HOST');
   });
 
-  it('prints the Drizzle own-module note beside its registration', async () => {
+  it('prints no own-module note for Drizzle, whose client module it writes', async () => {
     const p = await project('node');
     expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
     const text = p.out.text();
-    expect(text).toContain(
-      '  Create the database client and drizzleInstance in a module of their own (for example src/database.ts) and import drizzleInstance into setu.config.ts: setu check cannot read a setu.config.ts that imports a database driver or client package, and warns (setu.W001).',
-    );
+    expect(text).toContain('src/database/client.ts builds the options DatabasePlugin registers.');
+    expect(text).not.toContain('module of their own');
   });
 
   it('prints the Prisma own-module note beside its registration', async () => {

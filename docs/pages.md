@@ -12,9 +12,49 @@ client needs a bearer check added to `requireSignedIn`, as the guard in
 [the full-stack template](auth-sign-in.md#in-the-full-stack-template) does.
 
 The `full-stack` template and the [full-stack example](../apps/full-stack/README.md) follow this
-guide. `setu generate module <name> --page` writes a page with a loader, an action and a CSRF form.
-Its action uses `pageAction` to show service refusals in the form. `setu check` warns when a module
-under `app/` calls `fetch` on a path under `/api/`.
+guide. `setu generate module <name> --page` writes three pages, each with a loader, an action and a
+CSRF form. Every action uses `pageAction` to show service refusals in the form. `setu check` warns
+when a module under `app/` calls `fetch` on a path under `/api/`.
+
+## The pages a module generates
+
+| Page                             | Address            | Route file              | `pagePolicies` key              |
+| -------------------------------- | ------------------ | ----------------------- | ------------------------------- |
+| the list, with its create form   | `/<name>`          | `<name>._index.tsx`     | `routes/_app/<name>._index`     |
+| one record, with its delete form | `/<name>/:id`      | `<name>.$id._index.tsx` | `routes/_app/<name>.$id._index` |
+| the edit form, filled in         | `/<name>/:id/edit` | `<name>.$id.edit.tsx`   | `routes/_app/<name>.$id.edit`   |
+
+All three are under `app/routes/_app/` and guarded by `requireUser`. A missing record answers 404.
+The generated actions name their `pagePolicies` key in a comment. Any signed-in user may delete, as
+on the `DELETE /api/<name>/:id` route that `--api` adds. To limit who may on the page, register a
+policy under the starter's `reactRouter.pagePolicies` with the record page's key:
+
+```ts
+import { requireRole } from '@setu-ts/auth-plugin';
+import type { PagePolicy } from '@setu-ts/react-router-plugin';
+
+/** Only an admin may delete a record. */
+export const deletePolicy: PagePolicy = {
+  on: 'action',
+  middleware: [requireRole('admin')],
+};
+```
+
+The policy covers the page's delete form only. To limit the API route too, add the same check to it
+in `src/modules/<name>/<name>.controller.ts`: `middleware: [requireSignedIn, requireRole('admin')]`
+on its `routes.delete` call.
+
+`requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
+Then add the roles, which neither generated sign-in does:
+
+- Name them in the starter's `auth` option: `rbac: { roles: { admin: {} } }`. Without `rbac`,
+  `requireRole`
+  [answers 501 to every signed-in user](../packages/auth-plugin/README.md#guards-without-rbac).
+- Give them to the user at sign-in: pass `roles: ['admin']` beside the `id`. A user without the role
+  gets 403.
+
+To take deleting out, edit `<name>.$id._index.tsx`: remove the delete form, the `action`, and the
+`useActionData` result with its alert, then the imports and variables the linter reports as unused.
 
 ## Forms: an action and `pageAction`
 
@@ -144,7 +184,7 @@ export const invitePolicy: PagePolicy = {
     rateLimitMiddleware({
       windowMs: 60_000,
       max: 5,
-      // The template's sign-in stores `userEmail` in the session and sets no user.
+      // The template's placeholder stores `userEmail` in the session and sets no user.
       keyGenerator: (ctx) =>
         getSession(ctx).get<string>('userEmail') ??
         defaultRateLimitKey(ctx),
@@ -154,7 +194,8 @@ export const invitePolicy: PagePolicy = {
 ```
 
 Replace the template's placeholder sign-in first: it accepts any address, and each address gets its
-own allowance.
+own allowance. After `setu add auth --sign-in`, leave `keyGenerator` out: the default key counts per
+signed-in user.
 
 Register it in `setu.config.ts` under the starter's `reactRouter.pagePolicies`, keyed by the page's
 route id (for `app/routes/_app/invite._index.tsx`, `'routes/_app/invite._index'`), as the
@@ -173,11 +214,11 @@ function InviteForm({ csrfToken }: { csrfToken: string }) {
 }
 ```
 
-The limit counts per signed-in email. A signed-out caller gets the default key: `user:<id>` →
-`ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`. Without the `keyGenerator`, users
-behind one address share a limit, unless your sign-in sets `ctx.request.user`. For a limit inside
-the action's own code, use `createQuota` (`reserve`). An app with a hand-written intent check in its
-middleware keeps it.
+With the `keyGenerator`, the limit counts per signed-in email. A signed-out caller gets the default
+key: `user:<id>` → `ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`. Without the
+`keyGenerator`, users behind one address share a limit, unless your sign-in sets `ctx.request.user`.
+For a limit inside the action's own code, use `createQuota` (`reserve`). An app with a hand-written
+intent check in its middleware keeps it.
 
 ## Refusals in loaders and resource routes: `serviceCall`
 
@@ -414,5 +455,5 @@ first visit's cookie and CSRF token, and `signedInSession()`, the signed-in sess
 path. The route id of a page at `app/routes/_app/orders._index.tsx` is `routes/_app/orders._index`.
 
 The sign-in step those tests use lives in `test/support/sign-in.ts`, which belongs to the
-application: `setu` writes it once and never overwrites it. When the application replaces the
-template's placeholder sign-in, change `signIn` there to sign in the way the application does.
+application: `setu g module` writes it once and never overwrites it. `setu add auth --sign-in`
+replaces an unedited one. If you write another sign-in, change `signIn` there to match.

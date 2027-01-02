@@ -285,6 +285,10 @@ own placeholder and trust configuration before their first real release.
     headings.
 - Add the release's `CHANGELOG.md` entry, in the shape
   [Writing the CHANGELOG and the upgrade guide](#writing-the-changelog-and-the-upgrade-guide) sets.
+- **Update `docs/known-issues.md`.** Remove what this release fixes, add what is confirmed and open,
+  and set its `## <version>` heading to the version being cut. Never list a security problem there
+  before its fix is released; the page links `SECURITY.md` for reporting one. `release:verify`
+  refuses a heading naming an older version than the release.
 - **A release that carries reader action adds a `docs/upgrading.md` step.** A breaking change to
   published or generated output, a required member added to a public interface, a manifest or
   compiler-option edit: each gets a step in the guide, not a sentence buried in a feature entry. A
@@ -359,17 +363,17 @@ skipped, so retries resume. A prerelease uses tag `next`; an ordinary release us
 
 `release:verify` checks version sites, source `workspace:^` ranges, release-list coverage, non-stub
 exports, non-empty READMEs, manifest metadata, release assets, changelog PRs, changelog link
-definitions and release shape. The changelog link check requires a `[x]: …` definition for every
-released heading and an `[unreleased]` that compares from the newest release, so a cut cannot leave
-either to a hand edit. The changelog PR check exempts the release PR for the version being verified
-(`release/v<version>`): its source changes are the version bump, and the section it would have to
-name is the release itself. Without the exemption the check passes on the release PR, which is not
-merged yet, and fails on the tag (#452). For npm, `tsc -b` with `isolatedDeclarations` stands in for
-JSR's slow-type dry run; the JSR mirror runs that dry run itself in the `jsr-dry-run` job. The
-`@module`-first rule is retired because npm renders README.md; on JSR pages a description-first
-module JSDoc still hides the README, and no gate checks for it. The `@since` gate reads JSR through
-0.8.x and later claims from npm tarball `package/src/` sources. `check:versions` still catches stale
-specifiers outside manifests; fixtures remain data.
+definitions, the known-issues page heading and release shape. The changelog link check requires a
+`[x]: …` definition for every released heading and an `[unreleased]` that compares from the newest
+release, so a cut cannot leave either to a hand edit. The changelog PR check exempts the release PR
+for the version being verified (`release/v<version>`): its source changes are the version bump, and
+the section it would have to name is the release itself. Without the exemption the check passes on
+the release PR, which is not merged yet, and fails on the tag (#452). For npm, `tsc -b` with
+`isolatedDeclarations` stands in for JSR's slow-type dry run; the JSR mirror runs that dry run
+itself in the `jsr-dry-run` job. The `@module`-first rule is retired because npm renders README.md;
+on JSR pages a description-first module JSDoc still hides the README, and no gate checks for it. The
+`@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
+`check:versions` still catches stale specifiers outside manifests; fixtures remain data.
 
 `check:third-party` also runs in CI's static shard, so `ci:local` runs it too. It scans every
 tracked text file in a published package's directory, except its top-level `test/` folder and its

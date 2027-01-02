@@ -5,8 +5,12 @@
  * in-memory store, shared input parsing, a typed token and a managed index that
  * registers it (the module-service family survives `setu sync`). Without
  * `--page`, `/api/<name>` routes resolve the service with `resolveRequestService`.
- * `--page` writes a guarded React Router loader, action and form using
+ * `--page` writes three guarded React Router pages — the list with its create
+ * form, one record with its delete form, and the edit form — using
  * `getService`; add `--api` for outside callers to reach the same service.
+ * The form inputs and the field displays the pages share live in
+ * `module-page-parts.ts`, and the two record pages render in
+ * `module-record-pages.ts`.
  *
  * Every `/api` route carries the app-owned `requireSignedIn` middleware: an
  * anonymous GET, or an unsafe request from a session that has not signed in
@@ -51,6 +55,19 @@ import {
   storedFieldType,
   type Field,
 } from '../utils/fields.ts';
+import {
+  fieldDisplay,
+  fieldLabel,
+  fieldList,
+  formInputs,
+  LINK_CLASS,
+} from './module-page-parts.ts';
+import {
+  editPage,
+  moduleEditPagePath,
+  moduleRecordPagePath,
+  recordPage,
+} from './module-record-pages.ts';
 
 /** The page route `--page` writes for a module. */
 export function modulePagePath(names: DerivedNames): string {
@@ -504,43 +521,9 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
 `;
 }
 
-const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
-
-/**
- * A text input as both formatters lay it out: the class alone makes it too long for one line.
- * It takes no text while a create is being sent, because a successful one clears the form.
- */
-function styledInput(...attributes: readonly string[]): string {
-  const lines = [...attributes, 'readOnly={submitting}', `className='${INPUT_CLASS}'`];
-  return `<input\n${lines.map((line) => `              ${line}\n`).join('')}            />`;
-}
-const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
-const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
-
-/** The form's inputs: one labelled input per field, the default name otherwise. */
-function formInputs(fields?: readonly Field[]): string {
-  if (fields === undefined) {
-    return `          <label className='${LABEL_CLASS}'>\n            Name\n            ${styledInput("name='name'", `maxLength={${MODULE_TEXT_MAX_LENGTH}}`)}\n          </label>`;
-  }
-  return fields
-    .map((field) => {
-      const label = field.name.charAt(0).toUpperCase() + field.name.slice(1);
-      if (field.type === 'boolean') {
-        return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' disabled={submitting} />\n          </label>`;
-      }
-      const required = field.optional ? [] : ['required'];
-      const input =
-        field.type === 'string'
-          ? styledInput(
-              `name='${field.name}'`,
-              ...required,
-              `maxLength={${MODULE_TEXT_MAX_LENGTH}}`,
-            )
-          : styledInput("type='number'", `name='${field.name}'`, ...required, "step='any'");
-      return `          <label className='${LABEL_CLASS}'>\n            ${label}\n            ${input}\n          </label>`;
-    })
-    .join('\n');
-}
+/** The list table's header and body cells; colours come from the theme tokens. */
+const TABLE_TH_CLASS = 'border-b px-2 py-1 text-left font-medium';
+const TABLE_TD_CLASS = 'border-b px-2 py-1';
 
 /**
  * The action's parse argument: each field read from the form.
@@ -559,17 +542,53 @@ function actionParse(fields?: readonly Field[]): string {
     .join(', ')} }`;
 }
 
-/** The list item's displayed value: the first required field, else the first field. */
-function listItem(fields?: readonly Field[]): string {
-  if (fields === undefined) return '{item.name}';
+/** The field the list's link cell shows: the first required field, else the first. */
+function listedField(fields: readonly Field[]): Field {
   const required = fields.filter((field) => !field.optional);
-  const first = required[0] ?? fields[0];
-  return first.optional ? `{String(item.${first.name} ?? '')}` : `{String(item.${first.name})}`;
+  return required[0] ?? fields[0]!;
+}
+
+/**
+ * The list's link cell: the field's value as a link to the record. An optional
+ * field without a value shows the record's id, so the link always has a text.
+ */
+function linkCell(field: Field, kebab: string, link: string): string {
+  const value = `item.${field.name}`;
+  const text = !field.optional
+    ? fieldDisplay(field)
+    : field.type === 'boolean'
+      ? `{${value} === true ? 'Yes' : ${value} === false ? 'No' : item.id}`
+      : field.type === 'string'
+        ? `{${value} || item.id}`
+        : `{${value} ?? item.id}`;
+  return `                  <td className='${TABLE_TD_CLASS}'>
+                    <${link} to={\`/${kebab}/\${item.id}\`} className='${LINK_CLASS}'>${text}</${link}>
+                  </td>`;
+}
+
+/** The list's header row: one column per field. */
+function tableHeader(fields: readonly Field[]): string {
+  const cells = fields.map(
+    (field) =>
+      `                <th scope='col' className='${TABLE_TH_CLASS}'>${fieldLabel(field.name)}</th>`,
+  );
+  return `              <tr>\n${cells.join('\n')}\n              </tr>`;
+}
+
+/** The list's body: one row per record, with the link in the listed field's column. */
+function tableBody(fields: readonly Field[], listed: Field, kebab: string, link: string): string {
+  const cells = fields.map((field) =>
+    field === listed
+      ? linkCell(field, kebab, link)
+      : `                  <td className='${TABLE_TD_CLASS}'>${fieldDisplay(field)}</td>`,
+  );
+  return `                <tr key={item.id}>\n${cells.join('\n')}\n                </tr>`;
 }
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
   const one = recordNames(names).pascal;
+  const oneInWords = recordNames(names).kebab.replaceAll('-', ' ');
   const own = templateIdentifiers([one, names.camel, names.screaming]);
   const Form = own.local('Form', 'RouterForm');
   const Button = own.local('Button', 'UiButton');
@@ -580,6 +599,7 @@ function page(names: DerivedNames, fields?: readonly Field[]): string {
   const formElement = own.global('HTMLFormElement');
   const useEffect = own.local('useEffect', 'useFormEffect');
   const useRef = own.local('useRef', 'useFormRef');
+  const routerLink = own.local('Link', 'RouterLink');
   const runPageAction = own.local('pageAction', 'runPageAction');
   const createResult = own.local('result', 'createResult');
   const formRef = own.local('formRef', 'pageFormRef');
@@ -588,9 +608,12 @@ function page(names: DerivedNames, fields?: readonly Field[]): string {
   // `x` and `v2` spell their type and their token alike.
   const type = templateIdentifiers([names.screaming]);
   const record = type.local(one, `${one}Record`);
+  const list = fieldList(fields);
+  const first = listedField(list);
   return `import { ${own.specifier('useEffect', 'useFormEffect')}, ${own.specifier('useRef', 'useFormRef')} } from 'react';
 import {
   ${own.specifier('Form', 'RouterForm')},
+  ${own.specifier('Link', 'RouterLink')},
   redirect,
   useActionData,
   useFormAction,
@@ -660,10 +683,20 @@ export default function ${p}Page() {
     <${Card}>
       <${CardContent} className='grid gap-4'>
         <h1 className='text-2xl font-semibold'>${p} ({items.length})</h1>
-        <ul data-list='${names.kebab}' className='list-disc space-y-1 pl-5'>
-          {items.map((item) => <li key={item.id}>${listItem(fields)}</li>)}
-        </ul>
-        <${Form} ref={${formRef}} method='post'>
+        <div className='overflow-x-auto'>
+          <table data-list='${names.kebab}' className='w-full text-sm'>
+            <thead>
+${tableHeader(list)}
+            </thead>
+            <tbody>
+              {items.map((item) => (
+${tableBody(list, first, names.kebab, routerLink)}
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <h2 className='text-lg font-semibold'>New ${oneInWords}</h2>
+        <${Form} ref={${formRef}} method='post' className='space-y-4'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
           <${Button} type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</${Button}>
@@ -1043,13 +1076,28 @@ function fsTestPieces(fields: readonly Field[]): {
   readonly payloadJson: string;
   readonly payloadForm: string;
   readonly first: Field;
+  /** Whether the asserted field carries a value of this run's own. */
+  readonly unique: boolean;
   /** The statement declaring the value only this run's record has; empty for a boolean. */
   readonly uniqueLine: string;
+  /** The statement declaring a second value, for the record the `.data` request creates. */
+  readonly dataLine: string;
+  /** The statement declaring the value the edit form saves; empty for a boolean. */
+  readonly editLine: string;
   /** The form values of the record looked for, and the expression its list item shows. */
   readonly uniqueForm: string;
+  /** The form values of the `.data` request, with the second value in the asserted field. */
+  readonly dataForm: string;
+  /** The form values of the edit submission, one field changed. */
+  readonly editForm: string;
   readonly display: string;
-  /** The expression for that value as the end of a list item. */
+  /** The expression for that value as the end of a table cell. */
   readonly listed: string;
+  /** What the detail page shows for the created record, and for the edited one. */
+  readonly detailDisplay: string;
+  readonly editedDisplay: string;
+  /** The value the `.data` request's record shows. */
+  readonly dataDisplay: string;
   readonly recordType: string;
   readonly assertActual: string;
   readonly assertExpected: string;
@@ -1065,22 +1113,38 @@ function fsTestPieces(fields: readonly Field[]): {
   const posted = required.length > 0 ? required : [first];
   const formValue = (field: Field): string =>
     field.type === 'string' ? "'Example'" : field.type === 'number' ? "'1'" : "'on'";
-  const payloadForm = `{ ${posted
-    .map((field) => `${field.name}: ${formValue(field)}`)
-    .join(', ')} }`;
+  const formOf = (sent: readonly Field[]): string =>
+    sent.length === 0
+      ? '{}'
+      : `{ ${sent.map((field) => `${field.name}: ${formValue(field)}`).join(', ')} }`;
+  const payloadForm = formOf(posted);
   // A database keeps the records of earlier runs, so the test looks for a value of its own;
   // a number stays inside a 32-bit integer column.
   const unique = first.type !== 'boolean';
-  const uniqueForm = `{ ${posted
-    .map((field) => `${field.name}: ${unique && field === first ? 'unique' : formValue(field)}`)
-    .join(', ')} }`;
+  const withOwnValue = (own: string): string =>
+    `{ ${posted
+      .map((field) => `${field.name}: ${unique && field === first ? own : formValue(field)}`)
+      .join(', ')} }`;
+  const uniqueForm = withOwnValue('unique');
+  const dataForm = withOwnValue('uniqueData');
+  const random = 'String(1 + Math.floor(Math.random() * 2_000_000_000))';
   const uniqueLine = !unique
     ? ''
     : first.type === 'string'
       ? "      const unique = 'Example ' + crypto.randomUUID();\n"
-      : '      const unique = String(1 + Math.floor(Math.random() * 2_000_000_000));\n';
+      : `      const unique = ${random};\n`;
+  const dataLine = !unique
+    ? ''
+    : first.type === 'string'
+      ? "      const uniqueData = 'Example ' + crypto.randomUUID();\n"
+      : `      const uniqueData = ${random};\n`;
+  const editLine = !unique
+    ? ''
+    : first.type === 'string'
+      ? "      const editedValue = unique + ' edited';\n"
+      : `      const editedValue = ${random};\n`;
   const display = unique ? 'unique' : "'true'";
-  const listed = unique ? "'>' + unique + '</li>'" : "'>true</li>'";
+  const listed = unique ? "'>' + unique + '</a>'" : "'>Yes</a>'";
   const strict = required.find((field) => field.type !== 'boolean');
   const strictMessage =
     strict === undefined
@@ -1101,10 +1165,21 @@ function fsTestPieces(fields: readonly Field[]): {
     payloadJson: examplePayloadObject(fields),
     payloadForm,
     first,
+    unique,
     uniqueLine,
+    dataLine,
+    editLine,
     uniqueForm,
+    dataForm,
+    // The edit form wants every required field; a checkbox left out is unticked.
+    editForm: unique
+      ? withOwnValue('editedValue')
+      : formOf(posted.filter((field) => field !== first)),
     display,
     listed,
+    detailDisplay: unique ? "'<dd>' + unique + '</dd>'" : "'<dd>Yes</dd>'",
+    editedDisplay: unique ? "'<dd>' + editedValue + '</dd>'" : "'<dd>No</dd>'",
+    dataDisplay: unique ? 'uniqueData' : "'true'",
     recordType: first.optional ? '{ id: string }' : `{ id: string; ${first.name}: ${first.type} }`,
     assertActual: first.optional ? 'typeof record.id' : `record.${first.name}`,
     assertExpected: first.optional ? "'string'" : fieldExampleValue(first),
@@ -1116,12 +1191,27 @@ function fsTestPieces(fields: readonly Field[]): {
 function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): string {
   const url = `server.baseUrl + '/${names.kebab}'`;
   const actionUrl = `server.baseUrl + '/${names.kebab}?index'`;
-  if (fields !== undefined) {
-    const t = fsTestPieces(fields);
-    const invalid =
-      t.strictMessage === undefined
-        ? ''
-        : `      const invalidPage = await fetch(${url}, {
+  const t = fsTestPieces(fieldList(fields));
+  const dataType = `{ items: readonly { id: string; ${t.first.name}: ${t.first.type} }[] }`;
+  const pageDataRead = (target: string): string =>
+    `      const ${target} = await pageData<${dataType}>(
+        server.baseUrl,
+        '/${names.kebab}',
+        '${routeIdOf(names)}',
+        session,
+      );
+`;
+  // A record is found by the value this test posted, never by its position. A
+  // boolean has no value of its own, so there the created id is the one the
+  // list did not hold before, set aside under `known` as each record is taken.
+  const finderOf = (loaded: string, value: string): string =>
+    t.unique
+      ? `${loaded}.items.find((item) => String(item.${t.first.name}) === ${value})`
+      : `${loaded}.items.find((item) => !known.has(item.id))`;
+  const invalid =
+    t.strictMessage === undefined
+      ? ''
+      : `      const invalidPage = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
       ${eq('invalidPage.status', '200')}
@@ -1137,44 +1227,84 @@ function pageCase(names: DerivedNames, eq: Eq, fields?: readonly Field[]): strin
       const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
       ${eq('alertText', `'${t.strictMessage}'`)}
 `;
-    return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
+  const afterUnsigned =
+    fields !== undefined
+      ? ''
+      : `      const afterUnsigned = await fetch(${url}, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('afterUnsigned.status', '200')}
+      ${eq("(await afterUnsigned.text()).includes('Anonymous refusal')", 'false')}
+`;
+  const unsignedValues = fields === undefined ? "name: 'Anonymous refusal'" : `...${t.payloadForm}`;
+  const beforeRead = t.unique
+    ? ''
+    : `${pageDataRead('before')}      const known = new Set(before.items.map((item) => item.id));
+`;
+  return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
     const server = await startTestServer();
+    // The records this test creates; the clean-up below deletes them.
+    const created: { readonly id: string; readonly session: PageSession }[] = [];
     try {
       const session = await signedInSession(server.baseUrl);
       const headers = {
         cookie: session.cookie,
         'content-type': 'application/x-www-form-urlencoded',
       };
-${t.uniqueLine}      const page = await fetch(${url}, {
+${t.uniqueLine}${t.dataLine}${t.editLine}${beforeRead}      const page = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
       ${eq('page.status', '200')}
-      const created = await submitForm(
+      const createdResponse = await submitForm(
         server.baseUrl,
         '/${names.kebab}?index',
         await page.text(),
         ${t.uniqueForm},
         session,
       );
-      ${eq('created.status', '303')}
-      ${eq("created.headers.get('location')", `'/${names.kebab}'`)}
-      await created.text();
+      await createdResponse.text();
+${pageDataRead('loaded')}      const record = ${finderOf('loaded', t.display)};
+      if (record !== undefined) created.push({ id: record.id, session });
+      ${eq('createdResponse.status', '303')}
+      ${eq("createdResponse.headers.get('location')", `'/${names.kebab}'`)}
+      if (record === undefined) throw new Error('The created record is missing from the list.');
       const read = await fetch(${url}, {
         headers: { cookie: session.cookie },
       });
       ${eq('read.status', '200')}
       const html = await read.text();
-      // Read the module's own list, not the first <li> a layout may render.
-      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
+      // Read the module's own table, not the first row a layout may render.
+      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/table>/.exec(html)?.[1] ?? '';
       ${eq(`list.includes(${t.listed})`, 'true')}
-      const loaded = await pageData<{ items: readonly { ${t.first.name}: ${t.first.type} }[] }>(
+${t.unique ? '' : '      known.add(record.id);\n'}      const detail = await fetch(server.baseUrl + '/${names.kebab}/' + record.id, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('detail.status', '200')}
+      ${eq(`(await detail.text()).includes(${t.detailDisplay})`, 'true')}
+      const edit = await fetch(server.baseUrl + '/${names.kebab}/' + record.id + '/edit', {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('edit.status', '200')}
+      const edited = await submitForm(
         server.baseUrl,
-        '/${names.kebab}',
-        '${routeIdOf(names)}',
+        '/${names.kebab}/' + record.id + '/edit',
+        await edit.text(),
+        ${t.editForm},
         session,
       );
-      const loadedValues = loaded.items.map((item) => String(item.${t.first.name}));
-      ${eq(`loadedValues.includes(${t.display})`, 'true')}
+      ${eq('edited.status', '303')}
+      ${eq("edited.headers.get('location')", `'/${names.kebab}/' + record.id`)}
+      await edited.text();
+      const reread = await fetch(server.baseUrl + '/${names.kebab}/' + record.id, {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('reread.status', '200')}
+      ${eq(`(await reread.text()).includes(${t.editedDisplay})`, 'true')}
+      const missing = await fetch(server.baseUrl + '/${names.kebab}/' + crypto.randomUUID(), {
+        headers: { cookie: session.cookie },
+      });
+      ${eq('missing.status', '404')}
+      await missing.text();
 ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         headers,
@@ -1187,118 +1317,37 @@ ${invalid}      const refused = await fetch(${actionUrl}, {
         method: 'POST',
         redirect: 'manual',
         headers: anonymous.headers({ 'content-type': 'application/x-www-form-urlencoded' }),
-        body: new URLSearchParams({ ...${t.payloadForm}, _csrf: anonymous.token }),
+        body: new URLSearchParams({ ${unsignedValues}, _csrf: anonymous.token }),
       });
       ${eq('unsigned.status', '302')}
       ${eq("unsigned.headers.get('location')", "'/login'")}
       await unsigned.text();
+${afterUnsigned}      // React Router targets the index route's <Form> through .data?index with JavaScript.
       const data = await fetch(server.baseUrl + '/${names.kebab}.data?index', {
         method: 'POST',
         redirect: 'manual',
         headers,
-        body: new URLSearchParams({ ...${t.payloadForm}, _csrf: session.token }),
+        body: new URLSearchParams({ ...${t.dataForm}, _csrf: session.token }),
       });
-      ${eq('data.status < 400', 'true')}
       await data.text();
-    } finally {
-      await server.stop();
-    }
-  });
-`;
-  }
-  return `  it('creates through the page action and checks validation, CSRF and sign-in', async () => {
-    const server = await startTestServer();
-    try {
-      const session = await signedInSession(server.baseUrl);
-      const headers = {
-        cookie: session.cookie,
-        'content-type': 'application/x-www-form-urlencoded',
-      };
-      // A database keeps the records of earlier runs, so the test looks for one of its own.
-      const unique = 'Example ' + crypto.randomUUID();
-      const page = await fetch(${url}, {
-        headers: { cookie: session.cookie },
-      });
-      ${eq('page.status', '200')}
-      const created = await submitForm(
-        server.baseUrl,
-        '/${names.kebab}?index',
-        await page.text(),
-        { name: unique },
-        session,
-      );
-      ${eq('created.status', '303')}
-      ${eq("created.headers.get('location')", `'/${names.kebab}'`)}
-      await created.text();
-      const read = await fetch(${url}, {
-        headers: { cookie: session.cookie },
-      });
-      ${eq('read.status', '200')}
-      const html = await read.text();
-      // Read the module's own list, not the first <li> a layout may render.
-      const list = /data-list="${names.kebab}"[^>]*>([\\s\\S]*?)<\\/ul>/.exec(html)?.[1] ?? '';
-      ${eq("list.includes('>' + unique + '</li>')", 'true')}
-      // The loader data the page renders, read as the browser's router reads it.
-      const loaded = await pageData<{ items: readonly { name: string }[] }>(
-        server.baseUrl,
-        '/${names.kebab}',
-        '${routeIdOf(names)}',
-        session,
-      );
-      const loadedNames = loaded.items.map((item) => item.name);
-      ${eq('loadedNames.includes(unique)', 'true')}
-      const invalidPage = await fetch(${url}, {
-        headers: { cookie: session.cookie },
-      });
-      ${eq('invalidPage.status', '200')}
-      const invalid = await submitForm(
-        server.baseUrl,
-        '/${names.kebab}?index',
-        await invalidPage.text(),
-        { name: '' },
-        session,
-      );
-      ${eq('invalid.status', '200')}
-      const invalidHtml = await invalid.text();
-      const alertText = /<[^>]*\\brole="alert"[^>]*>([^<]*)<\\/[^>]+>/.exec(invalidHtml)?.[1] ?? '';
-      ${eq('alertText', `'A non-empty name is required.'`)}
-      const refused = await fetch(${actionUrl}, {
-        method: 'POST',
-        headers,
-        body: new URLSearchParams({ name: 'Refused' }),
-      });
-      ${eq('refused.status', '403')}
-      await refused.text();
-      const anonymous = await anonymousSession(server.baseUrl);
-      const unsigned = await fetch(${actionUrl}, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: anonymous.headers({ 'content-type': 'application/x-www-form-urlencoded' }),
-        body: new URLSearchParams({ name: 'Anonymous refusal', _csrf: anonymous.token }),
-      });
-      ${eq('unsigned.status', '302')}
-      ${eq("unsigned.headers.get('location')", "'/login'")}
-      await unsigned.text();
-      const afterUnsigned = await fetch(${url}, {
-        headers: { cookie: session.cookie },
-      });
-      ${eq('afterUnsigned.status', '200')}
-      ${eq("(await afterUnsigned.text()).includes('Anonymous refusal')", 'false')}
-      // React Router targets the index route's <Form> through .data?index with JavaScript.
-      const data = await fetch(server.baseUrl + '/${names.kebab}.data?index', {
-        method: 'POST',
-        redirect: 'manual',
-        headers,
-        body: new URLSearchParams({ name: unique + ' data', _csrf: session.token }),
-      });
+${pageDataRead('dataLoaded')}      const dataRecord = ${finderOf('dataLoaded', t.dataDisplay)};
+      if (dataRecord !== undefined) created.push({ id: dataRecord.id, session });
       ${eq('data.status < 400', 'true')}
-      await data.text();
-      const afterData = await fetch(${url}, {
-        headers: { cookie: session.cookie },
-      });
-      ${eq('afterData.status', '200')}
-      ${eq("(await afterData.text()).includes(unique + ' data')", 'true')}
+      ${eq('dataRecord !== undefined', 'true')}
     } finally {
+      // A failed clean-up is printed, not thrown: it must not hide the test's own error.
+      for (const { id, session } of created) {
+        try {
+          const path = '/${names.kebab}/' + id + '?index';
+          const deleted = await postForm(server.baseUrl, path, {}, session);
+          await deleted.text();
+          if (deleted.status !== 303) {
+            console.error('Could not delete the test record ' + id + ': ' + deleted.status);
+          }
+        } catch (error) {
+          console.error('Could not delete the test record ' + id + '.', error);
+        }
+      }
       await server.stop();
     }
   });
@@ -1622,7 +1671,7 @@ describe('${names.kebab} module', () => {
   return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 import { anonymousSession, signedInSession } from '../../../test/support/session.ts';
-${page ? "import { pageData, submitForm } from '../../../test/support/pages.ts';\n" : ''}
+${page ? "import { pageData, type PageSession, postForm, submitForm } from '../../../test/support/pages.ts';\n" : ''}
 describe('${names.kebab} e2e', () => {
 ${[...(page ? [pageCase(names, eq, fields)] : []), ...(api ? [apiCase(base, eq, fields)] : [])].join('')}});
 `;
@@ -1680,7 +1729,11 @@ export function generateFullStackModule(
       contents: renderFunctionalModuleBarrel([...(options.modules ?? []), names.kebab]),
     },
     ...(options.page === true
-      ? [{ path: modulePagePath(names), contents: page(names, fields) }]
+      ? [
+          { path: modulePagePath(names), contents: page(names, fields) },
+          { path: moduleRecordPagePath(names), contents: recordPage(names, fields) },
+          { path: moduleEditPagePath(names), contents: editPage(names, fields) },
+        ]
       : []),
     ...(options.runtime === 'cloudflare-workers'
       ? []

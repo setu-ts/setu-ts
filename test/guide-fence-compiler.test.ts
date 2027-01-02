@@ -92,7 +92,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 16,
   },
-  'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
+  'docs/tutorial.md': { total: 30, ts: 6, compile: 0, external: 0, pseudocode: 0, skipped: 24 },
   'docs/programmatic-api.md': {
     // The Hono middleware section adds one fence: it imports `@setu-ts/common`
     // beside `hono`, so it compiles as a fragment through the committed `ctx`
@@ -341,12 +341,16 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 5,
   },
   'docs/auth-sign-in.md': {
-    total: 24,
-    ts: 22,
-    compile: 22,
+    // 22/24 until the ready-made sign-in: the command section adds the users
+    // table, the registration service method and the pagePolicies entry as
+    // compiling fences, the placeholder recipe keeps its seven, and the
+    // command itself is one more skipped shell fence.
+    total: 28,
+    ts: 25,
+    compile: 25,
     external: 0,
     pseudocode: 0,
-    skipped: 2,
+    skipped: 3,
   },
   'docs/auth-tokens.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
   'docs/auth-limits-events.md': {
@@ -378,7 +382,7 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
   // invite form that names its intent beside the CSRF token.
   // +1 compiling: storing a page's records in PostgreSQL.
-  'docs/pages.md': { total: 11, ts: 11, compile: 11, external: 0, pseudocode: 0, skipped: 0 },
+  'docs/pages.md': { total: 12, ts: 12, compile: 12, external: 0, pseudocode: 0, skipped: 0 },
   'docs/cli-generate.md': { total: 9, ts: 3, compile: 3, external: 0, pseudocode: 0, skipped: 6 },
 };
 
@@ -466,12 +470,17 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The NATS client install command in the same guide (+1 skipped shell fence).
   // The typed token example in docs/custom-plugins.md (+1 compiling).
   // Storing one credentials value in docs/cli-build.md (+1 skipped shell fence).
-  total: 548,
-  ts: 381,
-  compile: 339,
+  // The database steps `setu add database` now does itself leave docs/tutorial.md
+  // (-3 project files, -5 skipped).
+  // The delete policy in docs/pages.md (+1 compiling).
+  // The ready-made sign-in command in docs/auth-sign-in.md (+3 compiling, +1
+  // skipped shell fence).
+  total: 545,
+  ts: 382,
+  compile: 343,
   external: 33,
   pseudocode: 0,
-  skipped: 167,
+  skipped: 163,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -576,7 +585,7 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
     const projectFences = all.filter(({ kind }) => kind === 'compile-in-project');
     expect(projectFences.map(({ fence }) => fence.guide)).toEqual(
-      Array(9).fill('docs/tutorial.md'),
+      Array(6).fill('docs/tutorial.md'),
     );
   });
 

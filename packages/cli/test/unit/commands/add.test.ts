@@ -1095,17 +1095,16 @@ describe('M139d add request and backend contracts', () => {
   it.each([
     ['mail', 'smtp', '--provider', 'MailPlugin', 'mail'],
     ['database', 'drizzle', '--type', 'DatabasePlugin', 'database'],
-  ])('M2 prints the starter backend arm for %s', async (name, arm, flag, symbol, property) => {
+  ])('M2 writes the starter backend arm for %s', async (name, arm, flag, symbol, property) => {
     const h = await stack();
     expect(await h.run([name, flag, arm, '--dir', '/app/shop'])).toBe(0);
     const output = h.out.join('\n');
-    // The smtp arm's call the CLI can build whole is WRITTEN as the starter's
-    // `mail:` arm; drizzle names application-owned identifiers, so
-    // its arm option is still printed.
-    expect(
-      name === 'mail' ? h.read('/app/shop/setu.config.ts').replace(/\s+/g, ' ') : output,
-    ).toContain(`${property}: { ${property === 'mail' ? 'provider' : 'type'}: '${arm}'`);
-    if (name === 'mail') expect(output).toContain('wired mail in setu.config.ts');
+    // Both arms the CLI can build whole are WRITTEN as the starter's own
+    // option, with the module import the option reads.
+    expect(h.read('/app/shop/setu.config.ts').replace(/\s+/g, ' ')).toContain(
+      `${property}: { ${property === 'mail' ? 'provider' : 'type'}: '${arm}'`,
+    );
+    expect(output).toContain(`wired ${property} in setu.config.ts`);
     // No plugin registration line: the starter owns the arm. (The smtp arm's
     // test-override line names MailPlugin() for createTestApp, which is not one.)
     expect(output).not.toContain(`In setu.config.ts: ${symbol}(`);
@@ -9128,7 +9127,9 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
     expect(await h.run(['auth', '--dir', '/app/shop', '--dry-run']), h.err.join('\n')).toBe(0);
     const out = h.out.join('\n');
     expect(out).toContain('would wire auth in setu.config.ts');
-    expect(out).toContain('The full-stack password sign-in recipe:');
+    expect(out).toContain(
+      'For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
+    );
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 

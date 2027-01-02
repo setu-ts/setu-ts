@@ -122,7 +122,12 @@ import {
 } from '../utils/interruption.ts';
 
 import { createCommandRunner, type CommandRunner } from '../utils/run-command.ts';
-import { kernelShadows, readPagePaths } from '../utils/react-router-routes.ts';
+import {
+  kernelShadows,
+  modulePageAddresses,
+  pageOccupies,
+  readPagePaths,
+} from '../utils/react-router-routes.ts';
 import { isMissingPath, failureText, withFailedPath } from '../utils/filesystem-errors.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
@@ -295,7 +300,7 @@ function printSchematics(
   log('  --adopt-controllers The first module only: move src/controllers/ and src/services/');
   log('                      into it, rewriting imports and keeping their URLs');
   log(
-    '  --page             g module in a full-stack project: page with loader and action; add --api',
+    '  --page             g module in a full-stack project: list, record and edit pages; add --api',
   );
   log('  --api              With --page, also write /api routes for callers outside the app');
   log(
@@ -858,10 +863,13 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     // A page-only module writes no kernel route, so it has nothing to shadow.
     const writesController = schematicName !== 'module' || !page || api;
     if (!pages.ok) {
-      if (writesController)
-        deps.error(
-          `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${base} and ${base}/:id against app/routes.ts and app/routes/ by hand.`,
-        );
+      const addresses = [
+        ...(writesController ? [base, `${base}/:id`] : []),
+        ...(page ? modulePageAddresses(names.kebab) : []),
+      ];
+      deps.error(
+        `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${addresses.join(', ')} against app/routes.ts and app/routes/ by hand.`,
+      );
     } else {
       const shadowed = writesController
         ? pages.paths.find((path) => kernelShadows(base, path))
@@ -877,16 +885,21 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         );
         return EXIT_ERROR;
       }
-      // `--page` adds a page at /<name>: an existing page there would be
-      // shadowed or, for /login, the guarded page would redirect to itself.
-      const pagePath = `/${names.kebab}`;
-
-      const existing = page
-        ? pages.paths.find((path) => path.replace(/\/+$/, '') === pagePath)
-        : undefined;
-      if (existing !== undefined) {
+      // `--page` adds three pages: /<name>, /<name>/:id and /<name>/:id/edit.
+      // An existing page at any of those addresses would shadow the new route
+      // file or be shadowed by it, so refuse before anything is planned. Only
+      // the segment shapes compare: any parameter name takes /<name>/:id, and a
+      // fixed page such as /orders/new does not.
+      const addresses = page ? modulePageAddresses(names.kebab) : [];
+      const occupied = addresses
+        .map((shape) => {
+          const found = pages.paths.find((path) => pageOccupies(path, shape));
+          return found === undefined ? undefined : { shape, found };
+        })
+        .find((entry) => entry !== undefined);
+      if (occupied !== undefined) {
         deps.error(
-          `Cannot generate module "${names.kebab}" with --page: the page ${pagePath} already exists (${escapeName(pages.files.get(existing)!)}).`,
+          `Cannot generate module "${names.kebab}" with --page: the page ${escapeName(occupied.found)} already exists (${escapeName(pages.files.get(occupied.found)!)}).`,
         );
         deps.error('Choose another module name, or generate the module without --page.');
         return EXIT_ERROR;

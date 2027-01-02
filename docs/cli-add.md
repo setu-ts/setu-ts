@@ -6,14 +6,15 @@ the backend needs.
 
 ## Quick reference
 
-| Task                              | Command                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------- |
-| Add a package                     | `setu add validation`                                                        |
-| Add several at once               | `setu add mail database --provider smtp --type drizzle --dialect postgresql` |
-| Pick a backend                    | `setu add cache --store redis`                                               |
-| Preview without writing           | `setu add database --type prisma --dry-run`                                  |
-| Add server-rendered, styled views | `setu add view`                                                              |
-| Add the view engine only          | `setu add view --plugin-only`                                                |
+| Task                                | Command                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------- |
+| Add a package                       | `setu add validation`                                                        |
+| Add several at once                 | `setu add mail database --provider smtp --type drizzle --dialect postgresql` |
+| Pick a backend                      | `setu add cache --store redis`                                               |
+| Add the ready-made password sign-in | `setu add auth --sign-in`                                                    |
+| Preview without writing             | `setu add database --type prisma --dry-run`                                  |
+| Add server-rendered, styled views   | `setu add view`                                                              |
+| Add the view engine only            | `setu add view --plugin-only`                                                |
 
 ## Add a package
 
@@ -63,6 +64,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add di`, `add feature-flags`                         | `DiPlugin()`, `FeatureFlagsPlugin` with one example flag, switched off, that you replace                                         |
 | `add database --type memory`                          | `DatabasePlugin({ type: 'memory' })`                                                                                             |
 | `add database --type drizzle` or `prisma`             | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)                             |
+| the same, with `drizzle`                              | also `src/database/schema.ts`, `src/database/client.ts` and the registration; not on Workers                                     |
 | `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`)           |
 | `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself                    |
 | `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                                  |
@@ -75,6 +77,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add openapi`                                         | `OpenApiPlugin` with the project's name as the title; a bare `OpenApiPlugin()` is kept                                           |
 | `add messaging`                                       | `MessagingPlugin`, and in a functional project the registration of the handlers `g subscription` writes                          |
 | `add auth`                                            | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed                    |
+| `add auth --sign-in`                                  | the ready-made password sign-in of the full-stack template; see [below](#ready-made-sign-in-setu-add-auth---sign-in)             |
 | `add websocket`                                       | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                                         |
 | `add telemetry`                                       | `TelemetryPlugin` without spans for `/live`, `/ready`, `/health` and `/metrics`; it records nothing until you pass an `exporter` |
 | `add vector-store --dimensions <n>`                   | `VectorStorePlugin` with a `MemoryVectorStore` and one `documents` collection of that vector length                              |
@@ -109,7 +112,62 @@ setu add session --remember 2592000
   sessions. It must be at least the session's own `maxAge` (7200 unless set).
 - `setu add auth` prints the
   [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
-  recipe; the CLI generates no accounts, because the directory is the application's user table.
+  recipe; the CLI does not generate the account directory those two read.
+
+## Ready-made sign-in (`setu add auth --sign-in`)
+
+```bash
+setu add auth --sign-in
+```
+
+It writes the password sign-in of the full-stack template: the users table, the account module, the
+login and sign-out pages, the guards, the `auth` and `pagePolicies` wiring, and the
+[`user:add` script](#create-the-first-user-useradd). What it writes, how to extend it and how to do
+the same by hand: [In the full-stack template](./auth-sign-in.md#in-the-full-stack-template).
+
+It needs:
+
+- the functional full-stack template: `setu new <name> --template full-stack`, or
+  `setu generate app <name> --template full-stack` for a workspace member
+- the database files `setu add database --type drizzle` writes
+
+It refuses, writing nothing, and names the file or the missing step, when:
+
+- a workspace root runs it: pass `--dir <member directory>`
+- the project targets Workers: it writes a Drizzle user table, and a Worker keeps its database in D1
+- `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
+- `setu.config.ts` already registers auth, already has a policy for the login page, may get
+  `pagePolicies` through a spread or a computed key, or has a shape the command cannot edit
+- the project already has a `users` table, a file with Drizzle tables cannot be parsed, or not every
+  TypeScript file under `src/` can be read: over 1 MiB, no access, a linked file or folder, more
+  than 16 levels deep, or more than 2,000 files (this refusal names no file)
+- `src/modules/account/` or `src/database/user-table.ts` already exists
+- one of the pages and guards, or `src/modules/index.ts`, no longer holds what the CLI wrote: the
+  run names them and links the by-hand guide
+- the manifest cannot be edited, or already has a `user:add` entry that says something else
+
+A run that finds its own work already in place says so, writes nothing and exits 0. `--dry-run`
+lists the same files and writes none. Run the printed install command afterwards, then `db:generate`
+and `db:migrate` for the users table.
+
+### Create the first user (`user:add`)
+
+The command adds a `user:add` script. Run it with the email; it asks for the password:
+
+```bash
+npm run user:add -- you@example.com
+```
+
+On Deno, run `deno task user:add you@example.com`. At a terminal it asks twice, without showing what
+is typed. In a script, give it the password on standard input, from a file or a secret store:
+
+```bash
+npm run user:add -- you@example.com < password.txt
+```
+
+Do not type the password into the command line, not even for `echo`: the shell keeps it in its
+history. The exit code is 0 when the user was added, 1 when not (one line says why), 2 for a wrong
+command line and 130 when you cancel.
 
 ## Document bearer sign-in
 
@@ -155,9 +213,34 @@ setu add database --type prisma
 ```
 
 Drizzle adds `db:generate` and `db:migrate` with drizzle-kit, and `drizzle.config.ts`; Prisma adds
-`db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`. You write the
-schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
-[database setup](../packages/database-plugin/README.md#prisma-7-setup).
+`db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`.
+
+On Node, Bun and Deno, `add database --type drizzle` also writes:
+
+- `src/database/schema.ts`: export your tables here. A table's export name is the name
+  `getRepository()` takes.
+- `src/database/client.ts`: its `databaseOptions()` reads `DATABASE_URL`, opens the pool, passes
+  every exported table, and ends the pool when the application stops.
+- the registration in `setu.config.ts`, and the driver in the project's dependencies.
+
+They are written together or not at all. None of the three is written, and the steps are printed,
+when:
+
+- one of the two files already exists
+- a database is already registered in `setu.config.ts` or in a file under `src/`
+- `setu.config.ts` cannot be edited, or a manifest cannot be read
+- an import map points a `@setu-ts/` package somewhere else
+- `drizzle.config.ts` names another schema file
+
+On Workers the D1 registration is printed. With Prisma you write `prisma/schema.prisma` yourself:
+see the [database setup](../packages/database-plugin/README.md#prisma-7-setup).
+
+Some packages ask for a table by a fixed name:
+
+- **Outbox and inbox:** export the table as `Outbox` or `Inbox`, or add it under that name to
+  `drizzleTables` in `src/database/client.ts`.
+- **Idempotency and notification stores:** the same, as `Idempotency` or `Notification`.
+- **Agent runs:** add `...schema.AGENT_RUN_TABLES` to `drizzleTables` in the same file.
 
 The tests get a database of their own, so they never write to the one you develop against. `add`
 puts its address in `.env.test` (`app_test` on the same PostgreSQL server, `<member>_test` for a
@@ -219,9 +302,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 ### What is recorded and written
 
 - The peers a backend needs are recorded, such as `drizzle-orm` for Drizzle and `mongodb` for
-  MongoDB. The clients your own code creates are not. They are in the printed install command: `pg`
-  or `@libsql/client` for Drizzle, `@prisma/client@7`, `@prisma/adapter-pg@7` and `pg` for Prisma,
-  and the Qdrant client for `--adapter qdrant`. Every printed registration names its imports.
+  MongoDB. The clients your own code creates are not; they are in the printed install command:
+  `@prisma/client@7`, `@prisma/adapter-pg@7` and `pg` for Prisma, and the Qdrant client for
+  `--adapter qdrant`. Drizzle's `pg` or `@libsql/client` is recorded when the command writes
+  `src/database/client.ts`, and printed otherwise. Every printed registration names its imports.
 - `AuthPlugin` is written only when the dotenv file holds one `JWT_SECRET` of at least 32 bytes with
   no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
 - `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the
@@ -246,8 +330,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   workspace's name, so members share one topic.
 - `add agent-runs` writes a definition that starts, but whose runs fail until you choose its model.
   With Drizzle on PostgreSQL it also writes the four tables to `src/database/agent-run-tables.ts`
-  and exports them from `src/database/schema.ts`; pass `AGENT_RUN_TABLES` in `drizzleTables`. On
-  another database, see [the tables](../packages/agent-runs-plugin/README.md#tables).
+  and exports them from `src/database/schema.ts`; pass `AGENT_RUN_TABLES` in `drizzleTables`, or
+  with the generated client module add `...schema.AGENT_RUN_TABLES` to `drizzleTables` in
+  `src/database/client.ts`. On another database, see
+  [the tables](../packages/agent-runs-plugin/README.md#tables).
 - `add audit` writes `storage: 'log'`: entries go to the app's log, not to a table you can query.
   `memory` loses them at a restart. `--storage file` on Deno gives the start tasks
   `--allow-write=./audit.log`. `storage: 'database'` and a store of your own need code you write;

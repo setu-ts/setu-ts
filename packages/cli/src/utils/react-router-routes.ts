@@ -59,6 +59,38 @@ export function kernelShadows(kernelBase: string, page: string): boolean {
   );
 }
 
+/**
+ * The three page addresses `g module <name> --page` writes, as address shapes:
+ * `/<name>`, `/<name>/:id` and `/<name>/:id/edit`.
+ *
+ * @param kebab - The module's kebab-case name
+ * @returns The three shapes, in file order
+ */
+export function modulePageAddresses(kebab: string): readonly string[] {
+  return [`/${kebab}`, `/${kebab}/:id`, `/${kebab}/:id/edit`];
+}
+
+/**
+ * Whether one rendered page path occupies an address shape. Only the segment
+ * shapes compare: any parameter name takes a parameter slot (`/orders/:orderId`
+ * occupies `/orders/:id`), and a fixed page such as `/orders/new` occupies
+ * nothing — a static segment outranks a dynamic one, so both keep their own
+ * matches. A splat (`*`) is neither: it retains other matches.
+ *
+ * @param path - A page path as React Router resolved it, for example `/orders/:orderId`
+ * @param shape - The address shape to compare against, for example `/orders/:id`
+ * @returns True when the path occupies the shape
+ */
+export function pageOccupies(path: string, shape: string): boolean {
+  const segments = normalized(path).split('/').filter(Boolean);
+  const wanted = shape.split('/').filter(Boolean);
+  if (segments.length !== wanted.length) return false;
+  return wanted.every((segment, index) =>
+    // Equal lengths, so the segment at the same position always exists.
+    segment.startsWith(':') ? segments[index]!.startsWith(':') : segments[index] === segment,
+  );
+}
+
 /** A failed read is advisory: projects may generate before installing frontend dependencies. */
 export type PagePathsResult =
   | {

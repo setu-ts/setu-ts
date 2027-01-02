@@ -127,6 +127,42 @@ export function unwrapValue(node: AstNode | undefined): AstNode | undefined {
   return current;
 }
 
+/** Fields of a parsed node that hold no child nodes a scan reads. */
+const NON_NODE_FIELDS: ReadonlySet<string> = new Set([
+  'loc',
+  'start',
+  'end',
+  'leadingComments',
+  'innerComments',
+  'trailingComments',
+]);
+
+/**
+ * Visits `node` and every node inside it, depth-first in field order: each
+ * field of each node is followed when it is a node or a list of nodes. A scan
+ * that needs one shape anywhere in a file (a call, a declaration) walks with
+ * this instead of hand-rolling its own recursion. A visitor that answers
+ * `false` keeps the walk out of that node.
+ *
+ * @param node - A parsed node, a field of one, or a list field of one
+ * @param visit - Called once per node, the outermost first
+ * @since 0.15.0
+ */
+export function visitNodes(node: unknown, visit: (node: AstNode) => unknown): void {
+  // A list of its own, not recursion: a long `a + b + …` nests deeper than the call stack.
+  const pending: unknown[] = [node];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index -= 1) pending.push(current[index]);
+      continue;
+    }
+    if (!isNode(current) || visit(current) === false) continue;
+    const fields = Object.entries(current).filter(([key]) => !NON_NODE_FIELDS.has(key));
+    for (const [, value] of fields.reverse()) pending.push(value);
+  }
+}
+
 const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
   'TSAsExpression',
   'TSSatisfiesExpression',

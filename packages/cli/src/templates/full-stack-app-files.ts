@@ -892,7 +892,7 @@ export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
 }
 
-// Replace this placeholder sign-in action and its warning when you add a credential check.
+// A placeholder: \`setu add auth --sign-in\` replaces this action and its warning (not on Workers).
 let warnedAboutPlaceholder = false;
 
 /**
@@ -911,9 +911,9 @@ export async function action({ request, context }: { request: Request; context: 
   const form = await request.formData();
   const email = String(form.get('email') ?? '');
 
-  // Replace with a real credential check through a request-bound module service:
-  // getService(context, <TOKEN>). See "In the full-stack template" at
-  // https://setu-ts.dev/docs/auth-sign-in/.
+  // \`setu add auth --sign-in\` writes a real credential check, except on Workers. To write your own, call
+  // a request-bound module service: getService(context, <TOKEN>). See "In the
+  // full-stack template" at https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
   }
@@ -923,7 +923,7 @@ export async function action({ request, context }: { request: Request; context: 
     try {
       if (context.get(servicesContext)?.has(CAPABILITIES.LOGGER)) {
         getService(context, CAPABILITIES.LOGGER).warn(
-          'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+          'Placeholder sign-in accepts any password. Run setu add auth --sign-in (not on Workers), or write a check in the login action.',
         );
       }
     } catch {
@@ -1122,8 +1122,8 @@ the form, and the header's Sign out opens \`app/routes/_app/logout.tsx\`, whose 
 \`app/\` imports kernel code only through \`~kernel/*\`, and only types, \`*.token.ts\` modules and
 data modules under \`src/shared/\`: \`setu check\` refuses any other value import (setu.E017), except in
 React Router .server modules, so no server code reaches the browser bundle. Keep a token file to its token. Add a module with
-\`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (a page whose
-action writes through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
+\`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (list, record and edit
+pages whose actions write through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
 
 ## Calling the API
 
@@ -1138,11 +1138,11 @@ receiver, or a separately mounted protocol surface) goes in \`csrf.exclude\`; ne
 route there.
 
 Routes \`setu generate module\` writes are behind sign-in: it writes a \`requireSignedIn\`
-middleware to \`src/shared/require-signed-in.ts\` — once, and never overwritten — and lists it
+middleware to \`src/shared/require-signed-in.ts\` when that file does not exist yet, and lists it
 on every route it writes, so an anonymous GET, or an unsafe request from a session that has not
 signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
-an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open and that file does not exist yet:
-run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
+an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open. To close it, run
+\`setu add auth --sign-in\` (not on Workers) or \`setu generate module <name>\` if that file is missing, then add \`middleware: [requireSignedIn]\`
 to the products route before it serves real data. A client outside the browser with a session
 cookie signs in like the page does; a header-credential client needs a credential check added to
 \`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session). When

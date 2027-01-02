@@ -466,14 +466,15 @@ it('prints the whole nested arm when the parent arm is unset', async () => {
   expect(out).toContain('In setu.config.ts: realtime: { backplane:');
 });
 
-it('keeps the full-stack password sign-in recipe after writing the auth arm', async () => {
+it('keeps the ready-made sign-in line and the by-hand recipe after writing the auth arm', async () => {
   const h = await scaffold();
   expect(await h.add(['auth']), h.out.join('\n')).toBe(0);
   expect(h.fs.read(CONFIG_PATH)).toContain('auth: { jwt: {}, rbac: { roles: {} } },');
   const out = h.out.join('\n');
   expect(out).toContain(
-    `  The full-stack password sign-in recipe: ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`,
+    'For a ready-made password sign-in, run setu add auth --sign-in, after removing any auth',
   );
+  expect(out).toContain(`  ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`);
   expect(out).toContain(
     '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
   );

@@ -113,6 +113,9 @@ building production-ready applications with our plugin-first, runtime-independen
   - Removing `experimentalDecorators` from your own manifest
   - Adding required `IRepository` members to hand-written implementors
 
+- [Known issues](./known-issues.md)
+  - What is confirmed and open in the current release
+
 ## Migration Guides
 
 - [Migrating from NestJS](./migration-nestjs.md)

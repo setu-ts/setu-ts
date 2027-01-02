@@ -18,6 +18,7 @@ import {
   type ConfigParseBudget,
 } from './config-ast.ts';
 import type { Finding } from './diagnose.ts';
+import { ADD_USER_PATH } from '../templates/sign-in-files.ts';
 import { referenceMask } from './reference-mask.ts';
 
 /** Files read in one check: far more than a project keeps under `src/`. */
@@ -26,7 +27,7 @@ const MAX_FILES = 2_000;
 const MAX_DEPTH = 16;
 
 /** The project's sources, and whether every file was read. */
-interface ProjectSources {
+export interface ProjectSources {
   readonly files: ReadonlyMap<string, string>;
   readonly complete: boolean;
 }
@@ -71,7 +72,7 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
     }
     for (const entry of [...entries].sort()) {
       const path = `${directory}/${entry}`;
-      if (entry.startsWith('.') || entry === 'node_modules') continue;
+      if (entry.startsWith('.') || entry === 'node_modules' || entry === '__tests__') continue;
       if (!/\.tsx?$/.test(entry)) {
         if (!(await isDirectory(fs, joinPath(dir, path)))) continue;
         // A folder reached through a link may lead back up, and would be read again each time.
@@ -79,7 +80,7 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
         else await walk(path, depth + 1);
         continue;
       }
-      if (/\.(?:test|d)\.tsx?$/.test(entry)) continue;
+      if (/\.(?:test|spec|d)\.tsx?$/.test(entry)) continue;
       if (files.size === MAX_FILES) {
         complete = false;
         return;
@@ -177,7 +178,9 @@ export async function registeredInAnotherFile(
   if (finding.kind !== 'plugin-unregistered' || finding.line !== undefined) return false;
   const imported = new RegExp(`from\\s*['"]@setu-ts/${finding.pkg}['"]`);
   const candidates = [...sources.files].filter(
-    ([, source]) => source.includes(finding.symbol) && imported.test(source),
+    ([path, source]) =>
+      // The generated user:add script opens the database for itself and registers nothing.
+      path !== ADD_USER_PATH && source.includes(finding.symbol) && imported.test(source),
   );
   if (candidates.length === 0) return false;
   let parser: Awaited<ReturnType<typeof loadConfigParser>> | undefined;

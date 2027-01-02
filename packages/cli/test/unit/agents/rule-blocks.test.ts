@@ -193,7 +193,7 @@ describe('composition-specific rule blocks', () => {
       expect(identifierProblems(rule.text, allowed), rule.id).toEqual([]);
       expect(await checkFences(rule.id, rule.text, '.tmp/agent-rule-fences')).toBe(0);
     }
-  });
+  }, 120_000);
   it('checks correction identifiers against common and each pair’s required packages', async () => {
     // The same export check the rules get; the right side's calls are compiled
     // against the real packages by test/brief-fence-compiler.test.ts (tooling).

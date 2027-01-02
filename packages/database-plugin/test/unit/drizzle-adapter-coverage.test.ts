@@ -365,25 +365,15 @@ describe('DrizzleAdapter — CRUD data-source coverage', () => {
   });
 
   describe('connect with missing table registry', () => {
-    it('rejects an omitted or empty drizzleTables registry before reporting ready', async () => {
-      for (const drizzleTables of [undefined, {}] as const) {
-        const options =
-          drizzleTables === undefined
-            ? {
-                drizzleInstance: createDrizzleDatabase(fakeDb, (database, work) =>
-                  database.transaction(work),
-                ),
-              }
-            : {
-                drizzleInstance: createDrizzleDatabase(fakeDb, (database, work) =>
-                  database.transaction(work),
-                ),
-                drizzleTables,
-              };
-        const a = new DrizzleAdapter(options);
-        await expect(a.connect()).rejects.toThrow('requires options.drizzleTables');
-        expect(a.isReady()).toBe(false);
-      }
+    it('rejects an omitted drizzleTables registry before reporting ready', async () => {
+      const options = {
+        drizzleInstance: createDrizzleDatabase(fakeDb, (database, work) =>
+          database.transaction(work),
+        ),
+      };
+      const a = new DrizzleAdapter(options);
+      await expect(a.connect()).rejects.toThrow('requires options.drizzleTables');
+      expect(a.isReady()).toBe(false);
     });
   });
 
