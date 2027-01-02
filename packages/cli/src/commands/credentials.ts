@@ -36,6 +36,7 @@ import {
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { isCoveredDotenvName } from '../templates/env-file.ts';
 import { workspaceManifestRefusal, workspaceMemberOf } from '../app-loader.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import type { EnvVariable } from '../templates/registry.ts';
 import { credentialsTarget, runCredentialsSet, SET_USAGE } from './credentials-set.ts';
 
@@ -127,6 +128,8 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
   readonly readSecret?: (message: string, signal?: AbortSignal) => Promise<string | null>;
   /** The environment `set` looks for the key in; defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The shell's logical working directory, when it differs from the physical one. */
+  readonly logicalCwd?: string;
 }
 
 /**
@@ -185,6 +188,22 @@ export async function runCredentialsCommand(
       'Option --key-name must be an environment-variable name: upper-case letters, digits and underscores, starting with a letter or an underscore.',
     );
     return EXIT_USAGE;
+  }
+  // Written through a link, the credentials file and key would land outside the workspace.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    setting ? 'setu credentials set' : 'setu credentials init',
+    // `init` itself refuses below when a manifest above cannot be read.
+    (_path, message) => {
+      if (setting) deps.error(message);
+    },
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
   }
   const at = credentialsTarget(args, deps.cwd, { file: DEFAULT_FILE, keyName });
   const { dir, target } = at;

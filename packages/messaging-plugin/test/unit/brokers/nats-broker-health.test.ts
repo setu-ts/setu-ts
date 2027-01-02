@@ -1,4 +1,5 @@
 import { fakeNatsCore } from '../../fixtures/mock-nats-jetstream.ts';
+import { natsErrors } from '../../fixtures/nats-errors.ts';
 import { describe, expect, it } from 'vitest';
 import type { INatsConnection } from '../../../src/interfaces/index.ts';
 import { NatsBroker } from '../../../src/brokers/nats-broker.ts';
@@ -22,6 +23,7 @@ function makeNats(
     isClosed?: () => boolean;
     rtt?: () => Promise<number>;
     events?: boolean;
+    streamInfo?: () => Promise<unknown>;
   } = {},
 ): FakeNats {
   const events: string[] = [];
@@ -33,7 +35,7 @@ function makeNats(
     fakeJetstreamManager: () =>
       Promise.resolve({
         streams: {
-          info: () => Promise.resolve({}),
+          info: opts.streamInfo ?? (() => Promise.resolve({})),
           add: () => Promise.resolve({}),
         },
       }),
@@ -79,6 +81,34 @@ function makeBroker(client: INatsConnection) {
 }
 
 describe('NatsBroker health (M70c)', () => {
+  it('reports down when the configured stream disappears despite a working connection', async () => {
+    let streamPresent = true;
+    let monotonicTime = 0;
+    const { client } = makeNats({
+      isClosed: () => false,
+      rtt: () => Promise.resolve(5),
+      streamInfo: () =>
+        streamPresent ? Promise.resolve({}) : Promise.reject(natsErrors.streamNotFound()),
+    });
+    const broker = new NatsBroker(
+      { ...createFakeRuntime(), hrtime: () => monotonicTime },
+      new JsonSerializer(),
+      { client, streamSubjects: ['apps.>'] },
+    );
+    await broker.connect();
+    try {
+      expect(await broker.reachability()).toBe(true);
+      streamPresent = false;
+      monotonicTime += 5000;
+      expect(await broker.reachability()).toBe(false);
+      streamPresent = true;
+      monotonicTime += 5000;
+      expect(await broker.reachability()).toBe(true);
+    } finally {
+      await broker.disconnect();
+    }
+  });
+
   it('reports down before connect', async () => {
     const { client } = makeNats();
     const broker = makeBroker(client);

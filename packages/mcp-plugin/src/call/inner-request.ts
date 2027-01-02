@@ -48,7 +48,8 @@ export async function innerRequest(
       const items = Array.isArray(value) ? value : [value];
       if (!items.every((item) => isScalar(item) || item === null))
         throw new UnusableArgumentError(name, 'text, a number, a boolean or a list of them');
-      for (const item of items) query.append(name, String(item));
+      // `null` is no value: it is left out, never sent as the word "null".
+      for (const item of items) if (item !== null) query.append(name, String(item));
     } else if (source === 'body') body[name] = value;
     else throw UnusableArgumentError.unknown(name);
   }

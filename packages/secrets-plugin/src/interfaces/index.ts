@@ -232,7 +232,7 @@ export interface GcpSecretsOptions extends SecretsCacheOptions {
   /**
    * Bound on one backend call, in milliseconds, including an SDK's own
    * retries. A call that fails on the network, gets a `5xx` (or a gRPC
-   * `UNAVAILABLE`/`DEADLINE_EXCEEDED`), or does not answer in time rejects
+   * `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`), or does not answer in time rejects
    * with `SecretProviderUnavailableError` (`503`). `0` disables the bound.
    * Default `5000`.
    */

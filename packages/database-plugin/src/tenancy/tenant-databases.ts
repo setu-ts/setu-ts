@@ -61,16 +61,13 @@ export const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 export const DEFAULT_MIN_OPEN_MS = 100;
 
 /**
- * How long a running close counts as a slot about to come free. A close still
- * running after this no longer does, so the pool closes another idle service
- * instead of leaving a tenant to wait for one stuck `onClose`.
+ * How long a running close counts as a slot about to come free. One still
+ * running after this keeps its slot until it ends, so the pool closes another
+ * idle service for a tenant in line.
  */
 const SLOW_CLOSE_MS = 1_000;
 
-/** How long a hung close counts as proof that closing does not work at the moment. */
-const HUNG_CLOSE_WINDOW_MS = 10_000;
-
-/** The window of the churn warning, and the least time between two about hung closes. */
+/** The window of the churn warning, and the least time between two about stuck closes. */
 const WARNING_WINDOW_MS = 60_000;
 
 /**
@@ -203,9 +200,7 @@ export class TenantDatabases {
   /** Services closed to make room since `#churnSince`. */
   #churn = 0;
   #churnSince = 0;
-  /** When a close last finished; closes older than this are not hung in a row. */
-  #closeSettledAt = 0;
-  /** When the pool last reported that closing does not work. */
+  /** When the pool last reported closes that do not finish. */
   #stuckReportedAt = -Infinity;
   #closed = false;
   /**
@@ -621,11 +616,9 @@ export class TenantDatabases {
    * pool back to its bound after an overshoot. A service younger than
    * `minOpenMs` is waited for, never passed over for a more recently used one.
    *
-   * A close that has hung is replaced by closing one more service, but until a
-   * close finishes again only one runs at a time for the tenants in line. While
-   * two hung within `HUNG_CLOSE_WINDOW_MS`, or once more than half of `maxOpen`
-   * (rounded up) hung since one last finished, or hung closes hold every slot,
-   * none is started for them: it would only take other tenants' services away.
+   * A close that runs longer than `SLOW_CLOSE_MS` keeps its slot until it ends,
+   * so a tenant in line needs one more service closed. Once such closes hold
+   * every slot, closing more would free none.
    */
   #makeRoom(): void {
     this.#clearTimer();
@@ -633,31 +626,14 @@ export class TenantDatabases {
     if (excess + this.#waiting.size <= 0 && this.#closing.size === 0) return;
     const now = this.#runtime.hrtime();
     let next = Infinity;
-    let hung = 0;
-    let hungLately = 0;
-    let hungSinceSettled = 0;
+    let stuck = 0;
     for (const startedAt of this.#closing.values()) {
       const left = startedAt + SLOW_CLOSE_MS - now;
-      if (left > 0) {
-        next = Math.min(next, left);
-        continue;
-      }
-      hung++;
-      if (startedAt < this.#closeSettledAt) continue;
-      hungSinceSettled++;
-      const retry = startedAt + HUNG_CLOSE_WINDOW_MS - now;
-      if (retry <= 0) continue;
-      hungLately++;
-      next = Math.min(next, retry);
+      if (left > 0) next = Math.min(next, left);
+      else stuck++;
     }
-    // Closes that hold every slot leave none to free, whatever finished in between.
-    const stuck = hung >= this.#maxOpen || hungSinceSettled > Math.ceil(this.#maxOpen / 2);
-    if (stuck) this.#reportStuck(hung, now);
-    if (!stuck && hungLately < 2) {
-      const wanted = excess + this.#waiting.size + hung;
-      const running = this.#closing.size - hung;
-      excess = hungSinceSettled === 0 ? wanted : Math.min(wanted, Math.max(excess, 1 - running));
-    }
+    if (stuck > 0) this.#reportStuck(stuck, now);
+    if (this.#waiting.size > 0 && stuck < this.#maxOpen) excess += this.#waiting.size + stuck;
     for (const entry of this.#open.values()) {
       if (excess <= 0) break;
       if (entry.uses > 0) continue;
@@ -670,7 +646,7 @@ export class TenantDatabases {
       this.#open.delete(entry.tenantId);
       this.#countChurn(now);
       this.#closeAndTrack(entry, now);
-      // Come back when this close has hung, too: nothing else may wake the pool.
+      // Come back when this close is stuck, too: nothing else may wake the pool.
       next = Math.min(next, SLOW_CLOSE_MS);
     }
     // With nobody in line and the bound kept there is nothing to come back for.
@@ -684,12 +660,12 @@ export class TenantDatabases {
     this.#timer = undefined;
   }
 
-  /** Warns once a minute that no service is closed for new tenants. */
-  #reportStuck(hung: number, now: number): void {
+  /** Warns at most once a minute about closes that do not finish. */
+  #reportStuck(stuck: number, now: number): void {
     if (now - this.#stuckReportedAt < WARNING_WINDOW_MS) return;
     this.#stuckReportedAt = now;
     this.#warn(
-      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} of its closes have not finished (maxOpen ${String(this.#maxOpen)}). A tenant without an open service gets a 503 until a close finishes; check onClose and the connections to the databases.`,
+      `Closes of per-tenant database services that have not finished after a second: ${String(stuck)}. Each keeps one of the ${String(this.#maxOpen)} places of maxOpen until it does; check onClose and the connections to the databases.`,
     );
   }
 
@@ -718,7 +694,6 @@ export class TenantDatabases {
     keepAlive(this.#runtime, closing);
     void closing.then(() => {
       this.#closing.delete(closing);
-      this.#closeSettledAt = this.#runtime.hrtime();
       this.#serve();
     });
   }

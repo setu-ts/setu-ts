@@ -704,7 +704,8 @@ discard work that was only waiting to run.
 
 ### MemoryQueue
 
-In-memory queue for testing and local development. Jobs are lost on restart.
+In-memory queue for testing and local development. Jobs are lost on restart. Delays and retry waits
+follow the system clock, so changing it while the process runs moves them.
 
 Payloads are stored as JSON text, as in Redis: each attempt gets its own copy, a `Date` arrives as a
 string, and a payload JSON cannot write (a `bigint` or a cycle) rejects the call that adds it.

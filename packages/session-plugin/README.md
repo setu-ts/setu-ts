@@ -237,6 +237,10 @@ Resolved once at startup, in this order:
 3. the same name in configuration through `CAPABILITIES.CONFIG`;
 4. the same name in the runtime environment.
 
+The managed, configuration and environment values can hold a comma-separated list. Each entry is
+trimmed and empty entries are skipped. The first key seals new cookies and every key can open an
+existing cookie. The explicit `secret` option preserves each string exactly.
+
 A missing or under-32-character secret throws `SessionSecretMissingError` during `register()`. That
 is deliberate: without the right secret every session is unreadable, and finding out at boot beats
 finding out from production traffic.

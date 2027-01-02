@@ -82,6 +82,37 @@ function innermostThrownOf(error: unknown): object | undefined {
   return undefined;
 }
 
+/** The texts graphql gives its own argument refusals; an application's text does not pass. */
+const ARGUMENT_REFUSAL =
+  /^Argument "[^"]+" (?:of required type "[^"]+" was (?:not provided|provided the variable "\$[^"]+" which was not provided a runtime value)|of non-null type "[^"]+" must not be null|has invalid value [\s\S]+)\.$/;
+
+/**
+ * Whether an error is graphql's own refusal of an argument while the query
+ * runs. graphql wraps it in an error that has the field's `path`. The wrapped
+ * error must be graphql's too and point into the query, so an application
+ * error with the same message does not count.
+ *
+ * @param error - The reported error
+ * @returns True only for graphql's own argument refusal
+ */
+function isArgumentRefusal(error: unknown): boolean {
+  if (!isGraphqlError(error)) return false;
+  const { message, extensions, originalError } = error as {
+    message?: unknown;
+    extensions?: { code?: unknown };
+    originalError?: { nodes?: unknown; extensions?: { code?: unknown } };
+  };
+  return (
+    typeof message === 'string' &&
+    ARGUMENT_REFUSAL.test(message) &&
+    isGraphqlError(originalError) &&
+    Array.isArray(originalError?.nodes) &&
+    originalError.nodes.length > 0 &&
+    extensions?.code === undefined &&
+    originalError.extensions?.code === undefined
+  );
+}
+
 /**
  * Removes the blank — and the `;` graphql puts before it — that joins a
  * scalar's own text to the end of graphql's message.
@@ -100,10 +131,10 @@ function withoutTrailingSeparator(head: string): string {
  * its own message. That text is application detail the schema refused, so
  * under masking it is removed — by an exact `endsWith`; when the message does
  * not end with it, the fixed `Invalid value` is answered instead. An error
- * with a `path` is a field error and keeps its message; a chain with no
- * application value at its bottom (the schema refused on its own, or the scalar threw a
- * `GraphQLError`) keeps its message too. With masking off everything stays
- * whole.
+ * with a `path` is a field error and keeps its message, unless it is graphql's
+ * own refusal of an argument. A chain with no application value at its bottom (the schema
+ * refused on its own, or the scalar threw a `GraphQLError`) keeps its message
+ * too. With masking off everything stays whole.
  *
  * @param error - The reported error
  * @param maskInternalErrors - Whether masking is on
@@ -116,7 +147,7 @@ export function schemaRefusalMessageOf(error: unknown, maskInternalErrors: boole
   };
   const message = typeof err.message === 'string' ? err.message : '';
   if (!maskInternalErrors) return message;
-  if (err.path !== undefined) return message;
+  if (err.path !== undefined && !isArgumentRefusal(error)) return message;
   const thrown = innermostThrownOf(error);
   if (thrown === undefined) return message;
   const text = (thrown as { message?: unknown }).message;
@@ -239,6 +270,8 @@ function loggableError(err: unknown): unknown {
  *   (`Maximum call stack size exceeded`), which describes the server. Any other
  *   value without an originalError (an application `Error` carrying a `path`,
  *   an engine `TypeError`, a class instance) is masked.
+ * - It is graphql's own argument refusal, wrapped with a `path`: see
+ *   {@linkcode isArgumentRefusal} for the conditions that expose it.
  * - It has a code in extensions (explicitly coded error)
  *
  * A value any of whose reads throws (a getter, a revoked Proxy) is masked.
@@ -295,6 +328,7 @@ function readExposable(error: unknown): boolean {
     if (graphqlTagged && err.path === undefined) {
       return !err.message.startsWith('Maximum call stack size exceeded');
     }
+    if (isArgumentRefusal(error)) return true;
   }
 
   // Has a code in extensions = explicitly coded error
@@ -388,10 +422,11 @@ export function maskErrors(
         }
       } else {
         // Expose the error. A schema-refused value (a graphql error with no
-        // `path`) shows its message with the code the refusal carries — and
-        // with the text a custom scalar appended to it removed, while masking
-        // is on.
-        const schemaRefusal = err.path === undefined && isGraphqlError(error);
+        // `path`, or graphql's own argument refusal, which carries one)
+        // shows its message with the code the refusal carries — and with the
+        // text a custom scalar appended to it removed, while masking is on.
+        const schemaRefusal =
+          isGraphqlError(error) && (err.path === undefined || isArgumentRefusal(error));
         // What a scalar threw is hidden from the client under masking, so it is
         // logged as any other masked error is.
         const hidden = maskInternalErrors && schemaRefusal && innermostThrownOf(err) !== undefined;

@@ -5,6 +5,9 @@
  * Without queue-plugin the same file shape stays standalone: the transport-agnostic
  * function AND a structurally typed processor factory, so `setu add queue` wires the
  * existing file with no migration.
+ * A Cloudflare Workers project has no factory at all: Cloudflare Queues deliver
+ * the job to `run<Name>Job`, which a plugin in `setu.config.ts` registers, so the file emits only
+ * that function.
  * Class-based projects emit a decorated processor through the ingress seam.
  *
  * Class-based projects require queue-plugin; the command refuses before writing
@@ -16,9 +19,10 @@
 import type { DerivedNames, GeneratedFile, SchematicOptions } from './registry.ts';
 import { ingressNames, INGRESS_SEAM } from '../seams/ingress.ts';
 import { JOBS_SEAM } from '../seams/jobs.ts';
-import { seamNames } from '../seams/seam-spec.ts';
+import { renderImport, seamNames } from '../seams/seam-spec.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 import { examplePayloadObject, fieldInterfaceMembers } from '../utils/fields.ts';
+import { renderEquals, testHarnessFor } from './test-harness.ts';
 
 /**
  * Generates a job module.
@@ -69,6 +73,7 @@ export class ${ingress.pascal}Ingress {
         }),
         managed: true,
       },
+      jobTest(names, options.runtime, 'class-based', fields),
     ];
   }
   if (options.plugins.has('queue-plugin')) {
@@ -107,10 +112,14 @@ export function create${names.pascal}JobProcessor(
         contents: JOBS_SEAM.renderBarrel({ job: seamNames(options.artifacts, 'job', names.kebab) }),
         managed: true,
       },
+      jobTest(names, options.runtime, 'processor', fields),
     ];
   }
   if (options.runtime === 'cloudflare-workers') {
-    return [{ path: `src/jobs/${names.kebab}.job.ts`, contents: workersJob(names, fields) }];
+    return [
+      { path: `src/jobs/${names.kebab}.job.ts`, contents: workersJob(names, fields) },
+      jobTest(names, options.runtime, 'workers', fields),
+    ];
   }
   const contents = `import type { IJob, IServiceRegistry } from '@setu-ts/common';
 
@@ -197,7 +206,100 @@ export function create${names.pascal}JobProcessor(services: IServiceRegistry): {
   };
 }
 `;
-  return [{ path: `src/jobs/${names.kebab}.job.ts`, contents }];
+  return [
+    { path: `src/jobs/${names.kebab}.job.ts`, contents },
+    jobTest(names, options.runtime, 'socket', fields),
+  ];
+}
+
+/**
+ * The test beside the job: it runs the handler once with an example payload
+ * and checks the job name, so a generated job is exercised before its real
+ * work is written. The class-based form drives the decorated ingress class;
+ * the queue and Workers forms deliver an `IJob`, the plain one takes the payload.
+ */
+function jobTest(
+  names: DerivedNames,
+  runtime: SchematicOptions['runtime'],
+  shape: 'socket' | 'processor' | 'workers' | 'class-based',
+  fields?: SchematicOptions['fields'],
+): GeneratedFile {
+  const data = fields === undefined ? "{ id: 'example' }" : examplePayloadObject(fields);
+  const eq = (actual: string, expected: string): string => renderEquals(runtime, actual, expected);
+  if (shape === 'class-based') {
+    const ingress = ingressNames(names, 'job');
+    return {
+      path: `${INGRESS_SEAM.dir}/${ingress.kebab}.test.ts`,
+      contents: `${testHarnessFor(runtime).imports}
+${renderImport([`${ingress.pascal}Ingress`, `${names.screaming}_JOB`], `./${ingress.kebab}${INGRESS_SEAM.suffix}`)}
+
+describe('${names.kebab} job', () => {
+  it('processes the job', async () => {
+    ${eq(`${names.screaming}_JOB`, `'${names.kebab}'`)}
+    await new ${ingress.pascal}Ingress().process({
+      id: 'example',
+      name: ${names.screaming}_JOB,
+      data: ${data},
+      attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
+    });
+  });
+});
+`,
+    };
+  }
+  if (shape === 'processor') {
+    const factory = `create${names.pascal}JobProcessor`;
+    return {
+      path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,
+      contents: `${testHarnessFor(runtime).imports}
+import type { IServiceRegistry } from '@setu-ts/common';
+${renderImport([factory, `${names.screaming}_JOB`], `./${names.kebab}.job.ts`)}
+
+describe('${names.kebab} job', () => {
+  it('processes the job', async () => {
+    // Give this the services the processor resolves.
+    const services = {} as IServiceRegistry;
+    const definition = ${factory}(services);
+    ${eq('definition.name', `'${names.kebab}'`)}
+    await definition.processor({
+      id: 'example',
+      name: ${names.screaming}_JOB,
+      data: ${data},
+      attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
+    });
+  });
+});
+`,
+    };
+  }
+  const call =
+    shape === 'workers'
+      ? `await run${names.pascal}Job({
+      id: 'example',
+      name: ${names.screaming}_JOB,
+      data: ${data},
+      attempts: 1,
+      signal: new AbortController().signal,
+      updateProgress: () => Promise.resolve(),
+    });`
+      : `await run${names.pascal}Job(${data});`;
+  return {
+    path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,
+    contents: `${testHarnessFor(runtime).imports}
+${renderImport([`${names.screaming}_JOB`, `run${names.pascal}Job`], `./${names.kebab}.job.ts`)}
+
+describe('${names.kebab} job', () => {
+  it('runs the job', async () => {
+    ${eq(`${names.screaming}_JOB`, `'${names.kebab}'`)}
+    ${call}
+  });
+});
+`,
+  };
 }
 
 /** The job of a Workers project, where Cloudflare Queues deliver and cron triggers schedule. */
@@ -219,12 +321,19 @@ ${members}
 /**
  * Runs the ${names.kebab} job.
  *
- * Cloudflare Queues deliver jobs to a Worker. Nothing runs this one until
- * \`boot()\` in \`src/index.ts\` names it, after \`await app.start()\`:
+ * Cloudflare Queues deliver jobs to a Worker. Nothing runs this one until a plugin
+ * registers it. Add this one to \`plugins\` in \`setu.config.ts\`:
  *
  * \`\`\`typescript
- * const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
- * queue.process<${names.pascal}JobData>(${names.screaming}_JOB, run${names.pascal}Job);
+ * {
+ *   name: '${names.kebab}-job',
+ *   version: '1.0.0',
+ *   dependencies: [CAPABILITIES.QUEUE],
+ *   register(ctx) {
+ *     const queue = ctx.services.get(CAPABILITIES.QUEUE);
+ *     queue.process<${names.pascal}JobData>(${names.screaming}_JOB, run${names.pascal}Job);
+ *   },
+ * }
  * \`\`\`
  *
  * It needs two more things:

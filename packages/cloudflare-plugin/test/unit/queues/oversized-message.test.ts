@@ -15,6 +15,7 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 import type { IQueue } from '@setu-ts/common';
 import { FakeDurableObjectNamespace } from '../../do-fakes.ts';
 import type { JobIdSource } from '../../../src/index.ts';
@@ -38,6 +39,11 @@ describe('oversizedMessageError', () => {
     expect(refusal?.message).toContain('128000');
     expect(refusal?.message).not.toContain('xxxxx');
     expect(refusal?.cause).toBe(failure);
+    expect(httpStatusHintOf(refusal)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: expect.stringContaining('128000 bytes'),
+    });
   });
 
   it('accepts a body of exactly the limit', () => {

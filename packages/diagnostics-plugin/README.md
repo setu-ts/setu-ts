@@ -18,6 +18,11 @@ commands, and authentication is independent of any devtool subscription.
 
 ## Installation
 
+```bash
+npm install @setu-ts/diagnostics-plugin
+# Deno: deno add npm:@setu-ts/diagnostics-plugin
+```
+
 ```typescript
 import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 ```
@@ -135,7 +140,7 @@ export const development: IApplication = createApp(undefined, {
 That makes exclusion a property of the build rather than of a runtime branch: the production entry
 cannot enable the connector, because it never imports it.
 
-Credentials come from the trusted launcher through the child process environment (see
+Credentials come from the trusted native launcher through the child process environment (see
 [Pairing](#pairing)); the plugin reads no environment variable itself, so nothing auto-enables.
 `setu new --devtool` and `setu devtool enable` emit exactly this composition — the development
 entry, its `dev` task, and a `check` task that reaches `main.dev.ts`.

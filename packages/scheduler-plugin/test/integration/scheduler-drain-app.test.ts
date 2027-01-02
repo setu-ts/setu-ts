@@ -140,6 +140,36 @@ describe('scheduler drain through a kernel app', () => {
     await runtime.advanceTo(due + 50);
   });
 
+  it('closes after the first hook deadline when a running job is still blocked', async () => {
+    const gate = deferred();
+    const { app, runtime, warn } = buildApp({
+      drainTimeoutMs: 5000,
+      handler: () => gate.promise,
+    });
+    await app.start({ hookTimeoutMs: 50 });
+    const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
+    const due = await scheduler.getNextRun('job');
+    await runtime.advanceTo(due);
+    let finished = false;
+    const stopping = app
+      .stop()
+      .catch(() => undefined)
+      .then(() => {
+        finished = true;
+      });
+    try {
+      await runtime.advanceTo(due + 50);
+      expect(finished).toBe(true);
+      expect(
+        warn.mock.calls.filter(([message]) => message === 'Shutdown hook timed out'),
+      ).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await runtime.advanceTo(due + 100);
+      await stopping;
+    }
+  });
+
   it('a bound of 0 does not wait for the blocked job', async () => {
     const gate = deferred();
     let calls = 0;

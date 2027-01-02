@@ -25,6 +25,7 @@ import {
   releaseTicket,
   runInsideLoad,
   shareLoad,
+  writeLoadedValue,
   startRefresh,
   takeTicket,
 } from './load-registry.ts';
@@ -95,7 +96,7 @@ export interface CacheSwrRuntime {
    */
   currentRequest?: (() => object | undefined) | undefined;
   /**
-   * The longest wait for another caller's load, in milliseconds. Default `5000`.
+   * The delay before another load starts, in milliseconds. Default `5000`.
    *
    * @since 0.15.0
    */
@@ -374,11 +375,12 @@ export class CacheService implements ICacheService {
    * Reads a cached value, or loads and stores it once for all concurrent
    * callers of this store and key.
    *
-   * - A caller waits at most `joinTimeoutMs` for another caller's load; then one of the waiting
-   *   callers starts its own, and the first load no longer writes. When the first load still has no
-   *   answer from the store, the new one runs the loader without the store.
-   * - A failed load rejects every caller that waited for it with the same error, and the next call
-   *   loads again. When the first caller was cancelled, one of the others loads for all; when that
+   * - After `joinTimeoutMs` without a result, one waiting caller starts another load. The first
+   *   successful load answers every caller. When the latest load still has no answer from the
+   *   store, the next load runs without the store.
+   * - A caller whose own load fails gets that error at once. When the newest load fails, its error
+   *   reaches every caller that only waited. When that
+   *   caller was cancelled, one of the others loads for all; when that
    *   one was cancelled too, each of the rest loads for itself. A loader tells of it with an
    *   `AbortError` or a text, thrown or as a `cause`. For its own time limit it should therefore
    *   throw another error, as `AbortSignal.timeout` does.
@@ -448,8 +450,10 @@ export class CacheService implements ICacheService {
       if (known !== null && known !== UNAVAILABLE) return known as T;
       if (recursive) throw new RecursiveCacheLoadError();
       const value = await factory();
-      if (known !== UNAVAILABLE && value !== undefined && ticket.current) {
-        await this.#attempt('set', () => this.#storeLoaded(prefixed, value, lifetime));
+      if (known !== UNAVAILABLE && value !== undefined) {
+        await writeLoadedValue(this.#backend, ticket, () =>
+          this.#attempt('set', () => this.#storeLoaded(prefixed, value, lifetime)),
+        );
       }
       return value;
     };

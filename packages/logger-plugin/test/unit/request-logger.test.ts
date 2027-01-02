@@ -364,7 +364,7 @@ describe('createRequestLoggerMiddleware', () => {
     expect(completed!.metadata).toMatchObject({ status: 499, aborted: true });
   });
 
-  it('logs 499 and aborted for a client that left before a thrown error was answered', async () => {
+  it('logs the fault 500 with aborted for a client that left before a thrown error was answered', async () => {
     const middleware = createRequestLoggerMiddleware();
     const client = new AbortController();
     const { ctx } = createFakeContext(logger, {
@@ -377,7 +377,9 @@ describe('createRequestLoggerMiddleware', () => {
       }),
     ).rejects.toThrow('render failed');
     const completed = logger.entries.find((e) => e.message === 'request completed');
-    expect(completed!.metadata).toMatchObject({ status: 499, aborted: true });
+    // A real fault stays a fault even when the client has left; `aborted`
+    // still marks the client that left.
+    expect(completed!.metadata).toMatchObject({ status: 500, aborted: true });
   });
 
   it('keeps 101 for an accepted upgrade even when the signal has aborted', async () => {

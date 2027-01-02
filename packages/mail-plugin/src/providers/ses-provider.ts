@@ -183,9 +183,10 @@ export function toSesInput(message: OutgoingMail): Record<string, unknown> {
     ...(message.replyTo === undefined
       ? {}
       : {
-          ReplyToAddresses: Array.isArray(message.replyTo)
+          ReplyToAddresses: (Array.isArray(message.replyTo)
             ? [...message.replyTo]
-            : [message.replyTo],
+            : [message.replyTo]
+          ).map(toAsciiAddress),
         }),
     Content: {
       Simple: {

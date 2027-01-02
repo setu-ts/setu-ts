@@ -10,7 +10,6 @@
  */
 
 import type {
-  IErrorResponder,
   IRedactionService,
   IRequestContext,
   ISpan,
@@ -20,12 +19,7 @@ import type {
   SpanAttributeValue,
   TelemetryContext,
 } from '@setu-ts/common';
-import {
-  BAGGAGE_HEADER,
-  ERROR_RESPONDER_STATE_KEY,
-  fallbackErrorStatus,
-  parseBaggage,
-} from '@setu-ts/common';
+import { BAGGAGE_HEADER, onResponseEnd, parseBaggage, servedStatusOf } from '@setu-ts/common';
 import type { TracerHost } from '../interfaces/index.ts';
 import { TELEMETRY_BAGGAGE_STATE_KEY, TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
 import { contextToTraceparent } from '@setu-ts/common';
@@ -89,17 +83,20 @@ function parentContextOf(
 
 /**
  * Records the status a request is served with. The span is an error from 500
- * up and `ok` below 400; a 4xx leaves it unset, because the caller was refused
- * and the service did not fail (the OpenTelemetry HTTP rule for a server span).
+ * up; a 4xx leaves it unset, because the caller was refused and the service did
+ * not fail (the OpenTelemetry HTTP rule for a server span).
  */
 function recordStatus(span: ISpan, status: number): void {
   span.setAttribute('http.response.status_code', status);
   if (status >= 500) {
     span.setAttribute('error.type', String(status));
     span.setStatus('error');
-  } else if (status < 400) {
-    span.setStatus('ok');
   }
+}
+
+/** Marks an answer below 400 `ok`. This is final: a later `error` no longer counts. */
+function recordSuccess(span: ISpan, status: number): void {
+  if (status < 400) span.setStatus('ok');
 }
 
 /**
@@ -114,6 +111,7 @@ function recordStatus(span: ISpan, status: number): void {
  * @param baggageCopyToSpans - Whether to add accepted baggage as request-span
  *   attributes; it takes effect only when `redaction` is given, and adds
  *   nothing (with no warning) without it
+ * @param openStreams - Gets a function per streamed answer still open, which ends its span
  * @returns A middleware function
  *
  * @example
@@ -129,6 +127,7 @@ export function telemetryMiddleware(
   redaction?: IRedactionService,
   baggageAllowlist?: (key: string) => boolean,
   baggageCopyToSpans = false,
+  openStreams?: Set<() => Promise<void>>,
 ): MiddlewareFunction {
   return async (ctx: IRequestContext, next: NextFunction): Promise<void> => {
     const request = ctx.request;
@@ -168,13 +167,18 @@ export function telemetryMiddleware(
     // entries: whatever a tracer host extracted itself is never carried.
     const parentContext = parentContextOf(extractedContext, allowedBaggage);
 
-    // A thrown error served as a 4xx, held until the span has ended: letting
+    // A thrown error served below 500, held until the span has ended: letting
     // it pass through withSpan would mark the span as an error.
     let refusal: { readonly error: unknown } | undefined;
 
-    // N4 fix: pass parentContext directly (no bridge).
-    // Capture the span's context synchronously by returning it from withSpan.
-    const spanContext = await service.withSpan(
+    // Resolved by the span callback when a streamed answer is ready: the
+    // middleware must not wait for its body.
+    let resolveAnswered: (() => void) | undefined;
+    const answered = new Promise<void>((resolve) => {
+      resolveAnswered = resolve;
+    });
+
+    const done = service.withSpan(
       nameMethod,
       async (span) => {
         // Store the span on ctx.state for downstream consumers.
@@ -210,54 +214,89 @@ export function telemetryMiddleware(
         }
         span.setAttributes(urlAttributes(request.url, queryParameters, redaction));
 
+        let thrown: { readonly error: unknown } | undefined;
         try {
           await next();
         } catch (error) {
-          // The status the client gets: the error handler's when one is
-          // installed, else the kernel's fallback rule. From 500 up, withSpan
-          // marks the span and records the exception, exactly once.
-          const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
-          const status = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
-          if (status >= 500) {
-            recordStatus(span, status);
-            throw error;
-          }
-          recordStatus(span, status);
-          refusal = { error };
-          return undefined;
-        } finally {
-          // The kernel sets `ctx.route` at route dispatch — the terminal of
-          // the global pipeline, inside `next()` — so the template is
-          // readable only here. The rename runs on the throw path too, before
-          // withSpan ends the span; a request answered before dispatch (a 404,
-          // or a later global middleware responding) keeps the bare-method
-          // name and no `http.route`, the semantic-conventions fallback.
-          const route = ctx.route;
-          if (route !== undefined && route.length > 0) {
-            span.setAttribute('http.route', route);
-            span.updateName?.(`${nameMethod} ${route}`);
-          }
+          thrown = { error };
         }
 
-        recordStatus(span, ctx.response.snapshot().status);
+        // The kernel sets `ctx.route` at route dispatch — the terminal of
+        // the global pipeline, inside `next()` — so the template is
+        // readable only here. The rename runs on the throw path too, before
+        // withSpan ends the span; a request answered before dispatch (a 404,
+        // or a later global middleware responding) keeps the bare-method
+        // name and no `http.route`, the semantic-conventions fallback.
+        const route = ctx.route;
+        if (route !== undefined && route.length > 0) {
+          span.setAttribute('http.route', route);
+          span.updateName?.(`${nameMethod} ${route}`);
+        }
 
+        // The status the client gets: the one shared rule (`servedStatusOf`).
+        // From 500 up a real fault marks the span an error, exactly once —
+        // through `recordStatus` here and through withSpan's own catch when
+        // the fault is rethrown below.
+        const status = servedStatusOf(ctx, thrown);
+        recordStatus(span, status);
+
+        // The header goes on the answer this middleware leaves, an error
+        // answer included, but never before `next()`: a cached answer would
+        // store it.
+        const context = span.spanContext();
+        if (context.traceId && context.spanId) {
+          const traceparent = contextToTraceparent(context as TelemetryContext);
+          if (traceparent) ctx.response.header('traceparent', traceparent);
+        }
+
+        if (thrown !== undefined) {
+          if (status >= 500) {
+            // A fault rejects through withSpan, which marks the span as an
+            // error and records the exception, exactly once.
+            throw thrown.error;
+          }
+          recordSuccess(span, status);
+          refusal = { error: thrown.error };
+          return undefined;
+        }
+
+        // The span of a streamed answer stays open until its body has ended. A
+        // body that broke marks it an error, as a 500 answer is marked above,
+        // unless the client caused it, such as one that reads too slowly.
+        let broke = false;
+        let bodyEnded: (() => void) | undefined;
+        const bodyEnd = new Promise<void>((resolve) => {
+          bodyEnded = resolve;
+        });
+        const streamed = onResponseEnd(ctx.response, (end, error) => {
+          broke = end === 'failed' && servedStatusOf(ctx, { error }) >= 500;
+          bodyEnded?.();
+        });
+        if (streamed) {
+          resolveAnswered?.();
+          const endNow = async (): Promise<void> => {
+            bodyEnded?.();
+            await done;
+          };
+          openStreams?.add(endNow);
+          await bodyEnd;
+          openStreams?.delete(endNow);
+        }
+        if (broke) span.setStatus('error');
+        else recordSuccess(span, status);
         // withSpan owns span.end() exactly once — no redundant end() here.
-        // Return the span's context for response header injection.
-        return span.spanContext();
+        return context;
       },
       { kind: 'server', parentContext },
     );
-    if (refusal !== undefined) throw refusal.error;
 
-    // A1 fix: reuse contextToTraceparent instead of hand-building the header.
-    // This avoids the duplication that let F7 in (numeric traceFlags never
-    // normalized to 2-hex string). OtelSpan.spanContext() already normalizes
-    // traceFlags to string, so contextToTraceparent receives a valid context.
-    if (spanContext && spanContext.traceId && spanContext.spanId) {
-      const traceparent = contextToTraceparent(spanContext as TelemetryContext);
-      if (traceparent) {
-        ctx.response.header('traceparent', traceparent);
-      }
-    }
+    // Only a streamed answer resolves `answered`. Any other request continues
+    // when its span has ended: a 5xx rejects through withSpan, a 4xx resolves
+    // and rethrows below.
+    await Promise.race([answered, done]);
+    // The body may still be streaming, so `done` can settle after this point;
+    // give its rejection a handler so it can never become an unhandled one.
+    done.catch(() => undefined);
+    if (refusal !== undefined) throw refusal.error;
   };
 }

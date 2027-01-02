@@ -71,7 +71,7 @@ export function bindDenoSocketToSink(socket: DenoWebSocketLike, sink: WebSocketE
     upgrade.events.onMessage(normalizeFrame(event.data));
   };
   socket.onclose = (event: { code: number; reason: string }): void => {
-    upgrade.events.onClose({ code: event.code, reason: event.reason });
+    upgrade.events.onClose({ code: event.code === 0 ? 1006 : event.code, reason: event.reason });
   };
   socket.onerror = (event: unknown): void => {
     try {

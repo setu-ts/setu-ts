@@ -276,12 +276,13 @@ orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the
 
 The waits run one after another, and each plugin instance has its own, so two named queues count
 twice. A wait ends as soon as nothing is running; the numbers are upper bounds. The manifests
-`setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
-four waits and 10 s for the hooks. On Node, up to 2 s of those 10 s go to a slow log reader, which
-the generated entry waits for last. Several hooks reaching their deadlines in a row can exceed the
-40 s available after pre-stop. When a plugin's `drainTimeoutMs` or `selfRegistration.drainDelayMs`
-is above 30 s, set `hookTimeoutMs` higher than its drain bound. Raise the platform grace period to
-fit the total.
+`setu new` generates for a one-member workspace give 45 s of grace and a 5 s pre-stop sleep. That
+leaves 40 s: 30 s for the four waits and 10 s for the hooks. With two or more members they give 80 s
+and 45 s, so that DNS caches of callers expire first; 35 s are left, 5 s of them for the hooks. On
+Node, up to 2 s of the hook time go to a slow log reader, which the generated entry waits for last.
+Several hooks reaching their deadlines in a row can exceed the time after pre-stop. When a plugin's
+`drainTimeoutMs` or `selfRegistration.drainDelayMs` is above 30 s, set `hookTimeoutMs` higher than
+its drain bound. Raise the platform grace period to fit the total.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
@@ -349,7 +350,8 @@ native listening banner, so a Deno start shows both lines.
 
 With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it begins,
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
-`Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
+`Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). Since 0.15.0 an
+application that never listened logs only `Server stopped`, unless its drain timed out. After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
 HTTP/1.1 connections closed once no answer is still being sent; since 0.15.0 later HTTP/1.1
 responses close theirs, on Bun too, and on Deno ask the client to), then waits up to
@@ -399,8 +401,10 @@ fires at most once, and is cleared when `cancel()` settles or at `stop()`; with 
 is set. The kernel tries to unref it through `IRuntimeServices.unrefTimer` (a no-op on Workers;
 without that hook, whether the timer stays referenced depends on the runtime), and a timer that
 stays referenced can delay process exit until it fires or is cleared. A streamed body whose source
-fails is logged once as `Response stream failed` (`{ requestId, method, path, status, error }`), and
-the error still aborts the response.
+fails is logged once as `Response stream failed` (`{ requestId, method, path, status, error }`), or,
+when it failed because the client left, as `Response stream ended: the client left` at `info`. That
+second line is left out when the server sees the client leave before the failure. The error still
+aborts the response.
 
 ### Route Introspection
 
@@ -593,10 +597,9 @@ was internal, so that `setu workspace deploy` builds a member's Kubernetes Secre
 values the application would read from the same file.
 
 Blank lines and `#` comment lines are ignored. An entry may start with `export `. A value may be
-unquoted (a trailing ` # comment` is dropped), double-quoted (escape sequences decoded) or
-single-quoted (taken literally). An empty value is the empty string, and a duplicate key keeps its
-last value. A line without `=`, an invalid key, or an unterminated quote throws an `Error` naming
-the line number.
+unquoted (it ends at the first `#`), double-quoted (escape sequences decoded) or single-quoted
+(taken literally). An empty value is the empty string, and a duplicate key keeps its last value. A
+line without `=`, an invalid key, or an unterminated quote throws an `Error` naming the line number.
 
 ```ts
 import { parseEnv } from '@setu-ts/common';
@@ -880,15 +883,16 @@ no errorHandler is installed.
 
 `IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
 gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
-or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes` or
-the route's `maxBodyBytes` when that was the bound. A request without a body gives an empty stream.
-The body can be taken once: a later `bodyStream()` throws and the other readers reject. After a
-buffered reader has read the body, `bodyStream()` streams those bytes, as often as asked. A
-`maxBytes` that is not a non-negative safe integer throws a `RangeError` and leaves the body unread;
-a chunk that is not a `Uint8Array`, which only an in-process request can hold, errors the stream
-with `RequestBodyReadError`. It is optional for a custom `IRequest`; the framework's own requests,
-`app.inject()` and `MockRequest` provide it. Bun's own server refuses a body over 128 MiB, whatever
-`maxBytes` says.
+or below it. It does not lift `requestSize.maxBodySize`: an upload that declares its length is
+refused there, unless the route has its own `maxBodyBytes`. Past the bound the stream errors with
+`RequestBodyTooLargeError`, naming `maxBytes` or the route's `maxBodyBytes` when that was the bound.
+A request without a body gives an empty stream. The body can be taken once: a later `bodyStream()`
+throws and the other readers reject. After a buffered reader has read the body, `bodyStream()`
+streams those bytes, as often as asked. A `maxBytes` that is not a non-negative safe integer throws
+a `RangeError` and leaves the body unread; a chunk that is not a `Uint8Array`, which only an
+in-process request can hold, errors the stream with `RequestBodyReadError`. It is optional for a
+custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest` provide it. Bun's
+own server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 <!-- version:history -->
 
@@ -1543,10 +1547,11 @@ The middleware resolves `CAPABILITIES.LOGGER` on each request, creates a child l
   threw: the status is the one `errorHandler`'s responder predicts through `statusFor` (`500`
   without it), so a custom `respond` hook that chooses another status is not reflected. Since 0.14.0
   an accepted upgrade is logged `101`, and a request whose client left before the response (its
-  signal aborted when the line is written) `499` with `aborted: true`, whatever the handler
-  produced. Since 0.15.0 a streamed answer is logged when its body ends, with `aborted: true` when
-  the client left part-way and `failed: true` when the body broke. On Deno the read prints Deno's
-  legacy-abort notice once per process (`--unstable-no-legacy-abort` removes it)
+  signal aborted when the line is written) `499` with `aborted: true`, unless the handler failed for
+  another reason. Since 0.15.0 a request nothing answered is logged `500`, and a streamed answer is
+  logged when its body ends, with `aborted: true` when the client left part-way and `failed: true`
+  when the body broke. On Deno the read prints Deno's legacy-abort notice once per process
+  (`--unstable-no-legacy-abort` removes it)
 - Slow request warning when duration exceeds `slowRequestThreshold`
 
 It does not log the error itself; `errorHandler` logs it once. The database-plugin scrub covers
@@ -1761,11 +1766,11 @@ disabled.
 ### Dotenv Parsing
 
 Configured files use strict parsing. Blank lines, comments, optional `export` prefixes, quoted and
-unquoted values, common double-quoted escapes, empty values, and inline comments are supported.
-Malformed entries, invalid keys, and unterminated quotes fail startup with a line number but do not
-include rejected values in the error message. `${X:-default}` is not supported: a reference names
-only `NAME`. A quoted value cannot span several lines — write `\n` in double quotes for a line
-break.
+unquoted values, common double-quoted escapes, empty values, and inline comments are supported. An
+unquoted value ends at the first `#`. Malformed entries, invalid keys, and unterminated quotes fail
+startup with a line number but do not include rejected values in the error message. `${X:-default}`
+is not supported: a reference names only `NAME`. A quoted value cannot span several lines — write
+`\n` in double quotes for a line break.
 
 Schema validation failures name the setting and a code, never a value: up to ten issues, such as
 `Configuration validation failed: PORT (invalid_type).` Section failures use the same form.
@@ -6068,13 +6073,14 @@ const user = await cache.getOrSet(`user:${id}`, async () => await getUser(id), 3
 
 Rules of `getOrSet` (since 0.15.0 unless noted):
 
-- A caller waits at most `CachePluginOptions.joinTimeoutMs` (default 5,000) for another caller's
-  load. Then one waiting caller loads, and the first load no longer writes. A loader slower than
-  that under steady traffic is overtaken every time and never stored: set the option above its
-  duration.
-- A failed load rejects every caller that waited with the same error; the next call loads again.
-  When the first caller was cancelled (`AbortError` or a text, thrown or as a `cause`), one of the
-  others loads for all of them; after a second one, each loads for itself.
+- After `CachePluginOptions.joinTimeoutMs` (default 5,000) without a result, one waiting caller
+  starts another load. The first successful load answers every caller; loads that still run then, or
+  once the newest load has failed, store nothing. A `set` or `delete` of the key also stops them
+  from storing.
+- A caller whose own load fails gets that error at once. When the newest load fails, every caller
+  that only waited gets its error; the next call loads again. When the caller whose load failed was
+  cancelled (`AbortError` or a text, thrown or as a `cause`), one of the others loads for all of
+  them; after a second one, each loads for itself.
 - `undefined` from the loader is returned and not stored. A value that cannot be stored is returned,
   and one warning per outage is logged.
 - A `set`, `delete` or `clear` ends the running loads of the key: they answer and do not write. This
@@ -7345,7 +7351,8 @@ the old id is then refused; on the cookie strategy the last response's cookie wi
   of the earlier id-only cookie restores nothing. Deleting its last key with `delete()` keeps an
   empty row (since 0.15.0) and is no sign-out. Anonymous traffic rendering a form therefore adds no
   row. A build before 0.10.0 reading such a cookie misses the store and starts a fresh session. No
-  `ISessionStore` member changes.
+  `ISessionStore` member changes. Since 0.15.0 `write` has an optional fourth argument,
+  `SessionWriteOptions`: `refreshOnly: true` says that the write only extends the lifetime.
 - **Expiry is server-authoritative.** A cookie's `Max-Age` is client-controlled, so `maxAge` is
   enforced from a wall-clock stamp inside the sealed payload. Both stamps come from `runtime.now()`
   rather than `hrtime()`, because they are serialized and compared across processes.
@@ -8400,14 +8407,15 @@ for that name. A secret that was never read, or `cacheTtlSeconds: 0`, leaves no 
 <!-- version:history -->
 
 Since 0.14.0 the `aws-secrets-manager`, `gcp` and `azure` arms answer an outage — a refused or lost
-connection, an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` —
-with `SecretProviderUnavailableError` (`503`), as Vault does; any other failure (a refused
-credential) is an `Error` whose message starts `<ProviderClass> <get|set> failed:`. Their lazily
-adapted clients carry a non-mutating readiness probe — `ListSecrets` (`MaxResults: 1`),
-`listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — that reads reachable
-whenever the backend answers, a refused credential included. Since 0.15.0 a stored value that is not
-text — AWS `SecretBinary`, GCP bytes that are not valid UTF-8 — is refused by name, and an AWS
-secret marked for deletion reads as absent; the providers return text only.
+connection, an expired `requestTimeoutMs`, a `5xx` or `429`, an AWS `ThrottlingException`, a gRPC
+`UNAVAILABLE`, `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED` — with `SecretProviderUnavailableError`
+(`503`), as Vault does; any other failure (a refused credential) is an `Error` whose message starts
+`<ProviderClass> <get|set> failed:`. Their lazily adapted clients carry a non-mutating readiness
+probe — `ListSecrets` (`MaxResults: 1`), `listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets`
+(one page of one) — that reads reachable whenever the backend answers, a refused credential
+included. Since 0.15.0 a stored value that is not text — AWS `SecretBinary`, GCP bytes that are not
+valid UTF-8 — is refused by name, and an AWS secret marked for deletion reads as absent; the
+providers return text only.
 
 ### Exports
 
@@ -8423,13 +8431,13 @@ secret marked for deletion reads as absent; the providers return text only.
   a request fails on the network or does not answer inside `options.requestTimeoutMs` — the body
   read included, so headers followed by silence count as no answer; the transport error is kept as
   `cause` for the log and never reaches the response body. A Vault that answers with an HTTP error
-  with a `5xx` rejects with `SecretProviderUnavailableError`; `404` reads as `null` and other 4xx
-  statuses reject with a plain `Error`. `provider` names the unreachable provider. Since 0.9.0 the
-  provider also percent-encodes each `/`-separated segment of a secret name and refuses an empty,
-  `.` or `..` segment, or a name longer than 4096 characters once encoded, before sending anything;
-  a read body over 1 MiB is refused with a plain `Error`, with memory held per read bounded by the
-  same 1 MiB; and a name quoted in any `secrets-plugin` error message has its C0 and C1 control
-  characters, DEL, and U+2028/U+2029 escaped as `\uXXXX`, cut after 256 characters.
+  with a `5xx` or `429` rejects with `SecretProviderUnavailableError`; `404` reads as `null` and
+  other 4xx statuses reject with a plain `Error`. `provider` names the unreachable provider. Since
+  0.9.0 the provider also percent-encodes each `/`-separated segment of a secret name and refuses an
+  empty, `.` or `..` segment, or a name longer than 4096 characters once encoded, before sending
+  anything; a read body over 1 MiB is refused with a plain `Error`, with memory held per read
+  bounded by the same 1 MiB; and a name quoted in any `secrets-plugin` error message has its C0 and
+  C1 control characters, DEL, and U+2028/U+2029 escaped as `\uXXXX`, cut after 256 characters.
 - `ReadOnlySecretProviderError` — the read-only refusal, answered **`501 Not Implemented`**. Thrown
   (as a rejection — never a synchronous throw) by `EnvProvider.set`, the provider's only write
   method; `SecretsService.rotate()` reaches it by delegating to `set`, so both public write paths
@@ -8975,8 +8983,8 @@ pnpm add @nats-io/transport-node @nats-io/jetstream
 - Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
   inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus twice the waits `retry` allows
   on Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
-  whose `timeoutMs` ends first gets `RequestTimeoutError`. Only the inbox open limit carries
-  `{ status: 503, title: 'Service Unavailable', detail: 'The reply inbox did not open in time; the request was not sent.' }`.
+  whose `timeoutMs` ends first gets `RequestTimeoutError`. Every `ReplyInboxUnavailableError`
+  answers `503`: the request was not sent.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
   status hint is
@@ -15982,7 +15990,7 @@ import { registerModules } from './src/modules/index.ts';
 
 export async function createApp(env?: Readonly<Record<string, unknown>>): Promise<IKernelApplication> {
   const app = await createFullStackAppFromConfig(
-    (config) => ({
+    () => ({
       reactRouter: {
         // serverBuild / serverBuildPath / assetsDir arms elided
         populateLoadContext: (ctx, context) => {
@@ -15990,7 +15998,7 @@ export async function createApp(env?: Readonly<Record<string, unknown>>): Promis
           context.set(csrfContext, getCsrfToken(ctx));
         },
       },
-      session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
+      session: { csrf: {} }, // SESSION_SECRET from secrets, config or env
     }),
     { env },
   );
@@ -16337,7 +16345,8 @@ const app = await createFullStackAppFromConfig(
     // A Prisma v7 client is generated and constructed by the application; the
     // adapter never builds one, so `url` is not a database option.
     database: { type: 'prisma', options: { prismaClient } },
-    session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
+    session: { csrf: {} }, // SESSION_SECRET from secrets, config or env
+    messaging: { broker: 'redis-streams', url: config.getOrThrow<string>('REDIS_URL') },
   }),
   { config: { envFilePath: ['.env.local', '.env'] } },
 );
@@ -18040,7 +18049,9 @@ empty string is allowed.
 | `breakerOutcomeOf(error, context?)`                    | function       | **Since 0.15.0.** How a circuit breaker records a rejected call: `'failure'`, `'success'` (the service answered that the request was wrong: a status from 300 to 499 or the matching gRPC code) or `'ignore'` (the caller left, or nothing was sent). The breakers of the resilience plugin and the SDK both use it. `context` takes the caller's `signal`, the policy's `isFailure` and a `callbackAnswers` reader. Also at `@setu-ts/common/breaker-window`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `requestErrorFields(ctx, error, status)`               | function       | **Since 0.15.0.** The fields of an error line about a request: `requestId`, `method`, `path`, `status` and the trace id when there is one                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `requestTraceFields(ctx)`                              | function       | **Since 0.15.0.** `trace_id` and `span_id` of the request's span, for a line written when the span is no longer active                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `onResponseEnd(response, listener)`, `ResponseEnd`     | function, type | **Since 0.15.0.** Calls the listener when a streamed answer ends, with `'sent'`, `'cancelled'` or `'failed'`; returns `false` for an answer that is no stream                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `onResponseEnd(response, listener)`, `ResponseEnd`     | function, type | **Since 0.15.0.** Calls the listener when a streamed answer ends, with `'sent'`, `'cancelled'` or `'failed'` and, when it failed, the error; returns `false` for an answer that is no stream                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `servedStatusOf(ctx, thrown?)`                         | function       | **Since 0.15.0.** The status the client gets, for middleware that logs or counts it after `next()`. `thrown` is `{ error }` when `next()` threw. A client that left is `499` unless the handler failed with another 5xx, an accepted upgrade `101`, a request nothing answered `500`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `isClientAbort(ctx, error)`                            | function       | **Since 0.15.0.** Whether the error is only the client leaving, and no other failure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `BreakerOutcome`, `BreakerOutcomeContext`              | type           | **Since 0.15.0.** The result and the second argument of `breakerOutcomeOf`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `createBreakerWindow(policy, now)`                     | function       | **Since 0.14.0.** The circuit-breaker trip rule, written once; the SDK client's breaker and the resilience plugin both run on it (also served alone at `@setu-ts/common/breaker-window`, which imports nothing at run time). Returns an `IBreakerWindow` (`recordSuccess()`, `recordFailure(): boolean` — `true` when the failure trips the policy —, `reset()`, `failures`). Count arm: exact timestamps, trips at `threshold` failures less than `windowMs` old, keeps at most `threshold`. Rate arm: ten buckets of `windowMs / 10` ms aligned on the clock (a call counts for between `0.9 · windowMs` and `windowMs`), trips when the window holds at least `minimumCalls` calls and `failures * 100 / calls >= failureRateThreshold`; a success never trips. A success never clears failures. `now` is a monotonic millisecond clock; the policy is checked with `breakerPolicyRangeError` (thrown) and copied                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `breakerPolicyRangeError(policy)`                      | function       | **Since 0.14.0.** Returns the `RangeError` for an invalid `CircuitBreakerPolicy`, or `null`: fields of both arms or neither are refused; `threshold` and `minimumCalls` are positive safe integers; `failureRateThreshold` is 1–100; `windowMs` is above 0 (count) or at least 10 (rate) and at most `2147483647`; `resetTimeoutMs` is `0`–`2147483647`. Messages read `circuitBreaker.<field> must be <rule>; received <value>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -18219,7 +18230,7 @@ empty string is allowed.
 | Realtime backplane         | `IRealtimeBackplane`, `RealtimeFrame`, `RealtimeFrameHandler`, `RealtimeFrameKind`, `RealtimeLinkChange` (0.15.0), `EncodedPayload`, `REALTIME_FRAME_EXCEPT_IDS_LIMIT` (16, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | WebSocket                  | `IWebSocketService`, `IWebSocketConnection`, `IWebSocketTransport`, `WebSocketRoom`, `RoomBroadcastOptions`, `WebSocketHandlers`, `WebSocketRouteOptions`, `WebSocketConnectionContext`, `WebSocketCloseEvent`, `WebSocketReadyState`, `WebSocketEventSink`, `WebSocketUpgradeDecision`, `WebSocketUpgradeRouter`, `WebSocketUpgradeGuard`, `WebSocketGuardDecision`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Worker pool                | `IWorkerPool`, `WorkerRunOptions`, `TaskPoolStats`, `WorkerReadySignal`, `WorkerTaskRequest`, `WorkerTaskReply`, `WorkerErrorShape`; `WorkerRunOptions.transfer` and `assertTransferList(list, label)` — the one transfer-list rule both sides of the worker protocol call (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Session                    | `ISessionService`, `ISession`, `ISessionStore`, `SessionData`, `SessionView`, `CookieAttributes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Session                    | `ISessionService`, `ISession`, `ISessionStore`, `SessionWriteOptions`, `SessionData`, `SessionView`, `CookieAttributes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Auth session               | `IAuthSessionService`, `SignInOptions`, `SignInOutcome`, `AuthMethod`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Auth events                | `AuthenticationEvent`, `AuthenticationEventMethod`, `AuthenticationEventReason`, `IAuthEventSource` — the subscription seam `@setu-ts/auth-plugin` serves under `CAPABILITIES.AUTH_EVENTS` when `signIn` is configured: `subscribe(listener)` runs listeners detached, after the response is decided, each with its own queue and one call at a time; a listener throw/rejection logs one `warn` and never changes the outcome; a failure event never carries the submitted identifier or secret; delivery is best-effort (`signIn.events` sets the limits)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Authorization policies     | `IAuthorizationPolicyService`, `PolicyDefinition`, `PolicyAbility`, `PolicyCheck`, `AnonymousPolicyCheck`, `PolicyRef`, `PolicyAbilityInfo`, `PolicyTarget` — the asynchronous, target-aware check served under `CAPABILITIES.AUTHORIZATION_POLICIES` (`can` / `authorize` / `describe` / `define`). The bare `PolicyDefinition` (`A = string`, `T = never`, `before` a METHOD signature) is the type-erased form a registry stores, which is what makes every typed policy assignable to it under `strictFunctionTypes`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -18353,17 +18364,20 @@ Contract notes:
   itself; on Deno the response carries `Connection: close` and the client closes. Deno sends no
   `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when HTTP/2 is
   configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
-- `IHttpAdapter.close(handle, { graceMs }?)` starts closing the server and resolves when the adapter
-  has finished closing: the promise settles when the adapter finished closing, or when its bound is
-  reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
-  and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse new
-  connections at once; Node does so once those answers are sent, or that time is up. A streamed body
-  does not count (on Deno, no extra time is given while one is open), Workers ignores the option,
-  and so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms
-  are ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve
-  and report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
-  connections are left to finish. A handle that is not one of the adapter's rejects the returned
-  promise rather than throwing before it is returned.
+- `IHttpAdapter.close(handle, { graceMs, onCut }?)` starts closing the server and resolves when the
+  adapter has finished closing: the promise settles when the adapter finished closing, or when its
+  bound is reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on
+  Node, Bun and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse
+  new connections at once; Node does so once those answers are sent, or that time is up. A streamed
+  body does not count (on Deno, no extra time is given while one is open), Workers ignores the
+  option, and so may a custom adapter. An adapter calls `onCut` (since 0.15.0) once when that time
+  ended before every answer was sent; the kernel then logs
+  `Shutdown limit reached before every answer was sent` at `warn`. Of the shipped adapters only the
+  Node one reports it. After that, on Node and Bun, connections still open after 1 000 ms are ended
+  — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and report a
+  warning once the second bound passes; on Deno the wait ends after 1 000 ms and open connections
+  are left to finish. A handle that is not one of the adapter's rejects the returned promise rather
+  than throwing before it is returned.
 - `EnvVarSpec.default` (0.14.0) is written into `runtime.env` as a string when the variable is
   absent, or present as blank text and a declaration requires it — `process.env` on Node and Bun —
   after it is type-checked, so a default that fails its `type` fails the start. All plugins' specs
@@ -19835,7 +19849,7 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `HttpMethodDecorator`                                         | type | `(path?: string) => SetuMethodDecorator`                                                                                                                                                                                                                                                             |
 | `ParamSource`                                                 | type | One entry in a `@Params(...)` declaration; carries the resolved value type                                                                                                                                                                                                                           |
 | `SourceValues`                                                | type | Maps a source tuple onto the handler parameter tuple it binds                                                                                                                                                                                                                                        |
-| `InjectToken`                                                 | type | `string \| InjectionToken<unknown> \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                                                                           |
+| `InjectToken`                                                 | type | `string \| InjectionToken<unknown> \| OptionalToken`, but not a class — one entry in an `@Inject(...)` list                                                                                                                                                                                          |
 | `OptionalToken`                                               | type | A token wrapped by `Optional(...)`, marking that argument absent-tolerant                                                                                                                                                                                                                            |
 | `SetuClassDecorator`                                          | type | A standard class decorator that records metadata and leaves the class unchanged                                                                                                                                                                                                                      |
 | `SetuMethodDecorator`                                         | type | A standard method decorator that records metadata and leaves the method unchanged                                                                                                                                                                                                                    |
@@ -20437,7 +20451,7 @@ Since 0.15.0:
   before every connection; one that fails counts as a failed connection.
 - The SSE client stops for good after a `204`, a `4xx` other than `408` and `429` (`onError` gets an
   `HttpClientError`), or an answer that is not `text/event-stream`. The WebSocket client stops after
-  close code `1008` or `4401`. `onError` gets the reason and the state becomes `closed`.
+  close code `1008`. `onError` gets the reason and the state becomes `closed`.
 - An SSE event whose data cannot be parsed, or one over 10,485,760 characters, is reported through
   `onError` and skipped. A `retry:` value below 100 ms counts as 100 ms.
 - Each reconnect wait of either client is multiplied by a random factor from 0.5 to 1.
@@ -21231,8 +21245,9 @@ metadata values are ASCII by spec.
   client-streaming work on every runtime.
 - **RPC replies stream, request streams reach the procedure (`0.13.0`).** `RpcTransport`
   (`{ readonly trailers: boolean; readonly signal?: AbortSignal }`) and `RpcReply`
-  (`{ status, headers, body: Uint8Array | ReadableStream<Uint8Array> | null, trailers? }` — the
-  kernel writes a stream body as a stream and anything else whole) and `RpcCall`
+  (`{ status, headers, body: Uint8Array | ReadableStream<Uint8Array> | null, trailers?, procedure? }`,
+  where `procedure` (since 0.15.0) is the path that answered and becomes `ctx.route` — the kernel
+  writes a stream body as a stream and anything else whole) and `RpcCall`
   (`{ method, url, path, headers, body: Uint8Array | ReadableStream<Uint8Array>, context? }`,
   `context` since 0.15.0) are exported from `@setu-ts/common`: plain fields, because building a
   fetch `Request` and `Response` per RPC was the largest share of an RPC's CPU. The kernel computes
@@ -21371,6 +21386,14 @@ Cloudflare Workers platform bindings, published under `CAPABILITIES.CLOUDFLARE`,
 KV-backed cache, R2-backed storage, and a Queues-backed `IQueue`. Zero npm dependencies. Added in
 0.1.0-alpha.4; Queues, Cron Triggers, and the Cache API response cache added in the same release.
 
+### Worker application runner
+
+- `createApplicationRunner(build, waitUntil)` (0.15.0) returns a function that runs handlers with
+  one started application per environment object. Share it across `fetch`, `queue`, and `scheduled`.
+  A failed startup is retried on the next use.
+- `WorkerApplication` (0.15.0) is the structural type for the factory result. It requires
+  `start(): Promise<void>` and `stop(): Promise<void>`.
+
 ### Registration
 
 ```typescript
@@ -21450,6 +21473,8 @@ other runtime — and injection is what the platform docs recommend for testabil
 | Export                                                                                                                                                                                                                                                                                                                                  | Kind            |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | `CloudflarePlugin`                                                                                                                                                                                                                                                                                                                      | factory         |
+| `createApplicationRunner`                                                                                                                                                                                                                                                                                                               | function        |
+| `WorkerApplication`                                                                                                                                                                                                                                                                                                                     | type            |
 | `ICloudflareBindings`                                                                                                                                                                                                                                                                                                                   | interface       |
 | `CloudflarePluginOptions`, `KvCacheOptions`, `R2StorageArm`, `WorkersQueueArm`, `WorkersMessagingArm`, `WorkersMessagingRpcArm`, `DurableObjectArm`                                                                                                                                                                                     | types           |
 | `KvCacheStore`, `KvCacheStoreOptions`, `CacheClock`                                                                                                                                                                                                                                                                                     | class + types   |

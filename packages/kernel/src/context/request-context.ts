@@ -33,6 +33,12 @@ export interface RequestContextHandle {
   pendingHandler?: Promise<void>;
   /** Whether the latest recorded selector and handler work has settled. */
   handlerSettled?: boolean;
+  /**
+   * What the tracked handler work rejected with, when it did. A request that
+   * ends unanswered reports it as its error's `cause`.
+   * @since 0.15.0
+   */
+  handlerError?: unknown;
   /** Replaces the params exposed by `ctx.params` (used after route match). */
   setParams(params: Record<string, string>): void;
   /** Sets the matched route template before route middleware runs. */
@@ -368,6 +374,7 @@ class ContextHandle implements RequestContextHandle {
   trackHandler?: boolean;
   pendingHandler?: Promise<void>;
   handlerSettled?: boolean;
+  handlerError?: unknown;
 
   constructor(ctx: RequestContext) {
     this.ctx = ctx;

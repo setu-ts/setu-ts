@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — sdk** (#678) — Uncaught client deadlines and lost connections can answer 504, and
+  connections that could not be made can answer 503.
+  ([upgrade step](docs/upgrading.md#handle-outbound-failures-from-sdk-and-discoveryfetch)).
+- **BREAKING — service-discovery-plugin** (#678) — `discoveryFetch()` marks refused connections as
+  503 and connections lost after sending as 504.
+  ([upgrade step](docs/upgrading.md#handle-outbound-failures-from-sdk-and-discoveryfetch)).
+- **BREAKING — session-plugin** (#678) — Managed session secrets support comma-separated rotation
+  keys. ([upgrade step](docs/upgrading.md#configure-rotation-for-sessionplugin)).
+- **BREAKING — database-plugin** (#678) — MongoDB and memory updates leave fields set to `undefined`
+  alone. Use `null` to clear a field.
+  ([upgrade step](docs/upgrading.md#clear-fields-with-null-in-database-plugin)).
+- **BREAKING — decorator-plugin** (#678) — Duplicate factory tokens and tokens shared by a module
+  class and factory stop startup.
+  ([upgrade step](docs/upgrading.md#give-each-module-provider-in-decorator-plugin-its-own-token)).
+- **BREAKING — common, config-plugin, cli** (#678) — An unquoted `.env` value ends at the first `#`,
+  in `parseEnv`, `ConfigPlugin` and `setu workspace deploy`.
+  ([upgrade step](docs/upgrading.md#quote-env-values-that-contain-a-hash-parseenv)).
+- **BREAKING — storage-plugin** (#678) — Upload content types must be printable ASCII with no
+  leading or trailing space. This includes Workers R2 storage.
+  ([upgrade step](docs/upgrading.md#pass-printable-contenttype-values-to-storage-plugin)).
+
 - **BREAKING — common, resilience-plugin, sdk** (#677) — Resilience and SDK policies use `windowMs`,
   `resetTimeoutMs`, `delayMs` and `maxDelayMs`. Resilience wraps use `timeoutMs`.
   ([upgrade step](docs/upgrading.md#use-windowms-and-timeoutms-in-policies)).
@@ -437,8 +458,8 @@ All notable changes to this project are documented here. The format follows
   responses through `cacheMiddleware`
   ([upgrade step](docs/upgrading.md#check-the-routes-behind-cachemiddleware-and-cacheapimiddleware)).
 - **BREAKING — cache-plugin** (#663) — `getOrSet` passes a failed load on to every caller that
-  waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
-  TTL, and what a database transaction stores is written after the commit
+  waited for it, unless the caller whose load failed was cancelled, `get` no longer returns an entry
+  past its TTL, and what a database transaction stores is written after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
 - **BREAKING — scheduler-plugin** (#669) — `distributedLock` with `storage: 'redis'` requires
   `keyPrefix`, and the lock keys moved under it, so during a rolling update a firing can run twice;
@@ -864,6 +885,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cloudflare-plugin** (#678) — `createApplicationRunner` starts and shares an application across
+  Worker handlers. `WorkerApplication` describes its lifecycle.
+
+- **common** (#678) — `servedStatusOf()` tells middleware which status the client gets after
+  `next()`, and `isClientAbort()` whether an error is only the client leaving.
 - **kernel** (#674) — One warning at start lists the routes whose pattern an earlier route already
   has, such as `/users/:name` after `/users/:id`.
 - **decorator-plugin** (#674) — `@Inject` and `Optional` accept tokens from `createToken()` when
@@ -1227,6 +1253,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cli** (#678) — Generated Worker entries use `createApplicationRunner` from
+  `@setu-ts/cloudflare-plugin`. Their manifests declare the package. `setu add cloudflare` can
+  register the plugin or print the registration steps with the package already installed.
+  [Optional update for existing projects](docs/upgrading.md#use-createapplicationrunner-in-an-existing-worker-optional).
+  <!-- Not breaking -->
+
+- **auth-plugin** (#678) — A sign-in callback checks `state` before the provider's `error`, so an
+  unknown or expired `state` answers `state-invalid` where it answered `provider-denied`.
 - **common** (#674) — Some large urlencoded form bodies are read faster on Node.
 - **sdk** (#674) — `backoff` in `retry` may be left out and is then `'fixed'`, and `Retry-After` is
   read as an HTTP date as well as in seconds.
@@ -1404,7 +1438,7 @@ All notable changes to this project are documented here. The format follows
 - **telemetry-plugin** (#676) — `app.stop()` no longer fails when the last spans cannot be sent; it
   logs one warning with the reason.
 - **logger-plugin, metrics-plugin** (#676) — A streamed answer is logged and measured when its body
-  ends; a body that broke counts as an error.
+  ends; a body that broke through no fault of the client counts as an error.
 - **metrics-plugin** (#676) — The OTLP export sends a `service.instance.id`, so several copies of an
   app no longer overwrite each other's values.
 - **grpc-plugin** (#676) — With a `basePath`, the health service answers at the root too, where a
@@ -1425,6 +1459,144 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **agent-runs-plugin** (#678) — A run whose text or tool data holds U+0000 or a lone surrogate is
+  stored; on PostgreSQL it ended as `crash-limit`. The log line of a failed model call has the
+  provider's status code.
+- **audit-plugin** (#678) — An entry that cannot be read stays in a filtered or limited read. A
+  `redaction.fields` entry uses the `classification` and `redactor` it inherits.
+- **auth-plugin** (#678) — A failed password-reset mail logs the error's name and code.
+- **auth-plugin** (#678) — A number as `accessToken.expiresIn`, and a store, `jwt` or Redis client
+  without the needed methods, are refused at the start instead of at the first use.
+- **cache-plugin** (#678) — The start warning names a top-level option that `CachePlugin` does not
+  read, such as `url`.
+- **cli** (#678) — `setu check` reads KV namespaces and typed `[vars]` from `wrangler.toml`, and
+  counts a plugin call whose result is not used as missing. `setu types`, `setu client` and project
+  commands load the declared `[vars]` of a Workers project.
+- **cli** (#678) — `setu add vector-store` asks for the vector length and gives the tests a database
+  of their own. `setu add idempotency` beside agent runs names the table its store needs.
+  `setu add telemetry` says that nothing is recorded until you pass an exporter.
+- **cli** (#678) — `setu g job` writes a test, `setu g plugin` refuses the name of a built-in
+  plugin, and `setu g module` names the file that could not be written. A route registrar may
+  require the service registry. Workers tests show the Worker's log when it does not start.
+- **cli** (#678) — Workspace members that others find through DNS keep serving for 45 seconds during
+  a rolling restart, and their callers refresh addresses every 2 seconds. Run `setu sync` in an
+  existing workspace.
+- **cli** (#678) — A broker address in `setu.workspace.json` must be a plain address, as for
+  `--broker-url`. `setu add` and `setu credentials init` print a secret instead of writing it when
+  `ConfigPlugin` is given a loaded `instance`.
+- **cli** (#678) — `setu credentials` refuses a symlinked member and a pasted text of several lines.
+  `setu adopt` skips a link that points to itself and names the member's secrets in a file for the
+  deploy.
+- **cli** (#678) — Git ignores `k8s/secrets/` also in a workspace whose own `.gitignore` lists only
+  `/.env`.
+- **common, config-plugin** (#678) — A `.env` value may be in backticks, as in Node.
+- **cloudflare-plugin** (#678) — An oversized KV key or queue message answers 400. The time limit of
+  a request over the Workers broker includes opening the inbox.
+- **common** (#678) — `ITenantRepository.create` and `update` accept a generated input interface.
+- **common, static-plugin, react-router-plugin** (#678) — A file name with two dots in a row, such
+  as `report..2.pdf`, is served. `ranges: false` no longer sends `Accept-Ranges`.
+- **database-plugin** (#678) — A record key that is an object, a quoted field name on Cosmos DB, a
+  JSON value too deep to store, U+0000 in a `jsonb` column and an invalid `Date` on MongoDB
+  answer 400. A MongoDB call ended by `maxTimeMS` answers 504.
+- **database-plugin** (#678) — On Drizzle, an update with nothing to set returns the row. On Drizzle
+  and Prisma, the log says why the health check failed, once per outage, and a pool that was full is
+  checked again after it drains.
+- **database-plugin** (#678) — `DatabaseTenantDataStore.find` refuses a filter that is not a plain
+  object. Errors for an invalid write condition or isolation level name the adapter.
+- **decorator-plugin** (#678) — A method that answers through `ctx.response` without `return` keeps
+  its answer, and a returned Node stream is refused with `UnsupportedReturnValueError`. An empty
+  `@Params()` on an override drops the inherited parameters.
+- **decorator-plugin** (#678) — Warnings at the start name a decorated method without a verb, a
+  `Param()` that is in no path, constructor parameters nothing supplies, and an `Optional()` service
+  listed later. `@Inject(SomeClass)` is a type error that names the remedy.
+- **di-plugin** (#678) — The error for a circular dependency names the classes and says how to break
+  the circle.
+- **feature-flags-plugin** (#678) — A missing `store` or `instance` is refused at the start, by
+  name.
+- **graphql-plugin** (#678) — An argument refused while a query runs answers `BAD_USER_INPUT` with
+  the reason; it was `INTERNAL_SERVER_ERROR`.
+- **http-security-plugin** (#678) — `Vary: Origin` stays when a handler sets its own `Vary`.
+- **idempotency-plugin** (#678) — When a redactor throws, the answer is stored without its body,
+  with a warning. A wrong `redaction` option says what is wrong.
+- **mail-plugin** (#678) — SES encodes names and domains in `replyTo`.
+- **mcp-plugin** (#678) — A `null` query argument is left out; it reached the route as the text
+  `null`. `mcpTool()` refuses a promise or a value of the wrong type.
+- **messaging-plugin** (#678) — Readiness is down while the NATS stream of `streamSubjects` cannot
+  be read, and when a Redis Streams application that only publishes lost its connection. A reply
+  inbox that cannot open answers 503.
+- **multi-tenancy-plugin** (#678) — A failed tenant resolver logs its cause, at `warn` once per
+  outage.
+- **openapi-plugin** (#678) — When two route patterns share a documented path, the document shows
+  the route that answers. `/users/:id?` is documented as `/users/{id}`, with a note that the last
+  part is optional.
+- **queue-plugin** (#678) — `getJob` on Redis answers `null` for an id that is not a string. SQS
+  refuses one queue given twice under different spellings of its URL.
+- **resilience-plugin** (#678) — On Cloudflare Workers, a call that throws at once no longer lets
+  more than `maxConcurrent` calls through.
+- **runtime** (#678) — On Workers, a request whose declared length is over `maxBytes` answers 413.
+  On Node, a 413 for a body that was only partly read closes the connection. A Deno WebSocket lost
+  without a close frame reports code 1006.
+- **runtime, cloudflare-plugin** (#678) — `env` accepts an environment typed as an `interface`.
+- **sdk** (#678) — A `retry` policy made from a class keeps its inherited fields.
+- **secrets-plugin** (#678) — HTTP 429, AWS `ThrottlingException` and gRPC `RESOURCE_EXHAUSTED`
+  count as an outage, so the last value keeps serving. The error for a Vault item without a `value`
+  field says so.
+- **service-discovery-plugin** (#678) — Consul registration and deregistration end after 2 seconds
+  without an answer. A Kubernetes watch that closes at once waits 250 ms before it reconnects.
+- **session-plugin** (#678) — A store whose `close` or `isHealthy` is not a function is refused at
+  the start.
+- **sse-plugin, graphql-plugin** (#678) — Event streams no longer set `Connection: keep-alive`; the
+  server answers what the client asked for.
+- **sse-plugin, kernel, runtime** (#678) — A stream that ends with an error also ends its connection
+  on Node, Deno and Bun. A client that reads too slowly is disconnected, with one warning.
+- **storage-plugin** (#678) — The local provider answers 400 for a key with a NUL character or a
+  part over 255 bytes, and `putStream` accepts a backslash in a key.
+- **validation-plugin** (#678) — A validation message is cut at 500 characters.
+- **websocket-plugin** (#678) — A route path matches whatever the letter case of its
+  percent-encoding. A failed handler is reported also without a logger.
+- **logger-plugin, metrics-plugin, telemetry-plugin** (#678) — The request line, the HTTP metrics
+  and the span have the status the client gets: 500 when nothing answered, 499 when the client left
+  first and nothing else failed, 101 for an accepted WebSocket upgrade.
+- **exceptions, kernel** (#678) — A handler stopped because its client left is logged at `info` with
+  499, not as an error. Any other failure is still an error.
+- **telemetry-plugin** (#678) — The span of a streamed answer ends with its body and is an error
+  when the body broke through no fault of the client. An answer made from a thrown error carries
+  `traceparent`. A recorded gRPC error has its name as `exception.type`, not a number.
+- **kernel** (#678) — An error of `next()` that comes after its middleware has finished, because it
+  did not await `next()`, is logged.
+- **common, session-plugin, cloudflare-plugin** (#678) — `ISessionStore.write` gets
+  `SessionWriteOptions`, whose `refreshOnly` says that only the lifetime changes. On Workers KV, a
+  refresh that a newer write replaces no longer fails its request.
+- **audit-plugin** (#678) — A stored record with an unknown or repeated field, or a body that is no
+  JSON object, is reported as unreadable.
+- **kernel** (#678) — The error of a request that ended without an answer names the request path
+  when no route matched and carries the handler's own error as `cause`. A diagnostics record keeps
+  the status that was served.
+- **kernel** (#678) — An application that never listened logs one line when it stops, and `stop()`
+  during a second start waits for a close hook that is registered late.
+- **common, kernel, runtime** (#678) — On Node, a `warn` line says when the shutdown limit cut an
+  answer off. `IHttpAdapter.close` has the option `onCut` for it.
+- **common, kernel, grpc-plugin** (#678) — A gRPC call has its procedure as `ctx.route`, so metrics
+  and spans name it instead of `unmatched`. `RpcReply` has the field `procedure` for it.
+- **runtime** (#678) — On Node, `ctx.signal.reason` is an `AbortError` when the client leaves; it
+  was plain text.
+- **grpc-plugin** (#678) — The warning about methods without a handler is logged at the start, not
+  with the first request. `gRPC handler failed` lines carry `requestId`.
+- **cli** (#678) — The README of a gRPC workspace member says how a `.proto` file reaches a caller.
+- **mcp-plugin** (#678) — MCP tools accept named Zod schemas produced by generated modules and
+  advertise the create route's result schema.
+- **database-plugin** (#678) — A commit that loses its answer with `EHOSTUNREACH` or `ENETUNREACH`
+  during a read or write answers 504 with reason `unconfirmed`. Failure to reach the host or network
+  before sending answers 503.
+- **database-plugin docs** (#678) — Document route validation for repository offsets.
+- **storage-plugin docs** (#678) — Document checking for files in incomplete multipart requests.
+- **websocket-plugin docs** (#678) — Document how to set idle timeouts and heartbeat intervals.
+
+- **config-plugin** (#678) — References such as `${DB_HOST}` in `.env` are filled in again when Node
+  loads the file before the application, as generated Node projects do.
+- **cli** (#678) — `setu add openapi` configures Swagger UI CDN assets on Workers.
+- **runtime** (#678) — On Deno, `maxConnections` counts only accepted connections, and a handshake
+  must use GET.
 - **runtime, websocket-plugin, cli** (#674) — The optional `ws` package starts at `^8.23.4`, which
   fixes GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525. Not
   breaking: 8.23 has the same API ([upgrade step](docs/upgrading.md#upgrade-ws-to-8234-or-later)).

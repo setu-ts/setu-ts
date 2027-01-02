@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, withHttpStatusHint } from '@setu-ts/common';
 import { MetricsPlugin } from '../../src/index.ts';
 import type { MetricsPluginOptions } from '../../src/index.ts';
 import type { Counter } from '../../src/metrics/counter.ts';
@@ -93,6 +93,57 @@ describe('the HTTP series', () => {
       await (await get('/feed')).body?.cancel();
       expect(errors.getValue(labels('200', '/feed'))).toBe(1);
       expect([active.getValue(), requests.getValue(labels('200', '/feed'))]).toEqual([0, 2]);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('do not count a body that broke through a fault of the client as an error', async () => {
+    const { app, get, labels, errors, requests } = await start();
+    try {
+      app.router.get('/too-slow', (ctx) =>
+        ctx.response.stream(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(
+                withHttpStatusHint(new Error('too slow'), {
+                  status: 408,
+                  title: 'Request Timeout',
+                  detail: 'too slow',
+                }),
+              );
+            },
+          }),
+        ),
+      );
+      await expect((await get('/too-slow')).text()).rejects.toThrow('too slow');
+      expect(requests.getValue(labels('200', '/too-slow'))).toBe(1);
+      expect(errors.getValue(labels('200', '/too-slow'))).toBe(0);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('count a body that breaks while the client is slow to read', async () => {
+    const { app, get, labels, active, errors } = await start();
+    try {
+      app.router.get('/stalled', (ctx) =>
+        ctx.response.stream(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([97]));
+              setTimeout(() => controller.error(new Error('source broke')), 20);
+            },
+          }),
+        ),
+      );
+      const answer = await get('/stalled');
+      expect(active.getValue()).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Nobody has read the body yet.
+      expect(active.getValue()).toBe(0);
+      expect(errors.getValue(labels('200', '/stalled'))).toBe(1);
+      await expect(answer.text()).rejects.toThrow('source broke');
     } finally {
       await app.stop();
     }

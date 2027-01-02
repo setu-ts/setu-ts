@@ -936,7 +936,20 @@ export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string)
       (candidate) => candidate.heading === `## ${heading}` && TS_ALIASES.has(candidate.lang),
     );
     if (fence === undefined) throw new Error(`Missing AI guide fence: ${heading}`);
-    await writeFile(`${scratchDir}/${name}`, assembleSource(fence, classify(fence)));
+    // The guide does not show `budgetedModel`; the other fences import it.
+    const extra =
+      name === 'chat.budget.ts'
+        ? "\nexport { budgetedModel } from '../../apps/ai-chat/src/modules/chat/chat.budget.ts';\n"
+        : '';
+    await writeFile(`${scratchDir}/${name}`, assembleSource(fence, classify(fence)) + extra);
+  }
+  // The AI guide imports these files of the `ai-chat` example by a `./` path.
+  for (const [name, path] of [
+    ['chat-models.plugin.ts', 'plugins/chat-models.plugin.ts'],
+    ['chat.schemas.ts', 'modules/chat/chat.schemas.ts'],
+    ['chat.service.ts', 'modules/chat/chat.service.ts'],
+  ] as const) {
+    await writeFile(`${scratchDir}/${name}`, `export * from '../../apps/ai-chat/src/${path}';\n`);
   }
   const source =
     "import { createApplication, type IKernelApplication } from '@setu-ts/kernel';\n" +

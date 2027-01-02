@@ -336,7 +336,7 @@ export async function planEnvVariableAt(
  * @param file - Which ignore file the text belongs to, choosing its reader
  * @returns Whether one of them wins
  */
-function listedLast(
+export function listedLast(
   text: string,
   entries: readonly string[],
   file: '.gitignore' | '.dockerignore' | '.prettierignore',

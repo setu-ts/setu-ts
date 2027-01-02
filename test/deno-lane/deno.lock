@@ -1005,7 +1005,7 @@
     "@hono/node-server@2.1.13_hono@5.0.6": {
       "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
       "dependencies": [
-        "hono@5.0.6"
+        "hono"
       ]
     },
     "@ioredis/commands@1.10.0": {
@@ -4209,6 +4209,7 @@
         "dependencies": [
           "npm:ioredis@5",
           "npm:redis@6",
+          "npm:typescript@6.0.3",
           "npm:vitest@5.0.3"
         ]
       },

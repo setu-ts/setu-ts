@@ -223,7 +223,7 @@ const metrics = ctx.services.get<IMetricsService>(CAPABILITIES.METRICS);
 // Create a custom counter (counter() returns ICounter, not void)
 const requestCounter: ICounter = metrics.counter('my_requests_total', {
   help: 'Total requests handled by my plugin',
-  labels: ['method', 'path'],
+  labels: ['method', 'route'],
 });
 
 // Explicitly increment the counter — a custom counter is NOT automatically
@@ -232,7 +232,10 @@ ctx.middleware.add(async (ctx, next) => {
   await next();
   requestCounter.inc(1, {
     method: ctx.request.method,
-    path: ctx.request.path,
+    // The matched pattern (`/users/:id`), never `ctx.request.path`: the raw path
+    // would create one series per id, with no upper bound. `unmatched` is what
+    // the built-in HTTP collectors report for a request that reached no route.
+    route: ctx.route ?? 'unmatched',
   });
 });
 

@@ -57,6 +57,7 @@ import {
 } from '../constants.ts';
 import { runAppCommand } from './app.ts';
 import { RUNTIME_RESTRICTIONS } from './add.ts';
+import { BUILTIN_PLUGIN_NAMES } from '../framework-packages.ts';
 import type { PortProbe } from '../workspace/port-probe.ts';
 import { runLibraryCommand } from './library.ts';
 import {
@@ -127,7 +128,7 @@ import {
   pageOccupies,
   readPagePaths,
 } from '../utils/react-router-routes.ts';
-import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText, withFailedPath } from '../utils/filesystem-errors.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
 /**
@@ -566,6 +567,14 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     // character here would forge a standalone line in the rendered message.
     deps.error(
       `Invalid name "${escapeName(name)}": ${IDENTIFIER_NAME_RULE}${asciiNameHint(name, isIdentifierSafe)}`,
+    );
+    return EXIT_USAGE;
+  }
+  // A generated plugin named after a built-in one shadows it: the project
+  // then registers two plugins for one capability and does not start.
+  if (schematicName === 'plugin' && BUILTIN_PLUGIN_NAMES.has(names.kebab)) {
+    deps.error(
+      `"${escapeName(names.kebab)}" is a built-in plugin: generate a plugin under another name, or use \`setu add ${escapeName(names.kebab)}${at}\`.`,
     );
     return EXIT_USAGE;
   }
@@ -1471,10 +1480,15 @@ async function applyModuleSwitch(
       for (const move of plan.moves) {
         const to = joinPath(dir, move.to);
         await fs.mkdir(to.slice(0, to.lastIndexOf('/')), { recursive: true });
-        await fs.writeFile(
-          to,
-          typeof move.contents === 'string' ? encoder.encode(move.contents) : move.contents,
-        );
+        try {
+          await fs.writeFile(
+            to,
+            typeof move.contents === 'string' ? encoder.encode(move.contents) : move.contents,
+          );
+        } catch (cause) {
+          // A full disk reports no path of its own: name the file being moved.
+          throw withFailedPath(cause, to);
+        }
         await fs.rm(joinPath(dir, move.from));
         done.push(`moved ${escapeName(move.from)} -> ${escapeName(move.to)}`);
       }

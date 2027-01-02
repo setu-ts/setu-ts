@@ -720,6 +720,8 @@ const DATABASE_OPTIONS_IMPORT: readonly LocalImport[] = [
   { symbols: [DATABASE_OPTIONS_FACTORY], from: `./${DATABASE_CLIENT_PATH}` },
 ];
 
+const WORKERS_OPENAPI_SWAGGER = "{ assets: 'cdn' }";
+
 /** The concrete registration to show when configuration belongs to the application. */
 function registrationLine(
   bare: string,
@@ -731,6 +733,8 @@ function registrationLine(
   // printed is the text this command writes where it can.
   if (runtime !== undefined && (bare === 'http-security-plugin' || bare === 'config-plugin'))
     return backendCallRegistration(bare, '', runtime);
+  if (bare === 'openapi-plugin' && runtime === 'cloudflare-workers')
+    return `OpenApiPlugin({ swagger: ${WORKERS_OPENAPI_SWAGGER} })`;
   if (bare === 'validation-plugin') return VALIDATION_CALL;
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
@@ -965,6 +969,7 @@ function printTransactionalNote(state: TransactionalState, log: (line: string) =
       : `  A run definition with transactionalTools needs a transactional IdempotencyPlugin; add to its options: ${TRANSACTIONAL_STORE_OPTION}`,
   );
   log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
+  log(TRANSACTIONAL_STORE_ENTITY_NOTE);
 }
 
 /**
@@ -1722,6 +1727,21 @@ function printWiringNote(
     factory !== undefined &&
     factoryCallsProvider(source, bare, factory)
   ) {
+    if (bare === 'openapi-plugin' && runtime === 'cloudflare-workers') {
+      const configured = providerCallArguments(source, bare, factory).some((args) => {
+        const swagger = starterLiteralEntries(args)?.find(([key]) => key === 'swagger')?.[1];
+        return (
+          swagger === 'false' ||
+          (swagger !== undefined &&
+            starterLiteralEntries(swagger)?.some(
+              ([key, value]) => key === 'assets' && !/^['"`]self['"`]$/.test(value),
+            ) === true)
+        );
+      });
+      if (!configured)
+        log(`  On Workers, the existing ${factory} call needs swagger.assets set to 'cdn'.`);
+      return;
+    }
     // The options this command would give the call. Beside agent-runs the run
     // wants the transactional write: the comparison and the printed call use the
     // transactional call's arguments, never the bare call a definition with
@@ -1818,7 +1838,10 @@ function registrationImports(call: string, bare: string): readonly string[] {
     // The transactional idempotency call reads a store factory the developer
     // imports by hand: name it beside the plugin's own import.
     ...(call.includes('createDatabaseIdempotencyStore(')
-      ? ["  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it."]
+      ? [
+          "  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it.",
+          TRANSACTIONAL_STORE_ENTITY_NOTE,
+        ]
       : []),
   ];
 }
@@ -2233,6 +2256,19 @@ const CLOUDFLARE_ARGS = '{ env, ...(waitUntil ? { waitUntil } : {}) }';
 
 /** The explicit-sink registration printed for a config the command cannot edit. */
 const CLOUDFLARE_SINK_CALL = `CloudflarePlugin(${CLOUDFLARE_ARGS})`;
+
+/** Prints the sink and handler guidance for a Worker. */
+function printCloudflareGuidance(log: (line: string) => void, needsRegistration: boolean): void {
+  if (needsRegistration) {
+    log(
+      `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
+    );
+    log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
+  }
+  log(
+    '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
+  );
+}
 
 /**
  * Registers CloudflarePlugin in a classified Workers config. Current scaffolds
@@ -3910,6 +3946,11 @@ const WEBSOCKET_CONNECTION_CALL =
 const TRANSACTIONAL_STORE_OPTION =
   'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }';
 
+/** Printed with the transactional store: the application starts only once its table exists. */
+const TRANSACTIONAL_STORE_ENTITY_NOTE =
+  '  Before you start, create the table of its `Idempotency` entity: ' +
+  siteUrl('docs/database-stores/#tier-c-idempotency-store');
+
 /** The transactional idempotency registration, as one whole call. */
 const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
 
@@ -4128,6 +4169,7 @@ const WORKERS_COMPLETE_CALLS: ReadonlySet<string> = new Set([
   'di-plugin',
   'feature-flags-plugin',
   'validation-plugin',
+  'openapi-plugin',
 ]);
 
 /**
@@ -4634,8 +4676,11 @@ async function askOpenChoices(
     packages.includes('session-plugin') && flags.remember === undefined && !workers
       ? await rememberOfferings(deps, dir)
       : [];
+  // Only the memory adapter takes a length; the adapter is known after the questions below.
+  const askDimensions =
+    packages.includes('vector-store-plugin') && flags.dimensions === undefined && !workers;
   // Nothing to ask: skip the dry run, which would plan every package twice.
-  if (open.length === 0 && rememberValues.length === 0) return flags;
+  if (open.length === 0 && rememberValues.length === 0 && !askDimensions) return flags;
   // A plain flag is stored as the boolean the command reads, so the dry run
   // judges the answer the command would really see; a value list keeps the value.
   const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
@@ -4737,6 +4782,20 @@ async function askOpenChoices(
     if (answer.kind === 'cancelled') return undefined;
     // `unset` leaves the flag off: `--yes` takes the same default.
     if (answer.kind === 'answer' && answer.value !== 'unset') flags.remember = answer.value;
+  }
+  if (askDimensions && (flags.adapter === undefined || flags.adapter === 'memory')) {
+    const answer = await ask.select(
+      "Choose the vector length for vector-store-plugin (your embedding model's length)",
+      [
+        { value: 'skip', label: 'skip (print the registration instead)' },
+        { value: '384', label: '384' },
+        { value: '768', label: '768' },
+        { value: '1536', label: '1536' },
+      ],
+    );
+    if (answer.kind === 'cancelled') return undefined;
+    // `skip` leaves the flag off: the memory store is then printed, not wired.
+    if (answer.kind === 'answer' && answer.value !== 'skip') flags.dimensions = answer.value;
   }
   return flags;
 }
@@ -6634,7 +6693,7 @@ async function addOne(
                 : bare === 'agent-runs-plugin' && databaseRegistered
                   ? AGENT_RUNS_CALL
                   : bare === 'openapi-plugin'
-                    ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}' })`
+                    ? `OpenApiPlugin({ title: '${workspaceProjectSlugOf(dir)}'${runtime === 'cloudflare-workers' ? `, swagger: ${WORKERS_OPENAPI_SWAGGER}` : ''} })`
                     : drizzleFiles
                       ? DRIZZLE_DATABASE_CALL
                       : backendCallRegistration(bare, backendArm, runtime);
@@ -7339,7 +7398,7 @@ async function addOne(
     } else {
       deps.log(`left ${VECTOR_STORE_MODULE_PATH} unchanged: already present.`);
     }
-    const { variable, localDefault } = VECTOR_STORE_CONNECTION[backendArm];
+    const { variable, localDefault, testDefault } = VECTOR_STORE_CONNECTION[backendArm];
     const env = await planVariable(
       edits,
       {
@@ -7353,6 +7412,22 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    // Without an address in `.env.test`, tests write to the development database.
+    if (
+      testDefault !== undefined &&
+      runtime !== 'cloudflare-workers' &&
+      (await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile: env.envFile,
+        names: [],
+        values: { [variable]: testDefault },
+        secret: deps.secret ?? generateSecret,
+        edits,
+      })) === undefined
+    )
+      return EXIT_ERROR;
     if (env.envFile !== undefined && env.lacksValue)
       deps.log(lacksValueNotice(variable, env.envFile));
     if (env.envFile === undefined) unwritten.push(variable);
@@ -8031,6 +8106,13 @@ async function addOne(
 
   if (edits.length === 0 && alreadyPresent) {
     deps.log(`${specifier} is already installed in ${escapeName(dir)}.`);
+    if (
+      bare === 'cloudflare-plugin' &&
+      (configSource === undefined || !factoryCallsProvider(configSource, bare, 'CloudflarePlugin'))
+    ) {
+      printWiringNote(configSource, bare, deps.log);
+      printCloudflareGuidance(deps.log, true);
+    }
     for (const line of seamGapLines(configSource, bare, seam)) deps.log(line);
     // A merge this run could not make is reported here as everywhere else: the
     // secrets are on disk and the option is nowhere.
@@ -8116,6 +8198,7 @@ async function addOne(
         signedValuesRequested &&
         wiringFactSource === 'none' &&
         composingStarter(configSource) !== undefined) ||
+      (bare === 'openapi-plugin' && runtime === 'cloudflare-workers') ||
       (backendLine === undefined && armGiven)
     ) {
       if (transactionalNote) {
@@ -8277,6 +8360,7 @@ async function addOne(
           ),
         );
       }
+      if (transactionalWrite) deps.log(TRANSACTIONAL_STORE_ENTITY_NOTE);
     } else if (
       backendLine !== undefined &&
       wiredArm === undefined &&
@@ -8434,6 +8518,10 @@ async function addOne(
         '  Prisma on MySQL runs through the mariadb adapter, which has no OpenTelemetry instrumentation, so it stays uninstrumented.',
       );
     }
+    if (bare === 'telemetry-plugin')
+      deps.log(
+        "  It records nothing until you pass an exporter, for example exporter: 'otlp' with the OpenTelemetry SDK packages.",
+      );
     if (bare === 'cloudflare-plugin') {
       if (configWired) {
         deps.log(
@@ -8442,17 +8530,8 @@ async function addOne(
             '  Would register CloudflarePlugin in setu.config.ts.',
           ),
         );
-      } else if (!existingCall) {
-        // Only beside the printed registration: a config that already calls
-        // the plugin would boot with a duplicate plugin name from a second one.
-        deps.log(
-          `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
-        );
-        deps.log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
       }
-      deps.log(
-        '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
-      );
+      printCloudflareGuidance(deps.log, !configWired && !existingCall);
     }
     printBearerOpenApiGuidance(deps.log, openApiEdit, dryRun);
     // Both notes concern a Deno start task's permission flags; on another target

@@ -242,7 +242,12 @@ describe('application shutdown sequence', () => {
       }
       fake.tick(elapsed);
       await stop;
-      expect(close).toHaveBeenCalledWith(expect.anything(), { graceMs: expected });
+      // The kernel also passes `onCut`, the callback for a limit reached
+      // before every answer was sent.
+      expect(close).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ graceMs: expected, onCut: expect.any(Function) }),
+      );
       release.resolve();
       await request;
     },

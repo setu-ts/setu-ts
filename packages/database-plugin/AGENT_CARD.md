@@ -52,9 +52,7 @@ await db.transaction((uow) =>
 
 - `createDatabaseNotificationStore` backs a notification inbox; `createDatabaseTenantRegistry` feeds
   multi-tenancy. Named instances suffix their capability tokens.
-- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom. Drizzle takes
-  `onClose`, called once after the adapter disconnects, and an empty `drizzleTables` starts; a
-  project `setu add database --type drizzle` wrote has both. `stamps` sets `createdAt`/`updatedAt`;
-  `encryption` encrypts fields; only `blindIndex` finds them.
+- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom. `stamps` sets
+  `createdAt`/`updatedAt`; `encryption` encrypts fields; only `blindIndex` finds them.
 - `findPage` cursor-pages, nulls included. Without `orderBy` it follows keys, so order by a field
   you set (DynamoDB: sort key; Bigtable: row key).

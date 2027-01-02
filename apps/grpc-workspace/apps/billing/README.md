@@ -42,6 +42,17 @@ npx @setu-ts/cli@0.14.1 generate --help
   `npx @setu-ts/cli@0.14.1 workspace broker <name>`.
 - Telemetry has no exporter: spans are dropped. Set the `TelemetryPlugin` `exporter` option.
 
+## gRPC
+
+This member also serves Connect/gRPC beside its HTTP routes, at the procedure paths of the services
+its `grpc.addService` calls register.
+
+To serve one of your own: edit `proto/`, run `npm run proto:gen`, and hand the descriptor that lands
+in `src/gen/` to `grpc.addService` — `proto/README.md` shows the call.
+
+A caller reaches the service through discovery: `grpcClient(services, YourService, 'billing')` from
+`@setu-ts/grpc-plugin`, on a member that depends on this one.
+
 ## Production
 
 ```bash

@@ -8,6 +8,11 @@ websocket, …), so a health report reflects the whole application without extra
 
 ## Installation
 
+```bash
+npm install @setu-ts/health-plugin
+# Deno: deno add npm:@setu-ts/health-plugin
+```
+
 ```typescript
 import { createHttpIndicator, HealthPlugin } from '@setu-ts/health-plugin';
 ```

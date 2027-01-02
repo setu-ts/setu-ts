@@ -44,9 +44,11 @@ internal.
   30 000 ms, use 0 to wait without a limit). A timeout logs the plugin and phase, runs the remaining
   hooks, and rejects `stop()` after cleanup.
 - With a logger registered, `stop()` logs `Server stopping`, `Shutdown drain finished` (with
-  `remaining` and `timedOut`) and `Server stopped`; an uncaught exception or unhandled rejection
-  while the application runs logs one `fatal` line, `Process failed`, and the process still ends as
-  it would have.
+  `remaining` and `timedOut`) and `Server stopped`. An application that never listened logs only the
+  last one, unless its drain timed out. On Node,
+  `Shutdown limit reached before every answer was sent` (`warn`) says that an answer was cut off. An
+  uncaught exception or unhandled rejection while the application runs logs one `fatal` line,
+  `Process failed`, and the process still ends as it would have.
 - `stop()` during `start()` cancels the start: `ctx.signal` aborts, `start()` rejects with
   `StartCancelledError`, the stopping, shutdown and close hooks run and no later startup step runs
   (a `listen()` already pending is closed when it resolves); once startup has passed its last step,
@@ -64,7 +66,9 @@ internal.
   Cloudflare Workers, cleanup after the response, whether the body ends, is cancelled or its request
   aborts, is kept alive through `runtime.waitUntil` when `RuntimePlugin({ waitUntil })` set it, and
   the platform cuts it at 30 s), so a handler that never settles keeps what it holds; a failed
-  response stream is logged once as `Response stream failed`.
+  response stream is logged once as `Response stream failed`, or as
+  `Response stream ended: the client left` at `info` when it failed because the client left (left
+  out when the server sees the client leave before the failure).
 
 <!-- version:history -->
 

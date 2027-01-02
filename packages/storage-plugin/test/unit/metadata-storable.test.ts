@@ -11,6 +11,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import type { PutObjectOptions } from '@setu-ts/common';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { StorageService } from '../../src/services/storage-service.ts';
 import { S3Provider } from '../../src/providers/s3-provider.ts';
@@ -44,11 +45,13 @@ function body(): ReadableStream<Uint8Array> {
 
 interface Backend {
   readonly azure: boolean;
-  put(metadata: Readonly<Record<string, string>>): Promise<void>;
+  put(metadata: Readonly<Record<string, string>>, options?: PutObjectOptions): Promise<void>;
   putStream(
     metadata: Readonly<Record<string, string>>,
     body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
   ): Promise<void>;
+  sign(contentType: string): Promise<unknown>;
   calls(): number;
 }
 
@@ -75,8 +78,10 @@ function serviceBackend(): Promise<Backend> {
   const service = new StorageService(provider);
   return Promise.resolve({
     azure: false,
-    put: (metadata) => service.put('k', BYTES, { metadata }),
-    putStream: (metadata, stream) => service.putStream('k', stream, { metadata }),
+    put: (metadata, options) => service.put('k', BYTES, { metadata, ...options }),
+    putStream: (metadata, stream, options) =>
+      service.putStream('k', stream, { metadata, ...options }),
+    sign: (contentType) => service.getSignedUploadUrl('k', { contentType, expiresIn: 30 }),
     calls: () => calls,
   });
 }
@@ -103,8 +108,10 @@ async function s3Backend(name: 's3' | 'b2'): Promise<Backend> {
   await provider.connect();
   return {
     azure: false,
-    put: (metadata) => provider.put('k', BYTES, { metadata }),
-    putStream: (metadata, stream) => provider.putStream('k', stream, { metadata }),
+    put: (metadata, options) => provider.put('k', BYTES, { metadata, ...options }),
+    putStream: (metadata, stream, options) =>
+      provider.putStream('k', stream, { metadata, ...options }),
+    sign: (contentType) => provider.getSignedUploadUrl('k', { contentType, expiresIn: 30 }),
     calls: () => calls,
   };
 }
@@ -127,8 +134,10 @@ async function gcsBackend(): Promise<Backend> {
   await provider.connect();
   return {
     azure: false,
-    put: (metadata) => provider.put('k', BYTES, { metadata }),
-    putStream: (metadata, stream) => provider.putStream('k', stream, { metadata }),
+    put: (metadata, options) => provider.put('k', BYTES, { metadata, ...options }),
+    putStream: (metadata, stream, options) =>
+      provider.putStream('k', stream, { metadata, ...options }),
+    sign: (contentType) => provider.getSignedUploadUrl('k', { contentType, expiresIn: 30 }),
     calls: () => calls,
   };
 }
@@ -152,8 +161,10 @@ async function azureBackend(): Promise<Backend> {
   await provider.connect();
   return {
     azure: true,
-    put: (metadata) => provider.put('k', BYTES, { metadata }),
-    putStream: (metadata, stream) => provider.putStream('k', stream, { metadata }),
+    put: (metadata, options) => provider.put('k', BYTES, { metadata, ...options }),
+    putStream: (metadata, stream, options) =>
+      provider.putStream('k', stream, { metadata, ...options }),
+    sign: (contentType) => provider.getSignedUploadUrl('k', { contentType, expiresIn: 30 }),
     calls: () => calls,
   };
 }
@@ -282,4 +293,30 @@ describe('metadata every backend can store reaches it', () => {
     await s3.put({ '9lead': 'v', '-lead': 'v' });
     expect(s3.calls()).toBe(1);
   });
+});
+
+describe('uploads validate content type before calling the backend', () => {
+  for (const [label, build] of BACKENDS) {
+    it.each([...BAD_VALUES, 'type\n'])(`${label} refuses content type %j`, async (contentType) => {
+      const backend = await build();
+      const stream = body();
+      for (const run of [
+        () => backend.put({}, { contentType }),
+        () => backend.putStream({}, stream, { contentType }),
+        () => backend.sign(contentType),
+      ]) {
+        const error: unknown = await run().catch((caught: unknown) => caught);
+        expect(httpStatusHintOf(error)?.status).toBe(400);
+        expect((error as Error).message).not.toContain(contentType);
+      }
+      expect(backend.calls()).toBe(0);
+      expect(stream.locked).toBe(false);
+    });
+
+    it(`${label} forwards printable text without checking media type syntax`, async () => {
+      const backend = await build();
+      await backend.put({}, { contentType: 'custom text' });
+      expect(backend.calls()).toBe(1);
+    });
+  }
 });

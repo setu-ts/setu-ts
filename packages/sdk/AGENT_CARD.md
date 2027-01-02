@@ -47,7 +47,7 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
   makes one key per request; generated keyed operations supply one.
 - SSE data is parsed as JSON; an event that cannot be parsed goes to `onError` and is skipped.
 - SSE stops on `204`, a `4xx` except `408` and `429`, or an answer that is no event stream;
-  WebSocket on close code `1008` or `4401`. Otherwise both reconnect, up to `maxAttempts`, until
+  WebSocket on close code `1008`. Otherwise both reconnect, up to `maxAttempts`, until
   `client.close()`.
 - For a fresh token per connection, pass a function: `headers` (SSE), `url` (WebSocket).
 

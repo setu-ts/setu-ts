@@ -67,9 +67,10 @@ describe('StorageService.putStream', () => {
       await expect(storage.putStream!('nested/object', broken)).rejects.toBe(failure);
       expect([...(await storage.get('nested/object'))]).toEqual([1, 2, 3]);
       expect(await readdir(`${root}/nested`)).toEqual(['object']);
-      await expect(storage.putStream!('nested\\escape', stream())).rejects.toThrow(
-        'forward slashes',
-      );
+      // A key with a backslash is stored like `put`, `get`, `stat` and `copy`
+      // store it: one provider treats one key one way.
+      await storage.putStream!('nested\\escape', stream(new Uint8Array([4])));
+      expect([...(await storage.get('nested\\escape'))]).toEqual([4]);
       // A folder linking back inside the root is resolved, as `put` resolves it.
       await symlink(root, `${root}/nested/link`, 'dir');
       await storage.putStream!('nested/link/alias', stream(new Uint8Array([7])));

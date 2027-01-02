@@ -117,8 +117,11 @@ default response format and warns; only unhinted and 5xx-hinted failures keep it
 
 `ctx.request.bodyStream()` gives the body as a stream under the same cap, so a large upload can go
 to storage without being held in memory. `bodyStream({ maxBytes })` sets the bound of that one read
-instead: it may be above or below `maxBodyBytes`. Past the bound the stream errors with
-`RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and stored.
+instead: it may be above or below `maxBodyBytes`. It does not lift `requestSize.maxBodySize`: an
+upload that declares its length is refused there before the handler runs. Give a streamed-upload
+route its own `maxBodyBytes`, which replaces both limits for that route. Past the bound the stream
+errors with `RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and
+stored.
 
 <!-- version:history -->
 
@@ -129,11 +132,14 @@ A route can set a limit of its own with `maxBodyBytes`, or `@MaxBodyBytes` on a 
 ```typescript
 import { CAPABILITIES, type IStorage } from '@setu-ts/common';
 
-app.router.post('/exports/:id', async (ctx) => {
-  const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
-  const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
-  await storage.putStream!(ctx.params['id']!, upload);
-  return ctx.response.status(204).send();
+app.router.post('/exports/:id', {
+  maxBodyBytes: 200 * 1024 * 1024,
+  handler: async (ctx) => {
+    const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
+    const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
+    await storage.putStream!(ctx.params['id']!, upload);
+    return ctx.response.status(204).send();
+  },
 });
 ```
 
@@ -199,12 +205,13 @@ waiting for events, keeps it, as does a request whose body never ends — as in 
 bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
 s) and `requestTimeout` (300 s), as on the plain listener.
 
-`close(handle, { graceMs })` closes the server and lets answers that are still being sent finish,
-for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno refuse
-new connections at once, Node once those answers are sent or `graceMs` is over; until then the
-kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such answer,
-or without `graceMs`, there is no extra wait. On Deno the time comes after the 1000 ms below, and
-none is given while a stream is open.
+`close(handle, { graceMs, onCut })` closes the server and lets answers that are still being sent
+finish, for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno
+refuse new connections at once, Node once those answers are sent or `graceMs` is over; until then
+the kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such
+answer, or without `graceMs`, there is no extra wait. The Node adapter calls `onCut` when the time
+ended before every answer was sent. On Deno the time comes after the 1000 ms below, and none is
+given while a stream is open.
 
 `close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
 ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket
@@ -444,6 +451,9 @@ obligation; its close-only handle does not let the adapter observe binding itsel
 serializer includes only the cause's class and fixed detail, never native request data. These client
 faults log at warn and do not increment the HTTP metrics 5xx errors counter.
 
+When a client leaves, `ctx.signal.reason` is an `AbortError` on Node, Deno and Bun, so
+`ctx.signal.throwIfAborted()` throws an error that other code recognises.
+
 `RequestBodyTooLargeError(maxBodyBytes?: number, limitName?: string)` carries status 413. The limit
 that applied is kept in `maxBodyBytes` and named in the message; a Bun native-size refusal with no
 framework cap uses `Infinity` for an unknown native bound and the generic detail
@@ -485,9 +495,10 @@ leaves may be cut off, and so may trace exports, mail events, auth events, passw
 stale cache refreshes. The platform caps that extra time at 30 seconds, the same as the kernel's 30
 s warning for a `cancel()` that does not settle, so on Workers that warning may not fire first.
 
-A failed stream is logged once by the kernel, `Response stream failed`, through the application's
-logger. On Node a refused upgrade is written by the adapter itself, with the reason phrase from a
-status table and an empty one for a status the table does not name.
+A failed stream is logged once by the kernel, `Response stream failed` (or
+`Response stream ended: the client left`), through the application's logger. On Node a refused
+upgrade is written by the adapter itself, with the reason phrase from a status table and an empty
+one for a status the table does not name.
 
 On Deno, `request.signal` aborts after every successful response (Deno's legacy behaviour), and the
 first read of it prints Deno's own notice once per process ("Deno.serve: request.signal aborts on

@@ -82,12 +82,12 @@ function loggerPlugin(logger: ILogger): IPlugin {
 }
 
 /** Drives a real unary Echo RPC and returns the response. */
-function driveEcho(app: ReturnType<typeof createApplication>): Promise<Response> {
+function driveEcho(app: ReturnType<typeof createApplication>, message = 'x'): Promise<Response> {
   return app.fetch(
     new Request('http://localhost:0/example.EchoService/Echo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message: 'x' }),
+      body: JSON.stringify({ message }),
     }),
   );
 }
@@ -233,6 +233,42 @@ describe('GrpcPluginOptions.interceptors (M70f §3.7)', () => {
   });
 });
 
+describe('the request id on a handler failure', () => {
+  it('is the call context id on both the warning and the error line', async () => {
+    const { logger, errors, warnings } = makeCapturingLogger();
+    const app = createApplication({
+      plugins: [RuntimePlugin(), loggerPlugin(logger), GrpcPlugin()],
+    });
+    await app.start({ port: 0 });
+    try {
+      app.services.get<IGrpcService>(CAPABILITIES.GRPC).addService(await reviveEchoService(), {
+        echo: (req: { message: string }) => {
+          if (req.message === 'warn') {
+            throw new ConnectError('nothing there', GRPC_CODE.NotFound);
+          }
+          throw new Error('blew up');
+        },
+      });
+
+      const warnedResponse = await driveEcho(app, 'warn');
+      const warnedId = warnedResponse.headers.get('x-request-id');
+      const failedResponse = await driveEcho(app, 'fail');
+      const failedId = failedResponse.headers.get('x-request-id');
+      expect(typeof warnedId).toBe('string');
+      expect(typeof failedId).toBe('string');
+      expect(warnedId).not.toBe(failedId);
+
+      const warned = warnings.filter(({ message }) => message === 'gRPC handler failed');
+      expect(warned).toHaveLength(1);
+      expect(warned[0]?.metadata).toMatchObject({ requestId: warnedId });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.metadata).toMatchObject({ requestId: failedId });
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
 describe('the level of a handler failure', () => {
   const CALLER = [
     'Canceled',
@@ -280,7 +316,9 @@ describe('the level of a handler failure', () => {
           );
         },
       });
-      expect((await driveEcho(app)).status).not.toBe(200);
+      const response = await driveEcho(app);
+      const requestId = response.headers.get('x-request-id');
+      expect(response.status).not.toBe(200);
       expect(JSON.stringify([warnings, errors])).not.toContain('hunter2');
       // Another line names the methods this service leaves out.
       const failed = warnings.filter(({ message }) => message === 'gRPC handler failed');
@@ -290,6 +328,7 @@ describe('the level of a handler failure', () => {
           message: 'gRPC handler failed',
           metadata: {
             procedure: 'example.EchoService/echo',
+            requestId,
             code: name,
             name: 'ConnectError',
             message: expect.stringContaining('refused by redis://***@cache') as string,
@@ -297,6 +336,8 @@ describe('the level of a handler failure', () => {
         });
       } else {
         expect(errors[0]?.metadata).toMatchObject({
+          procedure: 'example.EchoService/echo',
+          requestId,
           message: expect.stringContaining('refused by redis://***@cache') as string,
           stack: expect.stringContaining('redis://***@cache') as string,
           cause: { message: 'no answer from redis://***@replica' },

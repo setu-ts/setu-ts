@@ -574,7 +574,12 @@ export class SessionService implements ISessionService {
       }
 
       if (!cookieHeld) {
-        await store.write(snapshot.id, snapshot.data, ttlMs);
+        await store.write(
+          snapshot.id,
+          snapshot.data,
+          ttlMs,
+          ...(changed ? [] : [{ refreshOnly: true }]),
+        );
         if (await this.#fenced(session, source, snapshot.id, [renewed, replaced])) {
           return this.#refused(ctx);
         }

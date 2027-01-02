@@ -1,9 +1,17 @@
 /** What the project's own files under `src/` say about its registrations. @module */
 import type { IFileSystem } from '@setu-ts/common';
 import { assertInsideProject, joinPath } from '../utils/file-writer.ts';
-import { identifierName, isNode, nodeList, type AstNode } from './ast.ts';
+import {
+  identifierName,
+  isNode,
+  nodeList,
+  stringValue,
+  VALUE_WRAPPERS,
+  type AstNode,
+} from './ast.ts';
 import { readBarrel } from './barrel-drift.ts';
 import {
+  createConfigParseBudget,
   loadConfigParser,
   parseFile,
   reserveConfigParseBytes,
@@ -86,27 +94,116 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
   return { files, complete };
 }
 
+/** The fields of a node that hold no code. */
+const NOT_CODE = new Set(['start', 'end', 'loc', 'extra', 'comments', 'tokens', 'errors']);
+
+/**
+ * Whether a parsed file calls the imported factory and does something with the
+ * result. A call on a line of its own registers nothing, and neither does one
+ * stored in a variable that the file neither uses nor exports. Any other call
+ * counts.
+ *
+ * @param program - The parsed file
+ * @param pkg - The plugin's package name
+ * @param symbol - The factory's exported name
+ * @returns True when a call can register the plugin
+ */
+function parsedRegisters(program: AstNode, pkg: string, symbol: string): boolean {
+  const locals = new Set<string>();
+  const uses = new Set<string>();
+  const calls: { readonly name: string; readonly holders: readonly AstNode[] }[] = [];
+  const visit = (node: AstNode, holders: readonly AstNode[]): void => {
+    const holder = holders[0];
+    if (node.type === 'ImportDeclaration') {
+      if (stringValue(node.source) !== `@setu-ts/${pkg}`) return;
+      for (const entry of nodeList(node.specifiers)) {
+        const local = identifierName(entry.local);
+        if (identifierName(entry.imported) === symbol && local !== undefined) locals.add(local);
+      }
+      return;
+    }
+    if (
+      node.type === 'Identifier' &&
+      !(holder?.type === 'VariableDeclarator' && holder.id === node)
+    )
+      uses.add(String(node.name));
+    if (node.type === 'CallExpression') {
+      const name = identifierName(node.callee);
+      if (name !== undefined) calls.push({ name, holders });
+    }
+    const next = VALUE_WRAPPERS.has(node.type) ? holders : [node, ...holders];
+    for (const [key, value] of Object.entries(node)) {
+      if (NOT_CODE.has(key)) continue;
+      for (const entry of isNode(value) ? [value] : nodeList(value)) visit(entry, next);
+    }
+  };
+  visit(program, []);
+  return calls.some(({ name, holders: [holder, , statement] }) => {
+    if (!locals.has(name) || holder?.type === 'ExpressionStatement') return false;
+    if (holder?.type !== 'VariableDeclarator') return true;
+    const variable = identifierName(holder.id);
+    return (
+      variable === undefined || uses.has(variable) || statement?.type === 'ExportNamedDeclaration'
+    );
+  });
+}
+
+/** The same question for a file that cannot be parsed: any call in its text counts. */
+function textRegisters(
+  source: string,
+  finding: Extract<Finding, { kind: 'plugin-unregistered' }>,
+): boolean {
+  const code = referenceMask(source) ?? source;
+  const alias = new RegExp(`\\b${finding.symbol}\\s+as\\s+([\\w$]+)`).exec(code)?.[1];
+  const name = (alias ?? finding.symbol).replaceAll('$', '\\$');
+  return new RegExp(`(?<![\\w$.])${name}\\s*\\(`).test(code);
+}
+
 /**
  * Whether a file under `src/` calls the factory `setu.config.ts` lacks. The call
- * must be of the package's own export, imported in that file.
+ * must be of the package's own export, imported in that file, and its result
+ * must be used. A file that cannot be parsed is searched as text.
  *
  * @param finding - A finding about the configuration
  * @param sources - The project's sources
+ * @param budget - The diagnosis-wide parser budget
  * @returns True when another file registers the plugin
  */
-export function registeredInAnotherFile(finding: Finding, sources: ProjectSources): boolean {
+export async function registeredInAnotherFile(
+  finding: Finding,
+  sources: ProjectSources,
+  budget: ConfigParseBudget = createConfigParseBudget(),
+): Promise<boolean> {
   // A call whose result is thrown away in the configuration is wrong wherever else it is called.
   if (finding.kind !== 'plugin-unregistered' || finding.line !== undefined) return false;
   const imported = new RegExp(`from\\s*['"]@setu-ts/${finding.pkg}['"]`);
-  return [...sources.files].some(([path, source]) => {
-    // The generated user:add script opens the database for itself and registers nothing.
-    if (path === ADD_USER_PATH) return false;
-    if (!source.includes(finding.symbol) || !imported.test(source)) return false;
-    const code = referenceMask(source) ?? '';
-    const alias = new RegExp(`\\b${finding.symbol}\\s+as\\s+([\\w$]+)`).exec(code)?.[1];
-    const name = (alias ?? finding.symbol).replaceAll('$', '\\$');
-    return new RegExp(`(?<![\\w$.])${name}\\s*\\(`).test(code);
-  });
+  const candidates = [...sources.files].filter(
+    ([path, source]) =>
+      // The generated user:add script opens the database for itself and registers nothing.
+      path !== ADD_USER_PATH && source.includes(finding.symbol) && imported.test(source),
+  );
+  if (candidates.length === 0) return false;
+  let parser: Awaited<ReturnType<typeof loadConfigParser>> | undefined;
+  try {
+    parser = await loadConfigParser();
+  } catch {
+    parser = undefined;
+  }
+  for (const [path, source] of candidates) {
+    if (parser !== undefined && reserveConfigParseBytes(budget, source)) {
+      try {
+        const parsed = parseFile(parser, source, path.endsWith('x'), path);
+        if (parsed !== undefined) {
+          if (parsedRegisters(parsed.program, finding.pkg, finding.symbol)) return true;
+          continue;
+        }
+      } catch {
+        // Not readable, or nested too deeply to walk: the text search below answers.
+      }
+    }
+    if (textRegisters(source, finding)) return true;
+  }
+  return false;
 }
 
 /** The gateway classes a file declares at its top level, exported or not. */

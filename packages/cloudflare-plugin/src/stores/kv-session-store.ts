@@ -7,7 +7,7 @@
  */
 
 import { optionChecks } from '@setu-ts/common';
-import type { ISessionStore, SessionData } from '@setu-ts/common';
+import type { ISessionStore, SessionData, SessionWriteOptions } from '@setu-ts/common';
 import { BackendUnavailableError } from '@setu-ts/common';
 import type { IKvNamespace } from '../bindings/facades.ts';
 import type { CacheClock } from './kv-cache-store.ts';
@@ -82,8 +82,9 @@ function retryTimersOf(clock: CacheClock): ((fn: () => void, ms: number) => unkn
  * a successful write to a restored session and removes the row when it sees
  * one. The marker is a KV write too and may not be visible yet, so a
  * signed-out session can come back. Use `DurableObjectSessionStore` where a
- * sign-out must hold. A retry refused again throws `BackendUnavailableError`
- * (503).
+ * sign-out must hold. A refused retry, or a cancelled retry of a changed session,
+ * throws `BackendUnavailableError` (503); a cancelled retry that only extends the
+ * lifetime ends quietly.
  *
  * @example
  * ```typescript
@@ -145,7 +146,12 @@ export class KvSessionStore implements ISessionStore {
     return read.kind === 'hit' ? read.value : null;
   }
 
-  async write(id: string, data: SessionData, ttlMs: number): Promise<void> {
+  async write(
+    id: string,
+    data: SessionData,
+    ttlMs: number,
+    options?: SessionWriteOptions,
+  ): Promise<void> {
     const key = this.#key(id);
     assertKvKeyBytes(key);
     // This data is newer than that of a write still under way.
@@ -156,7 +162,7 @@ export class KvSessionStore implements ISessionStore {
     } catch (error: unknown) {
       // Anything else than the one-write-per-second refusal passes unchanged.
       if (!isWriteRateLimited(error)) throw error;
-      await this.#retryOnce(id, token, key, data, ttlMs, error);
+      await this.#retryOnce(id, token, key, data, ttlMs, options?.refreshOnly === true, error);
     } finally {
       if (this.#unfinished.get(id) === token) this.#unfinished.delete(id);
     }
@@ -187,6 +193,7 @@ export class KvSessionStore implements ISessionStore {
    * refusal propagates unchanged.
    *
    * @param token - This write's entry in `#unfinished`
+   * @param refreshOnly - Whether a cancelled write loses no change, and then ends quietly
    * @param refused - The refusal that triggered the retry, rethrown as is
    */
   async #retryOnce(
@@ -195,17 +202,23 @@ export class KvSessionStore implements ISessionStore {
     key: string,
     data: SessionData,
     ttlMs: number,
+    refreshOnly: boolean,
     refused: unknown,
   ): Promise<void> {
     // Superseded: a newer write owns the row, or a destroy removed it. The
     // older data must not come back either way.
-    if (this.#unfinished.get(id) !== token) return;
+    const superseded = (): boolean => {
+      if (this.#unfinished.get(id) === token) return false;
+      if (refreshOnly) return true;
+      throw new BackendUnavailableError(KV_SESSION_SOURCE, { cause: refused });
+    };
+    if (superseded()) return;
     const schedule = retryTimersOf(this.#clock);
     if (schedule === undefined) throw refused;
     await new Promise<void>((resolve) => {
       schedule(resolve, KV_WRITE_RETRY_MS);
     });
-    if (this.#unfinished.get(id) !== token) return;
+    if (superseded()) return;
     try {
       await this.#put(key, data, ttlMs);
     } catch (error: unknown) {

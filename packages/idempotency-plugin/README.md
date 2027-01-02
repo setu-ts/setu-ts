@@ -191,6 +191,10 @@ What to do about an unknown outcome:
   new error each time: one error object kept in a constant releases every key it is thrown for.
 - Queue jobs and broker messages behind `idempotentIngress` run again after any thrown error.
 
+A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
+through `errorHandler()`. To answer 504, give the error a status as
+[the exceptions package shows](https://github.com/setu-ts/setu-ts/blob/main/packages/exceptions/README.md#options).
+
 ## Replay rules
 
 A replay writes the stored status and headers, adds `Idempotent-Replayed: true`, and sends the
@@ -198,7 +202,9 @@ stored body. Only an ALLOW list of headers is stored and replayed; a fixed DENY 
 `Content-Language`, `RateLimit-*`, `Retry-After`, `X-Request-Id`, `traceparent`, `Date`,
 `Content-Length`, …) is never stored and is refused in `replayHeaders`. The stored record is
 re-validated on every replay (status `200`–`499` or `504`, current allow/deny lists, body size), so
-a tampered record answers `503` instead of being replayed.
+a tampered record answers `503` instead of being replayed. The record holds the answer as it left
+`idempotent()`: when a middleware outside it rewrites the first answer with `json()`, a replay can
+have another `Content-Type`, such as `application/problem+json`.
 
 **A response whose body was not stored** is replayed with its status and
 `Idempotent-Body-Omitted: true`. That is every body with `response: 'status'`, a stream, and a body

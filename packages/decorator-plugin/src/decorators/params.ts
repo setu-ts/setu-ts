@@ -119,6 +119,13 @@ export function Params<const S extends readonly ParamSource<unknown>[]>(
     context: ClassMethodDecoratorContext & TakesEverySource<S, Parameters<F>>,
   ): F => {
     const handler = String(context.name);
+    // With no sources nothing else records the decorator, and an override must
+    // still drop the parameters it would inherit.
+    defer(requireDecoratorMetadata(context), (store, target) => {
+      store.mutateMethod(target, handler, (meta) => {
+        meta.paramsDeclared = true;
+      });
+    });
     sources.forEach((src, index) => {
       defer(requireDecoratorMetadata(context), (store, target) => {
         store.storeParam(target, handler, { ...src.descriptor, index });

@@ -465,9 +465,12 @@ async function serveCompressedFile(
     .status(200)
     .header('Content-Type', fileContentType)
     .header('Content-Length', stat.size.toString())
-    .header('Accept-Ranges', 'bytes')
     .header('Cache-Control', cacheControlValue)
     .appendHeader('Vary', 'Accept-Encoding');
+  // The header promises what is switched on: off means no `Accept-Ranges`.
+  if (ranges) {
+    response.header('Accept-Ranges', 'bytes');
+  }
 
   if (etagValue) {
     response.header('ETag', etagValue);

@@ -156,7 +156,10 @@ function readOptions(
   })) {
     if (property.type === 'SpreadElement' && !generatedSpread(property, devtool)) return UNREADABLE;
     if (property.computed === true) return UNREADABLE;
-    if ((identifierName(property.key) ?? stringValue(property.key)) !== PATH_KEY) continue;
+    const key = identifierName(property.key) ?? stringValue(property.key);
+    // A configuration that is already loaded ignores `envFilePath`.
+    if (key === 'instance') return UNREADABLE;
+    if (key !== PATH_KEY) continue;
     found++;
     paths = property.type === 'ObjectProperty' ? writtenPaths(property.value) : undefined;
   }

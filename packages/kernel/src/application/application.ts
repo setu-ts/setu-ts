@@ -13,6 +13,7 @@ import {
   ERROR_RESPONDER_STATE_KEY,
   ERROR_TYPE_BASE,
   errorResponderOf,
+  isClientAbort,
   isPromiseLike,
   isWebSocketUpgradeRequest,
   optionChecks,
@@ -21,6 +22,7 @@ import {
   fallbackErrorHint,
   httpStatusHintOf,
   maskUrlUserinfo,
+  fallbackErrorStatus,
   requestErrorFields,
   setUpgradeIntent,
   upgradeIntentOf,
@@ -462,14 +464,16 @@ export interface IKernelApplication extends IApplication {
 
 /**
  * The error of a request that ran to completion without an answer. It names the
- * route pattern, never the request path, which can carry user input.
+ * route pattern, which holds no user input, or the request path when no route
+ * matched. `cause` is what the handler rejected with, when nobody awaited it.
  */
 class UnansweredRequestError extends Error {
-  constructor(ctx: IRequestContext) {
+  constructor(ctx: IRequestContext, cause?: unknown) {
     super(
-      `${ctx.request.method} ${ctx.route ?? 'unmatched route'} ended without an answer. If a middleware calls next(), it must await or ` +
+      `${ctx.request.method} ${ctx.route ?? ctx.request.path} ended without an answer. If a middleware calls next(), it must await or ` +
         `return it; a handler or middleware that answers must call a response method. ` +
         `For an empty answer call ctx.response.send().`,
+      cause === undefined ? undefined : { cause },
     );
     this.name = 'UnansweredRequestError';
   }
@@ -808,6 +812,10 @@ class Application implements IKernelApplication {
     this.#started = true;
     this.#cancelled = false;
     this.#startCommitted = false;
+    // The state of an earlier attempt must not reach this one: a close phase
+    // it began would route a hook registered during this attempt's unwinding
+    // to the detached late-close path instead of the phase this attempt runs.
+    this.#lifecycle.beginStart();
     this.#startCancelled = new Promise<never>((_resolve, reject) => {
       this.#cancelStart = () => reject(new StartCancelledError());
     });
@@ -1399,12 +1407,15 @@ class Application implements IKernelApplication {
     // `finally` below, whatever the shutdown outcome — including a rejecting
     // shutdown or close hook.
     this.#collector?.markStopping();
+    // Read before the drain: an application that never listened has no
+    // listener lines to report, and its stop says so with one line.
+    const listened = this.#serverHandle !== null;
     const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
     const startedAt = runtime.hrtime();
-    this.#logSafely('info', 'Server stopping', { inFlight: this.#inFlight });
+    if (listened) this.#logSafely('info', 'Server stopping', { inFlight: this.#inFlight });
     let shutdownFailed = false;
     try {
-      await this.#runShutdownSequence(runtime);
+      await this.#runShutdownSequence(runtime, listened);
       this.#logSafely('info', 'Server stopped', { durationMs: runtime.hrtime() - startedAt });
     } catch (error) {
       shutdownFailed = true;
@@ -1422,7 +1433,7 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #runShutdownSequence(runtime: IRuntimeServices): Promise<void> {
+  async #runShutdownSequence(runtime: IRuntimeServices, listened: boolean): Promise<void> {
     // Runs FIRST, while the application is still serving normally, so a hook
     // can tell the outside world to stop routing here before that becomes
     // true — deregistering from a service registry, for instance.
@@ -1458,7 +1469,11 @@ class Application implements IKernelApplication {
     // (start() requires a runtime provider) and stop() short-circuits before
     // this when never started, so the runtime is always available here.
     const { deadline, ...drain } = await this.#drainRequests(runtime);
-    this.#logSafely(drain.timedOut ? 'warn' : 'info', 'Shutdown drain finished', drain);
+    // An application that never listened reports the drain only when it hit
+    // its bound; an answered stop of a listener keeps all of its lines.
+    if (drain.timedOut || listened) {
+      this.#logSafely(drain.timedOut ? 'warn' : 'info', 'Shutdown drain finished', drain);
+    }
 
     // Start closing immediately, but observe its rejection before running
     // shutdown hooks so a fast rejection cannot become unhandled.
@@ -1469,10 +1484,17 @@ class Application implements IKernelApplication {
       this.#serverHandle = null;
       try {
         const graceMs = Math.max(0, deadline - runtime.hrtime());
-        closePromise = adapter.close(handle, { graceMs }).then(
-          () => null,
-          (error: unknown) => ({ cause: error }),
-        );
+        closePromise = adapter
+          .close(handle, {
+            graceMs,
+            onCut: () => {
+              this.#logSafely('warn', 'Shutdown limit reached before every answer was sent');
+            },
+          })
+          .then(
+            () => null,
+            (error: unknown) => ({ cause: error }),
+          );
       } catch (error) {
         closePromise = Promise.resolve({ cause: error });
       }
@@ -1834,7 +1856,7 @@ class Application implements IKernelApplication {
       upgradeIntentOf(request) === undefined &&
       request.signal?.aborted !== true
     ) {
-      return this.#failRequest(new UnansweredRequestError(ctx), ctx, handle);
+      return this.#failRequest(new UnansweredRequestError(ctx, handle.handlerError), ctx, handle);
     }
     return this.#settleRequest(ctx, handle, 'ok');
   }
@@ -1847,12 +1869,14 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param outcome - How the request completed
+   * @param statusCode - The status that was served, read once when the request settled
    */
-  #completeRequest(ctx: IRequestContext, outcome: DiagnosticsEventOutcome): void {
-    this.#collector?.endRequestOperation(ctx, {
-      outcome,
-      statusCode: (ctx.response as ResponseBuilder).statusCode,
-    });
+  #completeRequest(
+    ctx: IRequestContext,
+    outcome: DiagnosticsEventOutcome,
+    statusCode: number,
+  ): void {
+    this.#collector?.endRequestOperation(ctx, { outcome, statusCode });
   }
 
   /**
@@ -1945,6 +1969,7 @@ class Application implements IKernelApplication {
       },
       this.#chainObserver('global', parentOperationId, undefined),
       this.#hasResponseShapers,
+      this.#reportLostError,
     );
 
     for (const hook of responseHooks) {
@@ -2109,7 +2134,7 @@ class Application implements IKernelApplication {
     }
     if (
       this.#registry.has(CAPABILITIES.GRPC) &&
-      (await this.#observeProtocol(ctx, 'grpc-dispatch', () => this.#tryGrpc(ctx)))
+      (await this.#observeProtocol(ctx, 'grpc-dispatch', () => this.#tryGrpc(ctx, handle)))
     ) {
       return;
     }
@@ -2323,6 +2348,7 @@ class Application implements IKernelApplication {
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     }
 
@@ -2385,6 +2411,7 @@ class Application implements IKernelApplication {
           staticMiddleware.length,
         ),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     };
     const runSelected = (): Promise<void> => {
@@ -2402,6 +2429,7 @@ class Application implements IKernelApplication {
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
         entry.shapeResponse !== undefined,
+        this.#reportLostError,
       );
     }
   }
@@ -2668,6 +2696,11 @@ class Application implements IKernelApplication {
       previous === undefined ? pending : Promise.allSettled([previous, pending])
     ).then(complete, complete);
     handle.pendingHandler = tracked;
+    // A handler that rejected while nobody awaited its chain keeps its error on
+    // the handle, so the unanswered request can report it as its `cause`.
+    pending.catch((error: unknown) => {
+      handle.handlerError = error;
+    });
   }
 
   /** Waits until tracked work settles without a newer promise replacing it. */
@@ -2691,6 +2724,9 @@ class Application implements IKernelApplication {
     outcome: DiagnosticsEventOutcome,
   ): ResponseBuilder | Promise<ResponseBuilder> {
     const response = ctx.response as ResponseBuilder;
+    // The status that was served, read once now: a handler still running may
+    // change the builder later, after the record has been written.
+    const statusCode = response.statusCode;
     if (this.#requestIdHeader) response.addRequestId(ctx.id);
     const pendingHandler = handle.pendingHandler;
     if (pendingHandler !== undefined && !handle.handlerSettled) {
@@ -2703,7 +2739,7 @@ class Application implements IKernelApplication {
         const cleanups = handle.takeDeferred();
         if (cleanups !== undefined) await runDeferred(cleanups, this.#registry);
         this.#inFlight--;
-        this.#completeRequest(ctx, outcome);
+        this.#completeRequest(ctx, outcome, statusCode);
       };
       const streamed = response.streamingBody;
       if (streamed === undefined) {
@@ -2775,7 +2811,7 @@ class Application implements IKernelApplication {
         );
       }
       this.#inFlight--;
-      this.#completeRequest(ctx, outcome);
+      this.#completeRequest(ctx, outcome, statusCode);
       return response;
     }
     const body = response.streamingBody;
@@ -2784,7 +2820,8 @@ class Application implements IKernelApplication {
       if (pending === undefined) {
         handle.disarmAbort();
         this.#inFlight--;
-        this.#completeRequest(ctx, outcome);
+        // A cleanup may still have changed the status of this unsent response.
+        this.#completeRequest(ctx, outcome, response.statusCode);
         return response;
       }
       // The buffered response waits for its asynchronous cleanup: a client
@@ -2793,13 +2830,13 @@ class Application implements IKernelApplication {
       return pending.then(() => {
         handle.disarmAbort();
         this.#inFlight--;
-        this.#completeRequest(ctx, outcome);
+        this.#completeRequest(ctx, outcome, response.statusCode);
         return response;
       });
     }
     const complete = (): void => {
       this.#inFlight--;
-      this.#completeRequest(ctx, outcome);
+      this.#completeRequest(ctx, outcome, statusCode);
     };
     response.stream(
       wrapDeferredStream(
@@ -2835,15 +2872,30 @@ class Application implements IKernelApplication {
       body,
       this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
       (error) => {
-        // The client has the status already, but the failure is the server's:
-        // the line keeps its stack.
-        this.#logSafely('error', 'Response stream failed', {
-          ...requestErrorFields(ctx, error, 500),
+        // The client has the status already, so the error's own status only says
+        // whose fault it is: a client's is a warning, a server's keeps its stack.
+        // A stream that ended because its client left is no failure.
+        const left = isClientAbort(ctx, error);
+        const fault = left ? 499 : fallbackErrorStatus(error);
+        const level = left ? 'info' : fault < 500 ? 'warn' : 'error';
+        const message = left ? 'Response stream ended: the client left' : 'Response stream failed';
+        this.#logSafely(level, message, {
+          ...requestErrorFields(ctx, error, fault),
           status,
         });
       },
     );
   }
+
+  /** Logs an error of `next()` that came after its middleware had finished. */
+  #reportLostError = (ctx: IRequestContext, error: unknown): void => {
+    if (isClientAbort(ctx, error)) return;
+    this.#logSafely(
+      'error',
+      'next() failed after the middleware that did not await it had finished',
+      { ...requestErrorFields(ctx, error, fallbackErrorStatus(error)) },
+    );
+  };
 
   /**
    * The stall watch for a streamed body's abort, or none without a logger
@@ -3050,9 +3102,10 @@ class Application implements IKernelApplication {
    * claims the path, and dispatches with a reconstructed web `Request`.
    *
    * @param ctx - The live request context
+   * @param handle - The context handle, for naming the answering procedure
    * @returns `true` when gRPC answered (handler should return)
    */
-  async #tryGrpc(ctx: IRequestContext): Promise<boolean> {
+  async #tryGrpc(ctx: IRequestContext, handle: RequestContextHandle): Promise<boolean> {
     const raw = ctx.raw;
     if (raw === undefined) {
       return false;
@@ -3106,6 +3159,13 @@ class Application implements IKernelApplication {
           await this.#replyFromResponse(
             await grpcService.handleRequest(this.#rpcFetchRequest(ctx, body)),
           );
+    // The answering procedure names the request before its reply is written,
+    // so metrics and the span read it as the route. The plugin sets it only
+    // for a path in its dispatch map, so an unknown path under the base path
+    // cannot mint a new series.
+    if (reply.procedure !== undefined) {
+      handle.setRoute(reply.procedure);
+    }
     this.#sendRpcResponse(ctx, reply);
     return true;
   }
@@ -3433,12 +3493,18 @@ class Application implements IKernelApplication {
    */
   #reportUnhandledError(error: Error, ctx: IRequestContext, status: number): void {
     try {
-      const level = status < 500 ? 'warn' : 'error';
-      const fields = requestErrorFields(ctx, error, status);
+      // A client that left before the answer is not an error of the service:
+      // the line drops to info with the access-log "client closed request"
+      // code, and without a logger nothing is written for it.
+      const clientAbort = isClientAbort(ctx, error);
+      const level = clientAbort ? 'info' : status < 500 ? 'warn' : 'error';
+      const fields = requestErrorFields(ctx, error, clientAbort ? 499 : status);
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
-        this.#registry
-          .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
-          .reportError?.({ level, msg: 'Unhandled request error', ...fields });
+        if (!clientAbort) {
+          this.#registry
+            .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
+            .reportError?.({ level, msg: 'Unhandled request error', ...fields });
+        }
         return;
       }
       const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));

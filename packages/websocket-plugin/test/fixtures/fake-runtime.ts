@@ -206,3 +206,25 @@ export function requestFailingOnSecondHeaderRead(url: string): Request {
     },
   });
 }
+
+/** Makes later reads of a request header fail. */
+export function requestWithClosableHeaders(url: string): {
+  request: Request;
+  closeHeaders(): void;
+} {
+  let reads: number | undefined;
+  const request = new Proxy(upgradeRequest(url), {
+    get(target, prop): unknown {
+      if (prop === 'headers' && reads !== undefined && reads-- === 0)
+        throw new Error('request already closed');
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return {
+    request,
+    closeHeaders: () => {
+      reads = 1;
+    },
+  };
+}

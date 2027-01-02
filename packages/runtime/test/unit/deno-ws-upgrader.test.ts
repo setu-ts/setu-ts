@@ -71,6 +71,21 @@ describe('bindDenoSocketToSink', () => {
     ]);
   });
 
+  for (const [code, reported, reason] of [
+    [0, 1006, ''],
+    [1005, 1005, ''],
+    [4001, 4001, 'done'],
+  ] as const) {
+    it(`reports native close code ${code} as ${reported}`, () => {
+      const socket = fakeSocket();
+      const sink = recordingSink();
+      bindDenoSocketToSink(socket, sink);
+      socket.onopen?.({});
+      socket.onclose?.({ code, reason });
+      expect(sink.events).toEqual(['open:open', `close:${reported}:${reason}`]);
+    });
+  }
+
   it('normalizes a binary frame before handing it to the sink', () => {
     const socket = fakeSocket();
     const received: unknown[] = [];

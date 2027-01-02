@@ -1,6 +1,12 @@
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IIngressBehavior, IPipelineBehavior, MiddlewareFunction } from '@setu-ts/common';
+import type {
+  IIngressBehavior,
+  ILogger,
+  IPipelineBehavior,
+  MiddlewareFunction,
+} from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { EventsPlugin } from '@setu-ts/events-plugin';
@@ -40,6 +46,7 @@ import {
   UsePipelineBehaviors,
 } from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
+import { createFakeContext } from '../fixtures/fake-context.ts';
 
 describe('inherited decorators', () => {
   beforeEach(() => metadataStore.clear());
@@ -586,6 +593,106 @@ describe('inherited decorators', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('warns only for a class that inherits constructor parameters nothing supplies', async () => {
+    class Base {
+      constructor(readonly dep?: unknown) {}
+    }
+    class Child extends Base {}
+    class GrandChild extends Child {}
+    class Own extends Base {
+      constructor() {
+        super('value');
+      }
+    }
+    @Inject('dep')
+    class Injected extends Base {}
+    class Plain {}
+    class PlainChild extends Plain {}
+    class Emitter extends EventEmitter {}
+    class Failure extends Error {}
+    @Injectable({ token: 'dep' })
+    class Dep {}
+    const warns: [string, unknown][] = [];
+    const logger: ILogger = {
+      level: 'warn',
+      fatal() {},
+      error() {},
+      info() {},
+      debug() {},
+      trace() {},
+      warn: (message, metadata) => void warns.push([message, metadata]),
+      child: () => logger,
+    };
+    const { ctx } = createFakeContext({ logger });
+    await DecoratorPlugin({
+      services: [Dep, Child, GrandChild, Own, Injected, PlainChild, Emitter, Failure],
+    }).register(ctx);
+    const warning = (name: string): [string, unknown] => [
+      'Inherited constructor takes parameters that may be undefined',
+      { class: name, constructorOf: 'Base', hint: 'Add @Inject(...) to the class.' },
+    ];
+    expect(warns).toEqual([warning('Child'), warning('GrandChild')]);
+  });
+
+  it('starts a subclass with no constructor when @Inject names the base parameter', async () => {
+    class Base {
+      constructor(readonly dep: unknown) {}
+    }
+    @Injectable({ token: 'dep' })
+    class Dep {
+      readonly kind = 'dep';
+    }
+    @Injectable()
+    @Inject('dep')
+    class Child extends Base {}
+    const { ctx, services } = createFakeContext();
+    await DecoratorPlugin({ services: [Dep, Child] }).register(ctx);
+    const dep = services.get('dep')?.[0] as Dep | undefined;
+    const child = services.get('Child')?.[0] as Base | undefined;
+    expect(dep?.kind).toBe('dep');
+    expect(child?.dep).toBe(dep);
+  });
+
+  it('starts a subclass whose own constructor takes no parameters and supplies the base argument', async () => {
+    class Base {
+      constructor(readonly dep: unknown) {}
+    }
+    class Child extends Base {
+      constructor() {
+        super('value');
+      }
+    }
+    const { ctx, services } = createFakeContext();
+    await DecoratorPlugin({ services: [Child] }).register(ctx);
+    expect((services.get('Child')?.[0] as Base | undefined)?.dep).toBe('value');
+  });
+
+  it('starts a subclass whose base parameters all have defaults', async () => {
+    class Base {
+      constructor(readonly dep: unknown = 'default') {}
+    }
+    class Child extends Base {}
+    const { ctx, services } = createFakeContext();
+    await DecoratorPlugin({ services: [Child] }).register(ctx);
+    expect((services.get('Child')?.[0] as Base | undefined)?.dep).toBe('default');
+  });
+
+  it('starts a subclass whose base carries @Inject for its parameter', async () => {
+    @Inject('dep')
+    class Base {
+      constructor(readonly dep: unknown) {}
+    }
+    @Injectable({ token: 'dep' })
+    class Dep {
+      readonly kind = 'dep';
+    }
+    class Child extends Base {}
+    const { ctx, services } = createFakeContext();
+    await DecoratorPlugin({ services: [Dep, Child] }).register(ctx);
+    const dep = services.get('dep')?.[0] as Dep | undefined;
+    expect((services.get('Child')?.[0] as Base | undefined)?.dep).toBe(dep);
   });
 
   it.each(['event', 'gateway', 'grpc'] as const)(

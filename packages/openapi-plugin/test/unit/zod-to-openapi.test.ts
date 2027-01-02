@@ -272,6 +272,64 @@ describe('a branded JSON Schema carrying $defs is refused (review)', () => {
   });
 });
 
+describe('a custom format beside the email pattern is kept', () => {
+  const ZOD_EMAIL_PATTERN =
+    "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@" +
+    '(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$';
+
+  it('keeps the pattern when z.email carries a custom format', () => {
+    expect(zodToOpenApi(z.email().meta({ format: 'company-email' }))).toEqual({
+      type: 'string',
+      format: 'company-email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+  });
+
+  it('keeps the pattern when a regex email carries a custom format', () => {
+    expect(zodToOpenApi(z.string().regex(z.regexes.email).meta({ format: 'x' }))).toEqual({
+      type: 'string',
+      pattern: ZOD_EMAIL_PATTERN,
+      format: 'x',
+    });
+  });
+
+  it('keeps the pattern in a branded JSON Schema with a custom format', () => {
+    const source = withJsonSchema({
+      type: 'string',
+      format: 'company-email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+    expect(zodToOpenApi(source)).toEqual({
+      type: 'string',
+      format: 'company-email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+    expect(jsonSchemaOf(source)).toEqual({
+      type: 'string',
+      format: 'company-email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+  });
+
+  it('drops the pattern for a plain z.email and leaves only the email format', () => {
+    expect(zodToOpenApi(z.email())).toEqual({ type: 'string', format: 'email' });
+  });
+
+  it('drops the pattern in a branded JSON Schema with the email format', () => {
+    const source = withJsonSchema({
+      type: 'string',
+      format: 'email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+    expect(zodToOpenApi(source)).toEqual({ type: 'string', format: 'email' });
+    expect(jsonSchemaOf(source)).toEqual({
+      type: 'string',
+      format: 'email',
+      pattern: ZOD_EMAIL_PATTERN,
+    });
+  });
+});
+
 describe('a `__proto__` key in instance data survives copying (review)', () => {
   const tree = (): Record<string, unknown> =>
     JSON.parse(

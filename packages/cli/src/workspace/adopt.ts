@@ -207,6 +207,14 @@ export async function stoppedConversion(
       return (await fs.stat(joinPath(project, path))).isDirectory ? 'folder' : 'file';
     } catch (cause) {
       if (isMissingPath(cause)) return undefined;
+      // A link that points to itself holds no member.
+      if (
+        path.startsWith(`${MEMBERS_DIR}/`) &&
+        cause instanceof Error &&
+        'code' in cause &&
+        cause.code === 'ELOOP'
+      )
+        return undefined;
       throw cause;
     }
   };
@@ -227,10 +235,15 @@ export async function stoppedConversion(
   const configMoved = (await kindOf(CONFIG_MODULE)) === undefined;
   const configs: string[] = [];
   // While the project's own configuration is at the root, another service under `apps/` is not one
-  // this run would write into.
+  // this run would write into. A conversion moves the manifest first, so a folder without one was
+  // never adopted.
   for (const folder of configMoved ? folders : folders.filter((path) => path === own)) {
     const path = joinPath(folder, CONFIG_MODULE);
-    if ((await kindOf(path)) !== undefined) configs.push(path);
+    if (
+      (await kindOf(path)) !== undefined &&
+      (!configMoved || (await manifestIn(folder)) !== undefined)
+    )
+      configs.push(path);
   }
   if (configMoved || configs.length > 0) return configs;
   // The manifest moves before the configuration. This run picks it up under the name it moved to,

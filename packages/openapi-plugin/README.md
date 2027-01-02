@@ -96,21 +96,25 @@ await app.start({ port: 3000 });
 
 A hoisted node uses its own Zod `.meta({ id })` / registry id when it has one; otherwise its name
 uses the first operation's body/response hint plus the node's schema path, such as
-`PostOrdersBodyLinesItems`. Roots reserve their own name before descending. Nullable primitives
-without an id stay inline. An explicit id keeps the base name independent of operation order;
-anonymous nodes still depend on their first use site. This changes some component/type names from
-0.11.0: regenerate the document and client together and review the `setu client --check` diff. A
-schema carrying an id is a component at any use count, a primitive included, where an anonymous
-schema used once would inline. The id names one component. A use that is documented separately gets
-a name of its own, either the next free one (`Order2`) or one from the place it is used
-(`PostOrdersBody`): the other form, when the request and response forms differ, as a plain
-`z.object`'s do (only the response form closes it to extra fields); a use in `params`, `query` or
-`headers`; and a use of a schema that an `addSchema` schema contains. The order of operations
-decides which use keeps the id. A `.describe()`, `.meta()` or refined copy of a schema with an id
-refers to the component of its original; a copy with an id of its own is a component too, which does
-the same. In bodies and responses, a schema registered with `addSchema` keeps the registered name
-instead of its id, and its request form, when it differs, is `<name>Input`; when it carries an id,
-each of those names is a `$ref` to an extra component such as `Schema`.
+`PostOrdersBodyLinesItems`. For example, a `POST /orders` body of
+`z.object({ lines: z.array(z.object({ value: z.string() }).meta({ id: 'OrderLine' })) })` gives a
+component named `OrderLine` —
+`{ "type": "object", "properties": { "value": { "type": "string" } }, "required": ["value"] }` — and
+the body's `lines.items` is `{ "$ref": "#/components/schemas/OrderLine" }`. Roots reserve their own
+name before descending. Nullable primitives without an id stay inline. An explicit id keeps the base
+name independent of operation order; anonymous nodes still depend on their first use site. This
+changes some component/type names from 0.11.0: regenerate the document and client together and
+review the `setu client --check` diff. A schema carrying an id is a component at any use count, a
+primitive included, where an anonymous schema used once would inline. The id names one component. A
+use that is documented separately gets a name of its own, either the next free one (`Order2`) or one
+from the place it is used (`PostOrdersBody`): the other form, when the request and response forms
+differ, as a plain `z.object`'s do (only the response form closes it to extra fields); a use in
+`params`, `query` or `headers`; and a use of a schema that an `addSchema` schema contains. The order
+of operations decides which use keeps the id. A `.describe()`, `.meta()` or refined copy of a schema
+with an id refers to the component of its original; a copy with an id of its own is a component too,
+which does the same. In bodies and responses, a schema registered with `addSchema` keeps the
+registered name instead of its id, and its request form, when it differs, is `<name>Input`; when it
+carries an id, each of those names is a `$ref` to an extra component such as `Schema`.
 
 <!-- version:history -->
 
@@ -466,6 +470,9 @@ content type — beside the files.
 OpenAPI lists parameters one by one. Each field of a `query` or `headers` schema becomes one, except
 the header names that OpenAPI reserves, and each path parameter takes the field of its name from the
 `params` schema, or is a string when there is none or it is a plain `z.any()`.
+
+An optional last parameter, such as `/users/:id?`, is documented as `/users/{id}` with the parameter
+still `required: true` and a description saying the route also answers without it.
 
 A `*` in a route's path is a parameter too: `/files/*` is documented as `/files/{wildcard}`, with
 `x-setu-wildcard: true` because its value may contain slashes. A `'*'` field of the `params` schema

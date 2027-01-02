@@ -37,6 +37,28 @@ function endless(onCancel: () => void): ReadableStream<Uint8Array> {
 }
 
 describe('wrapDeferredStream and the request signal', () => {
+  it('runs cleanup when a source errors before the reader asks for more', async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const source = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    });
+    const cleanup = vi.fn();
+    const done = vi.fn();
+    const body = wrapDeferredStream(source, [cleanup], withRuntime().registry, done);
+    const reader = body.getReader();
+    controller.enqueue(Uint8Array.of(1));
+    expect((await reader.read()).value).toEqual(Uint8Array.of(1));
+
+    const failure = new Error('source failed');
+    controller.error(failure);
+    await settle();
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(done).toHaveBeenCalledOnce();
+    await expect(reader.closed).rejects.toBe(failure);
+  });
+
   it('cancels the source first, then runs the cleanups, for a signal that was already aborted', async () => {
     const order: string[] = [];
     const client = new AbortController();

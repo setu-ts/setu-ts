@@ -49,6 +49,10 @@ the row from the transaction's older snapshot. The stored row is right. Read com
 `isolation: 'read-committed'`, or do not use the returned row there. Drizzle on MySQL reads the row
 back with a lock and returns the stored one.
 
+The same isolation hides a delete. When another session deleted the row after your transaction first
+read it, `update()` writes nothing and still returns the old row. To notice the delete, use
+`updateVersioned`, or read committed.
+
 ## Optimistic locking
 
 `updateVersioned` and `deleteVersioned` write only while the record still carries the version you

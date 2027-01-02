@@ -774,6 +774,7 @@ export default function ProductsRoute() {
               name='name'
               required
               maxLength={${MODULE_TEXT_MAX_LENGTH}}
+              readOnly={submitting}
               className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
             />
           </label>
@@ -785,6 +786,7 @@ export default function ProductsRoute() {
               min='0'
               step='0.01'
               required
+              readOnly={submitting}
               className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
             />
           </label>

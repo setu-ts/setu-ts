@@ -29,7 +29,7 @@ import { readWorkspaceManifest } from '../../../src/workspace/manifest.ts';
 import { findUnwiredMember } from '../../../src/workspace/member-wiring.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
-const { heldSource, holdParse, clockShift, parseControl, vmCalls } = vi.hoisted(() => ({
+const { heldSource, clockShift, parseControl, vmCalls } = vi.hoisted(() => ({
   vmCalls: {
     sources: [] as string[],
     // Plain lists: the runner clears mocks between tests, and the context is made only once.
@@ -39,13 +39,6 @@ const { heldSource, holdParse, clockShift, parseControl, vmCalls } = vi.hoisted(
   heldSource: '/* wait for the parser */',
   clockShift: { ms: 0, onNextHold: 0 },
   parseControl: { canHold: (): boolean => true, inDeclaration: false },
-  holdParse: (): undefined => {
-    const deadline = process.hrtime.bigint() + 250_000_000n;
-    while (process.hrtime.bigint() < deadline) {
-      // Keep doing synchronous work until the VM interrupts or the probe ends.
-    }
-    return undefined;
-  },
 }));
 
 vi.mock('node:vm', async (original) => {
@@ -63,10 +56,9 @@ vi.mock('node:vm', async (original) => {
       }
       override runInContext(context: Context, options: RunningScriptInNewContextOptions): unknown {
         vmCalls.run({ ...context }, options.timeout);
-        return super.runInContext(context, {
-          ...options,
-          timeout: Math.min(50, options.timeout ?? 50),
-        });
+        // The product's own timeout, uncapped: only a held source times out,
+        // decided by the marker below, however slow the machine is.
+        return super.runInContext(context, options);
       }
     },
   };
@@ -80,7 +72,11 @@ vi.mock('@babel/parser', async (original) => {
       if (source.includes(heldSource) && parseControl.canHold()) {
         clockShift.ms += clockShift.onNextHold;
         clockShift.onNextHold = 0;
-        holdParse();
+        // The VM-timeout error the product converts, raised for the held file
+        // only: every other source parses under the product's own limit.
+        throw Object.assign(new Error('mock parse timeout'), {
+          code: 'ERR_SCRIPT_EXECUTION_TIMEOUT',
+        });
       }
       return parser.parse(source, options);
     }),

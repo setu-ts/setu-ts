@@ -108,7 +108,7 @@ describe('two templates differing only in parameter names share one path item', 
 
   it.each([
     [['GET /users/:id', 'POST /users/:userId', 'POST /users/:id'], '/users/{id}', 'post'],
-    [['GET /files/*', 'GET /files/:wildcard'], '/files/{wildcard}', 'get'],
+    [['GET /files/:wildcard', 'GET /files/*'], '/files/{wildcard}', 'get'],
   ] as const)('keeps the first operation of %j', (routes, path, method) => {
     const warnings: string[] = [];
     const list = routes.map((entry) => {
@@ -121,6 +121,37 @@ describe('two templates differing only in parameter names share one path item', 
     expect(operationsOf(doc, path)[method]).toEqual(operationsOf(first, path)[method]);
     expect(warnings.at(-1)).toContain('is left out');
     expect(warnings.at(-1)).toContain(routes.at(-1)!.split(' ')[1]);
+  });
+
+  it.each([
+    ['/files/*', '/files/:wildcard', '/files/{wildcard}'],
+    ['/p/{x}', '/p/:x', '/p/{x}'],
+  ])('documents the route that answers: %s before %s', (left, answering, path) => {
+    const warnings: string[] = [];
+    const doc = generate([route('GET', left), route('GET', answering)], {
+      onWarning: (message) => warnings.push(message),
+    });
+    const alone = generate([route('GET', answering)]);
+    expect(pathsOf(doc)).toEqual([path]);
+    expect(operationsOf(doc, path).get).toEqual(operationsOf(alone, path).get);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`GET operation of "${left}" is left out`);
+    expect(warnings[0]).toContain(`the route "${answering}", which answers it`);
+  });
+
+  it('documents a route that joins a path whose first route is left out', () => {
+    const doc = generate(
+      [
+        route('GET', '/files/:id/*'),
+        route('POST', '/files/:name/*'),
+        route('GET', '/files/:id/:wildcard'),
+      ],
+      { onWarning: () => undefined },
+    );
+    expect(pathsOf(doc)).toEqual(['/files/{id}/{wildcard}']);
+    const item = operationsOf(doc, '/files/{id}/{wildcard}');
+    expect(item.get).toBeDefined();
+    expect(item.post).toBeDefined();
   });
 
   it('takes the template of whichever route registered first', () => {
@@ -156,6 +187,49 @@ describe('two templates differing only in parameter names share one path item', 
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('"/files/*" and "/files/:id"');
     expect(warnings[0]).toContain('excludeFromDocument');
+  });
+});
+
+describe('an optional last parameter documents without the marker', () => {
+  it('documents /users/:id? as /users/{id} with a required parameter', () => {
+    const doc = generate([route('GET', '/users/:id?')]);
+    expect(pathsOf(doc)).toEqual(['/users/{id}']);
+    const full = doc.paths['/users/{id}'] as unknown as {
+      get?: { parameters?: readonly Record<string, unknown>[] };
+    };
+    expect(full.get?.parameters).toEqual([
+      {
+        name: 'id',
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+        description: 'Optional: the route also answers without it.',
+      },
+    ]);
+  });
+
+  it('shares one documented path with the required form and names both routes', () => {
+    const warnings: string[] = [];
+    const doc = generate([route('GET', '/users/:id?'), route('GET', '/users/:id')], {
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(pathsOf(doc)).toEqual(['/users/{id}']);
+    expect(Object.keys(operationsOf(doc, '/users/{id}'))).toEqual(['get']);
+    expect(operationsOf(doc, '/users/{id}').get?.operationId).toBe('get-users-by-id');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('left out');
+    expect(warnings[0]).toContain('/users/:id?');
+    expect(warnings[0]).toContain('/users/:id');
+  });
+
+  it('documents a parameter without the marker with no optional description', () => {
+    const doc = generate([route('GET', '/users/:id')]);
+    const full = doc.paths['/users/{id}'] as unknown as {
+      get?: { parameters?: readonly Record<string, unknown>[] };
+    };
+    expect(full.get?.parameters).toEqual([
+      { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+    ]);
   });
 });
 

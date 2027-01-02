@@ -113,6 +113,30 @@ function makeLogger() {
   return { warnCalls, logger: log };
 }
 
+// Logger that records warn and debug calls with their metadata, for the
+// resolver-failure lines.
+function makeRecordingLogger() {
+  const warned: Array<{ message: string; metadata: unknown }> = [];
+  const debugged: Array<{ message: string; metadata: unknown }> = [];
+  const log = {
+    level: 'warn' as const,
+    warn(m: string, md?: unknown) {
+      warned.push({ message: m, metadata: md });
+    },
+    debug(m: string, md?: unknown) {
+      debugged.push({ message: m, metadata: md });
+    },
+    fatal(_m: string, _md?: unknown) {},
+    error(_m: string, _md?: unknown) {},
+    info(_m: string, _md?: unknown) {},
+    trace(_m: string, _md?: unknown) {},
+    child() {
+      return log;
+    },
+  };
+  return { warned, debugged, logger: log };
+}
+
 // -- Tests -----------------------------------------------------------------
 
 describe('tenant middleware', () => {
@@ -316,6 +340,66 @@ describe('tenant middleware', () => {
     expect((ctx.request as { tenant?: { id: string } }).tenant).toBeUndefined();
     expect(warnCalls).toEqual(['Tenant resolver at index 0 failed']);
     expect(warnCalls.join('\n')).not.toContain('treating as none');
+  });
+
+  it('middleware — a failing resolver logs its cause chain in the warn metadata', async () => {
+    const { ctx, next, getNextCalled } = makeContext();
+    const failing = new TypeError('fetch failed', {
+      cause: new Error('connect ECONNREFUSED 127.0.0.1:22259'),
+    });
+    const throwingResolver: FakeResolver = {
+      resolve(_request) {
+        throw failing;
+      },
+    };
+    const { warned, debugged, logger } = makeRecordingLogger();
+    const mw = tenantMiddleware({
+      service: makeService(),
+      resolvers: [toITenantResolver(throwingResolver)],
+      options: { required: true },
+      logger,
+    });
+    await mw(ctx as never, next);
+    expect(getNextCalled()).toBe(false);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.message).toBe('Tenant resolver at index 0 failed');
+    expect(warned[0]!.metadata).toEqual({
+      error: 'TypeError: fetch failed <- Error: connect ECONNREFUSED 127.0.0.1:22259',
+    });
+    expect(debugged).toEqual([]);
+  });
+
+  it('middleware — a resolver outage warns once and answers 503 on every request of it', async () => {
+    let failing = true;
+    const flaky: FakeResolver = {
+      resolve(_request) {
+        if (failing) throw new Error('directory down');
+        return Promise.resolve({ present: false });
+      },
+    };
+    const { warned, debugged, logger } = makeRecordingLogger();
+    const mw = tenantMiddleware({
+      service: makeService(),
+      resolvers: [toITenantResolver(flaky)],
+      options: { required: true },
+      logger,
+    });
+    // Two failing requests: one outage, so the warn carries the cause once.
+    await mw(makeContext().ctx as never, () => Promise.resolve());
+    await mw(makeContext().ctx as never, () => Promise.resolve());
+    expect(warned).toHaveLength(1);
+    expect(warned[0]!.metadata).toEqual({ error: 'Error: directory down' });
+    expect(debugged).toHaveLength(1);
+    expect(debugged[0]!.message).toBe('Tenant resolver at index 0 failed');
+    // A success ends the outage; the next failure warns again.
+    failing = false;
+    const { ctx } = makeContext();
+    await mw(ctx as never, () => Promise.resolve());
+    expect(warned).toHaveLength(1);
+    failing = true;
+    await mw(makeContext().ctx as never, () => Promise.resolve());
+    expect(warned).toHaveLength(2);
+    expect(warned[1]!.metadata).toEqual({ error: 'Error: directory down' });
   });
 
   it('middleware — required:false answers 503 on a resolver fault', async () => {

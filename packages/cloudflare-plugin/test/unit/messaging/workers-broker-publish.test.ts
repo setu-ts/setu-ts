@@ -574,7 +574,7 @@ describe('WorkersBroker.request', () => {
     expect(producer.sends).toHaveLength(1);
     expect((producer.sends[0]?.body as { payload?: unknown }).payload).toBe(2);
 
-    runtime.fire(0);
+    runtime.fire(runtime.scheduled.length - 1);
     await second;
   });
 

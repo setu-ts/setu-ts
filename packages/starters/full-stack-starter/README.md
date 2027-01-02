@@ -332,7 +332,7 @@ const app = await createFullStackAppFromConfig(
     // Create it with `queryPlanCacheMaxSize: 100` (Prisma 7.8 or later), or the
     // plugin logs a warning.
     database: { type: 'prisma', options: { prismaClient } },
-    session: { secret: config.getOrThrow<string>('SESSION_SECRET'), csrf: {} },
+    session: { csrf: {} }, // SESSION_SECRET from secrets, config or env
     messaging: {
       broker: 'redis-streams',
       url: config.get<string>('REDIS_URL', { default: 'redis://127.0.0.1:6379' }),

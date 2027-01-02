@@ -5,7 +5,6 @@
  */
 import type {
   ICounter,
-  IErrorResponder,
   IGauge,
   IHistogram,
   IRequestContext,
@@ -17,9 +16,8 @@ import type {
 } from '@setu-ts/common';
 import {
   createPathMatcher,
-  ERROR_RESPONDER_STATE_KEY,
-  fallbackErrorStatus,
   onResponseEnd,
+  servedStatusOf,
   TELEMETRY_SPAN_KEY,
 } from '@setu-ts/common';
 import type { MetricsService } from '../services/metrics-service.ts';
@@ -127,7 +125,7 @@ export class HttpCollector {
     };
     this.#requestsOptions = { help: 'Total HTTP requests', labels };
     this.#errorsOptions = {
-      help: 'Total HTTP request errors (5xx, or a streamed body that broke)',
+      help: 'Total HTTP request errors (5xx, or a streamed body that broke through no fault of the client)',
       labels,
     };
     this.#activeOptions = { help: 'Active HTTP requests' };
@@ -176,18 +174,25 @@ export class HttpCollector {
     try {
       await next();
     } catch (error) {
-      // The status the request is actually served with: the error responder's
-      // prediction under errorHandler, else the kernel's fallback rule (M131b).
-      const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
-      const code = responder?.statusFor?.(error) ?? fallbackErrorStatus(error);
+      // The status the request is actually served with: the one shared rule
+      // (`servedStatusOf`), the error responder's prediction under errorHandler,
+      // the kernel's fallback rule, a client that left, or the 500 of a request
+      // nothing answered.
+      const code = servedStatusOf(ctx, { error });
       this.#finish(ctx, start, code, code >= 500);
       throw error;
     }
-    const code = ctx.response.snapshot().status;
+    const code = servedStatusOf(ctx);
     // A streamed answer is finished when its body ends. One that broke half
-    // way keeps the status that was sent, and counts as an error.
-    const streamed = onResponseEnd(ctx.response, (end) =>
-      this.#finish(ctx, start, code, code >= 500 || end === 'failed'),
+    // way keeps the status that was sent, and counts as an error unless the
+    // client caused it, such as one that reads too slowly.
+    const streamed = onResponseEnd(ctx.response, (end, error) =>
+      this.#finish(
+        ctx,
+        start,
+        code,
+        code >= 500 || (end === 'failed' && servedStatusOf(ctx, { error }) >= 500),
+      ),
     );
     if (!streamed) this.#finish(ctx, start, code, code >= 500);
   }

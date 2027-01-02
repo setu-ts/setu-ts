@@ -422,3 +422,40 @@ describe('tool compiler', () => {
     expect(() => compileTools([declaration], [route])).toThrow('boom');
   });
 });
+
+it('exposes a named Zod root while retaining the definitions its fields use', () => {
+  const child = z.object({ id: z.string() }).meta({ id: 'ChildToolRecord' });
+  const record = z.object({ child }).meta({ id: 'ParentToolRecord' });
+  expect(toJsonSchema(record, 'output')).toMatchObject({
+    type: 'object',
+    properties: { child: { $ref: '#/$defs/ChildToolRecord' } },
+    $defs: { ChildToolRecord: { type: 'object' } },
+  });
+});
+
+it('accepts a named query and a named body on one route, and keeps a root that names itself', () => {
+  const query = z.object({ page: z.string() }).meta({ id: 'ToolQuery' });
+  const body = z.object({ name: z.string() }).meta({ id: 'ToolBody' });
+  const input = mergeInput(
+    '/',
+    new Map<string, unknown>([
+      ['query', query],
+      ['body', body],
+    ]),
+  );
+  expect(JSON.stringify(input)).toContain('"page"');
+  expect(JSON.stringify(input)).toContain('"name"');
+  const itself = {
+    toJSONSchema: () => ({
+      $ref: '#/$defs/Node',
+      $defs: { Node: { type: 'object', properties: { next: { $ref: '#/$defs/Node' } } } },
+    }),
+  };
+  expect(toJsonSchema(itself, 'input')).toMatchObject({ $defs: { Node: { type: 'object' } } });
+});
+
+it('leaves a schema with an external reference for the object check to refuse', () => {
+  const remote = { toJSONSchema: () => ({ $ref: 'https://example.test/schema' }) };
+  expect(toJsonSchema(remote, 'input')).toEqual({ $ref: 'https://example.test/schema' });
+  expect(() => mergeInput('/', new Map([['body', remote]]))).toThrow('must be an object');
+});

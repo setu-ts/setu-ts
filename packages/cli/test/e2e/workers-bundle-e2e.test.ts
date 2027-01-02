@@ -95,7 +95,7 @@ afterAll(async () => {
   await overlay?.close();
 });
 beforeEach(async () => {
-  root = await tempDir({ prefix: 'setu-workers-bundle-' });
+  root = await tempDir({ dir: '.tmp', prefix: 'setu-workers-bundle-' });
 });
 afterEach(async () => {
   await nodeFs.rm(root, { recursive: true }).catch(() => {});
@@ -389,6 +389,24 @@ async function assertRestServesAndCaches(project: string): Promise<string> {
 }
 
 describe("the CLI's Workers templates build and boot on workerd", () => {
+  it(
+    'serves an ordinary route after adding OpenAPI to a Workers project',
+    { timeout: CASE_TIMEOUT_MS, skip },
+    async () => {
+      expect(await run(['new', 'edge', '--runtime', 'cloudflare-workers'], root)).toBe(0);
+      const project = `${root}/edge`;
+      expect(await run(['add', 'openapi'], project)).toBe(0);
+      const install = await npmInstall(project, overlay);
+      expect(install.code, install.output).toBe(0);
+      const { result, output } = await withWranglerDev(project, async (origin) => {
+        const response = await fetch(`${origin}/`);
+        await response.body?.cancel();
+        return response.status;
+      });
+      expect(result, output).toBe(200);
+    },
+  );
+
   it(
     'generated feature module bundles and type-checks with its generated tests',
     { timeout: CASE_TIMEOUT_MS, skip },

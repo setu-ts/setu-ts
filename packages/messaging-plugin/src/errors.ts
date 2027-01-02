@@ -206,9 +206,8 @@ export class CloudBrokerUnavailableError extends Error {
  * when the server refuses the expiry a reply inbox needs (allow `EXPIRE` and
  * `DEL` for the broker's user), and by {@linkcode NatsBroker},
  * {@linkcode KafkaBroker} and {@linkcode GcpPubSubBroker} when a reply inbox
- * does not open in time. Only expiry of the inbox open limit carries an HTTP
- * 503 hint with title `Service Unavailable` and detail
- * `The reply inbox did not open in time; the request was not sent.`.
+ * does not open in time. It answers 503 (`Service Unavailable`): the request
+ * was never sent.
  *
  * @since 0.1.0
  */
@@ -227,6 +226,11 @@ export class ReplyInboxUnavailableError extends Error {
       options?.cause === undefined ? undefined : { cause: options.cause },
     );
     this.name = 'ReplyInboxUnavailableError';
+    withHttpStatusHint(this, {
+      status: 503,
+      title: 'Service Unavailable',
+      detail: 'The reply inbox could not be opened; the request was not sent.',
+    });
   }
 }
 

@@ -43,18 +43,22 @@ import type { IFileSystem } from '@setu-ts/common';
  *
  * Every binding guard in `cloudflare-plugin` is a `hasMethods` check
  * (`prepare`/`batch`, `get`/`put`/`delete`/`list`, `idFromName`/`get`, …), so
- * one proxy answering every property with a function satisfies all of them.
+ * one proxy answering every property with a function satisfies them. The KV
+ * guard also refuses the R2 methods `head` and `createMultipartUpload`, which a
+ * KV stand-in therefore lacks.
  *
  * Calling one THROWS rather than returning a fake value: discovery must not
  * silently perform I/O against a stub, and no discovery path invokes a binding.
  *
+ * @param omitted - Property names the stand-in must not answer, for a KV namespace
  * @returns A structurally-valid inert binding
  */
-function inertBinding(): unknown {
+function inertBinding(omitted: readonly string[] = []): unknown {
   return new Proxy(
     {},
     {
       get: (_target, property) => {
+        if (typeof property === 'string' && omitted.includes(property)) return undefined;
         if (property === Symbol.toPrimitive || property === 'toString') {
           return () => '[setu discovery stub]';
         }
@@ -83,7 +87,12 @@ function inertBinding(): unknown {
  */
 function discoveryEnv(declared: WorkersEnv): Readonly<Record<string, unknown>> {
   const known: Record<string, unknown> = {
-    ...Object.fromEntries(declared.bindings.map((name) => [name, inertBinding()])),
+    ...Object.fromEntries(
+      declared.bindings.map((name) => [
+        name,
+        inertBinding(declared.kvBindings?.includes(name) ? ['head', 'createMultipartUpload'] : []),
+      ]),
+    ),
     ...declared.variables,
   };
   return new Proxy(known, {

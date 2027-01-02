@@ -293,6 +293,11 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
       reason: 'Commands emitted for or exercised against supported Deno projects.',
     },
     {
+      path: 'packages/cli/src/workspace/member-host.ts',
+      category: 'deno-target',
+      reason: 'Commands emitted for or exercised against supported Deno projects.',
+    },
+    {
       path: 'packages/cli/src/workspace/proto-toolchain.ts',
       category: 'deno-target',
       reason: 'Commands emitted for or exercised against supported Deno projects.',

@@ -18,7 +18,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { serializeError, upgradeIntentOf } from '@setu-ts/common';
+import { isWebSocketUpgradeRequest, serializeError, upgradeIntentOf } from '@setu-ts/common';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
@@ -29,7 +29,11 @@ import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { finishUpgradeRequest, refuseWebSocket } from '../shared/websocket-upgrade.ts';
-import { refuseHandshakeHeaders, WS_VERSION_RULE } from '../shared/handshake-headers.ts';
+import {
+  isWebSocketHandshakeMethod,
+  refuseHandshakeHeaders,
+  WS_VERSION_RULE,
+} from '../shared/handshake-headers.ts';
 
 import type { DenoWebSocketUpgrade } from './deno-ws-upgrader.ts';
 import { bindDenoSocketToSink } from './deno-ws-upgrader.ts';
@@ -178,25 +182,30 @@ export function markSourceErrors(
   onEnd: () => void = () => {},
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    const next = await reader.read().catch(() => undefined);
+    if (next === undefined) return;
+    if (next.done) {
+      onEnd();
+      controller.close();
+    } else controller.enqueue(next.value);
+  };
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
-        try {
-          next = await reader.read();
-        } catch (error) {
+      start(controller) {
+        void reader.closed.catch(async (error: unknown) => {
+          // A read that already received bytes hands them on first. It rejects
+          // when the reader has left by then.
+          await reading.catch(() => undefined);
           const marked =
             typeof error === 'object' && error !== null ? error : new Error(String(error));
           sourceErrors.add(marked);
           onEnd();
           controller.error(marked);
-          return;
-        }
-        if (next.done) {
-          onEnd();
-          controller.close();
-        } else controller.enqueue(next.value);
+        });
       },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason) {
         onEnd();
         return reader.cancel(reason);
@@ -316,6 +325,11 @@ export class DenoHttpServerHandle {
         const response = refuseRequest(this.#reportError, refused);
         if (this.#draining) response.headers.set('connection', 'close');
         return response;
+      }
+      if (this.#upgrades.hasRouter && isWebSocketUpgradeRequest(request.headers)) {
+        if (!isWebSocketHandshakeMethod(request.method)) return new Response(null, { status: 400 });
+        // Deno starts tracking disconnection when the signal is first read.
+        void request.signal;
       }
       const frameworkRequest =
         info === undefined

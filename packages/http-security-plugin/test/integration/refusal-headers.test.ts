@@ -30,6 +30,33 @@ function post(origin: string, contentLength: string, body: string) {
 }
 
 describe('refusal headers', () => {
+  it.each([ORIGIN, 'https://other.example', undefined])(
+    'keeps Origin in Vary after the handler sets its own value for %s',
+    async (origin) => {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), HttpSecurityPlugin({ cors: { origin: ORIGIN } })],
+      });
+      app.router.get('/vary', (ctx) =>
+        ctx.response.header('Vary', 'Accept-Language').text('hello'),
+      );
+      await app.start();
+      try {
+        const response = await app.fetch(
+          new Request('http://localhost/vary', {
+            headers: origin === undefined ? {} : { origin },
+          }),
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get('vary')).toBe('Accept-Language, Origin');
+        expect(response.headers.get('access-control-allow-origin')).toBe(
+          origin === ORIGIN ? ORIGIN : null,
+        );
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+
   it('a 413 carries the CORS and security headers an allowed origin gets on a 200', async () => {
     const app = await appWith({ cors: { origin: ORIGIN }, requestSize: { maxBodySize: 10 } });
     try {

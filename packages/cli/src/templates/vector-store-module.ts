@@ -26,16 +26,28 @@ export const VECTOR_STORE_FACTORY = 'vectorStoreAdapter';
 /** The adapters whose module this file renders. */
 export type ModuleAdapter = 'qdrant' | 'pgvector';
 
-/** The connection each module adapter reads, with its local default. */
+/** The connection each module adapter reads, with its local default and its address for tests. */
 export const VECTOR_STORE_CONNECTION: Readonly<
-  Record<ModuleAdapter, { readonly variable: string; readonly localDefault: string }>
+  Record<
+    ModuleAdapter,
+    {
+      readonly variable: string;
+      readonly localDefault: string;
+      readonly testDefault?: string;
+    }
+  >
 > = {
-  qdrant: { variable: 'QDRANT_URL', localDefault: 'http://127.0.0.1:6333' },
+  qdrant: {
+    variable: 'QDRANT_URL',
+    localDefault: 'http://127.0.0.1:6333',
+  },
   // 5433, not 5432: `setu add database` keeps 5432 for the PostgreSQL
   // service its own schema tools connect to, so the two never clash.
   pgvector: {
     variable: 'PGVECTOR_URL',
     localDefault: 'postgresql://postgres:postgres@127.0.0.1:5433/app',
+    // The one other database every new PostgreSQL server has, so no step has to create it.
+    testDefault: 'postgresql://postgres:postgres@127.0.0.1:5433/postgres',
   },
 };
 

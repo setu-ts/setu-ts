@@ -10,6 +10,11 @@ breaker and bulkhead accumulate state across calls.
 
 ## Installation
 
+```bash
+npm install @setu-ts/resilience-plugin
+# Deno: deno add npm:@setu-ts/resilience-plugin
+```
+
 ```typescript
 import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 ```

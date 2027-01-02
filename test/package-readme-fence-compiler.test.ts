@@ -172,10 +172,10 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cache-plugin/README.md': 6,
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
-  'packages/events-plugin/README.md': 5,
+  'packages/events-plugin/README.md': 6,
   'packages/config-plugin/README.md': 8,
   'packages/di-plugin/README.md': 2,
-  'packages/exceptions/README.md': 3,
+  'packages/exceptions/README.md': 4,
   'packages/feature-flags-plugin/README.md': 4,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 4,
@@ -205,7 +205,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/sdk/README.md': 17,
   'packages/telemetry-plugin/README.md': 4,
   // Recording fakes: +1 for the capability override example.
-  'packages/testing/README.md': 13,
+  'packages/testing/README.md': 14,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
   // a TypeScript fence added later is then visible here rather than unchecked.
   'packages/create/README.md': 0,
@@ -215,8 +215,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
   // examples move to the CLI guide pages.
   'packages/cli/README.md': 1,
-  'packages/cloudflare-plugin/README.md': 14,
-  'packages/cqrs-plugin/README.md': 3,
+  'packages/cloudflare-plugin/README.md': 15,
+  'packages/cqrs-plugin/README.md': 4,
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table
   // fence beside it is not compilable and does not count).

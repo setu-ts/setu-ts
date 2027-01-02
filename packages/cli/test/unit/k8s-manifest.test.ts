@@ -78,6 +78,26 @@ describe('generated Kubernetes manifests', () => {
       const yaml = render({ name: 'orders', port: 3000 });
       expect(yaml).toContain('1.30+');
     });
+
+    it('keeps serving past the DNS caches for a member siblings find through DNS', () => {
+      const manifest: WorkspaceManifest = {
+        version: WORKSPACE_VERSION,
+        name: 'ws',
+        runtime: 'deno',
+        basePort: 3000,
+        broker: 'memory',
+        members: [
+          { name: 'orders', port: 3000 },
+          { name: 'billing', port: 3001 },
+        ],
+      };
+      const yaml = workspaceK8sFiles(manifest, brokerSpec('memory')).find(
+        (file) => file.path === 'k8s/members.yaml',
+      )!.contents;
+      expect(yaml.match(/seconds: 45/g)).toHaveLength(2);
+      expect(yaml.match(/terminationGracePeriodSeconds: 80/g)).toHaveLength(2);
+      expect(yaml).not.toContain('seconds: 5');
+    });
   });
 
   describe('Prometheus annotations (X10-6)', () => {

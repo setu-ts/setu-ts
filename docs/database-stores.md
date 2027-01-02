@@ -59,10 +59,12 @@ Leave out `keyring` and the plugin takes it from `CAPABILITIES.FIELD_KEYRING`, w
 `SecretsPlugin({ fieldKeys })` provides; start fails by name when nothing does.
 
 **What is stored.** `sfe1:<keyId>:<iv>:<ciphertext>`, AES-256-GCM with a random 12-byte IV over the
-value's JSON. A read returns `JSON.parse` of it, so a `Date` reads back as its ISO string. `null`
-and `undefined` are stored as they are, so whether a field is set is visible. Each encrypted field's
-column, and each blind-index column, must be a text type; a Drizzle `date` or `integer` column
-refuses ciphertext.
+value's JSON. A read returns `JSON.parse` of it, so a `Date` reads back as its ISO string. An update
+uses `null` to clear an encrypted field and its blind index. An `undefined` update leaves the field
+alone on MongoDB and memory. On create, the encryption layer passes `undefined` through to the
+adapter. Memory keeps the value. MongoDB normally serializes it as `null` or omits it when the
+driver uses `ignoreUndefined`. Each encrypted field column and blind-index column must be a text
+type.
 
 **What a value is bound to.** The entity, the field, the key id and, with `tenantColumn`, the
 tenant. A value copied into another field, entity or tenant fails to decrypt

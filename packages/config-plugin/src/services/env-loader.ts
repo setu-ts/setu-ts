@@ -8,6 +8,7 @@ import {
   parseEnv,
   type IFileSystem,
   type IRuntimeServices,
+  type RuntimePlatform,
 } from '@setu-ts/common';
 
 import type { EnvSourceObservation } from '../diagnostics/provenance.ts';
@@ -57,7 +58,7 @@ export interface EnvLoadResult {
 /**
  * Loads and merges raw configuration sources.
  *
- * Runtime environment variables override all dotenv files. Among files,
+ * Different runtime environment values override dotenv values. Among files,
  * earlier paths override later paths. Expansion deliberately happens after
  * this function so references observe the final values.
  *
@@ -74,24 +75,13 @@ export async function loadEnv(
 }
 
 /**
- * The one merge implementation, with optional provenance observation. When
- * `diagnostics` is absent the observations map is not built at all — the
- * disabled path does no new work — while `fileKeys` is always tracked, and
- * the merge itself is byte-identical to
- * {@linkcode loadEnv} in both cases: the same loop order, the same
- * assignments, the same errors.
- *
- * As each existing merge step wins for an APPROVED key, the winning source
- * displaces the previous one: the displaced source's approved alias is
- * appended to the key's displacement list (lowest-precedence first, capped
- * at the approved budget) and the record is replaced by the winner. An
- * unapproved key is merged exactly as before and never observed — not even
- * transiently — and an unapproved file path contributes only its category,
- * never the path, its name, or a count.
+ * Merges files and the environment, with optional provenance. An environment value
+ * that matches Node's `--env-file` reading of the winning file keeps that file's origin.
  *
  * @param runtime - Runtime services providing environment and optional files
  * @param options - Source-loading options
  * @param diagnostics - Optional provenance aliasing
+ * @param expand - Use the file text for values that will be expanded
  * @returns Merged values plus per-key source observations
  * @throws {Error} If configured files cannot be accessed or parsed
  * @internal
@@ -100,6 +90,7 @@ export async function loadEnvWithProvenance(
   runtime: IRuntimeServices,
   options: EnvLoaderOptions = {},
   diagnostics?: EnvProvenanceOptions,
+  expand = false,
 ): Promise<EnvLoadResult> {
   const paths = normalizePaths(options.envFilePath);
   const fileSystem = runtime.fs;
@@ -110,26 +101,28 @@ export async function loadEnvWithProvenance(
 
   const sources = new Map<string, EnvSourceObservation>();
   const fileKeys = new Set<string>();
+  const env = runtime.env;
   const merged =
-    fileSystem === undefined
+    fileSystem === undefined || paths.length === 0
       ? {}
       : await loadFiles(
           fileSystem,
+          runtime.platform(),
+          env,
           paths,
           options.envFileOptional ?? false,
           diagnostics,
           sources,
           fileKeys,
         );
-  for (const [key, value] of Object.entries(runtime.env)) {
-    if (value !== undefined) {
-      // The environment wins, so the key is no longer file-sourced.
-      fileKeys.delete(key);
-      if (diagnostics !== undefined && diagnostics.approvedKeys.has(key)) {
-        recordDisplacement(sources, key, { origin: 'environment' });
-      }
-      merged[key] = value;
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const fromFile = fileKeys.has(key);
+    if (fromFile && expand) continue;
+    if (!fromFile && diagnostics !== undefined && diagnostics.approvedKeys.has(key)) {
+      recordDisplacement(sources, key, { origin: 'environment' });
     }
+    merged[key] = value;
   }
   return diagnostics === undefined
     ? { values: merged, sources: new Map(), fileKeys }
@@ -174,6 +167,8 @@ function normalizePaths(path: string | readonly string[] | undefined): readonly 
 
 async function loadFiles(
   fileSystem: IFileSystem,
+  platform: RuntimePlatform,
+  env: IRuntimeServices['env'],
   paths: readonly string[],
   optional: boolean,
   diagnostics: EnvProvenanceOptions | undefined,
@@ -200,12 +195,19 @@ async function loadFiles(
         cause: error,
       });
     }
-    for (const key of Object.keys(parsed)) {
-      fileKeys.add(key);
+    const keys = Object.keys(parsed);
+    const native =
+      platform === 'node' && keys.some((key) => Object.hasOwn(env, key))
+        ? nodeFileValues(content)
+        : undefined;
+    for (const key of keys) {
+      const inherited = Object.hasOwn(env, key) ? env[key] : undefined;
+      if (inherited === undefined || native?.get(key) === inherited) fileKeys.add(key);
+      else fileKeys.delete(key);
     }
     if (diagnostics !== undefined) {
       const sourceAlias = diagnostics.aliasByPath.get(path);
-      for (const key of Object.keys(parsed)) {
+      for (const key of keys) {
         if (!diagnostics.approvedKeys.has(key)) {
           continue;
         }
@@ -218,6 +220,24 @@ async function loadFiles(
     Object.assign(merged, parsed);
   }
   return merged;
+}
+
+/**
+ * Reads the validated file's entries as Node's `--env-file` does: without filling in references.
+ * Deno and Bun fill them in by rules of their own, and the environment value wins as it is.
+ */
+function nodeFileValues(content: string): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const line of content.split(/\r?\n/)) {
+    const entry = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (entry === null) continue;
+    const raw = entry[2]!;
+    const quoted = /^(['"`])/.exec(raw)?.[1];
+    const value =
+      quoted === undefined ? raw.split('#', 1)[0]!.trim() : raw.slice(1, raw.indexOf(quoted, 1));
+    values.set(entry[1]!, quoted === '"' ? value.replaceAll('\\n', '\n') : value);
+  }
+  return values;
 }
 
 /**

@@ -92,10 +92,10 @@ export function wiringSites(
   return sites;
 }
 
-/** Installed provider package names whose registration a config can check. */
+/** Installed providers whose presence calls for a registration check. */
 export function installedProviderPackages(installed: ReadonlySet<string>): readonly string[] {
   return [...PROVIDER_FACTORIES.keys()]
-    .filter((pkg) => installed.has(pkg))
+    .filter((pkg) => pkg !== 'cloudflare-plugin' && installed.has(pkg))
     .map((pkg) => `@setu-ts/${pkg}`)
     .sort();
 }
@@ -222,6 +222,8 @@ export function duplicatePluginFindings(ast: ConfigAst): Finding[] {
  * provider, plus every provider `setu add` prints a registration for because it
  * needs options (`CONFIGURED_PROVIDERS`), which an installed package left
  * unregistered is just as likely to be.
+ * A Worker can use the application runner alone, so `cloudflare-plugin` is
+ * reported only when the config imports `CloudflarePlugin`.
  * Registration elsewhere can be silenced by id in the project's check config.
  * @since 0.13.0
  */
@@ -238,6 +240,7 @@ export function unregisteredPluginFindings(
     if (!installed.has(pkg) || ast.starterOwnedPackages.has(pkg)) continue;
     const calls = pluginCalls(ast, pkg, symbol);
     if (calls.length === 0) {
+      if (pkg === 'cloudflare-plugin' && !ast.imports.has(symbol)) continue;
       // Preserve the legacy direct-name rule for snippets without an import.
       if (!ast.calls.has(symbol)) findings.push({ kind: 'plugin-unregistered', pkg, symbol });
     } else if (calls.every((call) => call.discarded)) {

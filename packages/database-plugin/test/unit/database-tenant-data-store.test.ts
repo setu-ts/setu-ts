@@ -494,6 +494,32 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     expect(repo().calls).toHaveLength(1);
   });
 
+  it('find refuses a filter that is not a plain object of fields', async () => {
+    // The plain repository refuses these with a 400 before the query is
+    // built; the tenant store must answer the same refusal, not spread a
+    // `Date`, a `Map` or a number into "every row of the tenant" or trip over
+    // `null` as a 500.
+    const { store, repo } = storeWith();
+    for (const filter of [
+      null,
+      undefined,
+      5,
+      'name',
+      new Date(0),
+      new Map([['name', 'alpha']]),
+      ['alpha'],
+    ] as unknown as Readonly<Record<string, unknown>>[]) {
+      const refusal: unknown = await store.find('a', 'Patient', filter).catch((e: unknown) => e);
+      expect(refusal).toBeInstanceOf(InvalidQueryError);
+      expect(httpStatusHintOf(refusal)).toMatchObject({ status: 400, title: 'Bad Request' });
+      expect((refusal as Error).message).toContain('plain object of field names');
+    }
+    expect(repo().calls).toEqual([]); // nothing reached the backend
+    // Control: a plain equality filter still reads the tenant's own rows.
+    const rows = await store.find('a', 'Patient', { name: 'alpha' });
+    expect(rows).toEqual([{ id: '1', name: 'alpha', tenant_id: 'a' }]);
+  });
+
   it('addresses an entity whose primary key is not `id` (findById, update, delete)', async () => {
     // A repository keyed by `user_id`, the shape a Mongo `primaryKey: 'user_id'`
     // mapping has. A bridge that wrote `where: { id }` answered not-found for

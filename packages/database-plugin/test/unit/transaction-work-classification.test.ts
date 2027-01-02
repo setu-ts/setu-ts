@@ -2,13 +2,7 @@ import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { ErrorResponse } from '@azure/cosmos';
-import {
-  httpStatusHintOf,
-  retryHintOf,
-  withHttpStatusHint,
-  withRetryHint,
-  toBackendFault,
-} from '@setu-ts/common';
+import { httpStatusHintOf, retryHintOf, withHttpStatusHint, withRetryHint } from '@setu-ts/common';
 import type { IDatabaseAdapter, IDataSource } from '@setu-ts/common';
 import type { DatabaseAdapterType } from '../../src/interfaces/index.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
@@ -395,6 +389,24 @@ describe('transaction work classification', () => {
       expect(httpStatusHintOf(thrown)?.status).toBe(status);
     });
   }
+  it.each(['EHOSTUNREACH', 'ENETUNREACH'])(
+    'distinguishes %s during a commit from failure to connect',
+    async (code) => {
+      for (const syscall of ['read', 'write', 'connect']) {
+        const thrown: unknown = await service({ code, syscall })
+          .transaction(() => Promise.resolve())
+          .catch((value: unknown) => value);
+        if (syscall === 'connect') {
+          expect(thrown).toBeInstanceOf(DatabaseUnavailableError);
+          expect(httpStatusHintOf(thrown)?.status).toBe(503);
+        } else {
+          expect(thrown).toBeInstanceOf(DatabaseTimeoutError);
+          expect(thrown).toMatchObject({ reason: 'unconfirmed' });
+          expect(httpStatusHintOf(thrown)?.status).toBe(504);
+        }
+      }
+    },
+  );
   it.each(['08006', '08007'])(
     'a commit that fails with SQLSTATE %s gives the same unconfirmed timeout as a statement',
     async (code) => {
@@ -628,8 +640,8 @@ it('keeps the socket stage on a scrubbed commit failure', async () => {
   const failure = await service(outer)
     .transaction(() => Promise.resolve())
     .catch((error: unknown) => error);
-  expect(failure).toHaveProperty('cause.syscall', 'write');
-  expect(httpStatusHintOf(toBackendFault(failure, 'database'))?.status).toBe(504);
+  expect(failure).toHaveProperty('cause.cause.syscall', 'write');
+  expect(httpStatusHintOf(failure)?.status).toBe(504);
 });
 
 it('keeps a non-enumerable socket stage when a frozen commit error needs a new cause', async () => {
@@ -641,8 +653,8 @@ it('keeps a non-enumerable socket stage when a frozen commit error needs a new c
     .transaction(() => Promise.resolve())
     .catch((error: unknown) => error);
   expect(failure).not.toBe(original);
-  expect(failure).toHaveProperty('syscall', 'read');
-  expect(httpStatusHintOf(toBackendFault(failure, 'database'))?.status).toBe(504);
+  expect(failure).toHaveProperty('cause.syscall', 'read');
+  expect(httpStatusHintOf(failure)?.status).toBe(504);
 });
 
 it.each([DatabaseUnavailableError, DatabaseTimeoutError])(

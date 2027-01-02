@@ -46,6 +46,13 @@ const redactor: IRedactionService = {
   redactRecord: (record) => ({ ...record, token: '[redacted]' }),
 };
 
+const throwingRedactor: IRedactionService = {
+  redactValue: (_p, value) => value,
+  redactRecord: () => {
+    throw new Error('redactor failed');
+  },
+};
+
 describe('record codec — store limit and redaction (M109a §3.10)', () => {
   it('returns a status-only record when the serialized record exceeds the store limit', () => {
     const encoded = encodeHttpRecord(snapshot('a'.repeat(500)), resolved(), 20);
@@ -86,6 +93,22 @@ describe('record codec — store limit and redaction (M109a §3.10)', () => {
         undefined,
       ).omitted,
     ).toBe('redaction');
+  });
+
+  it('records status-only when the redactor throws', () => {
+    const headers = new Headers({ 'content-type': 'application/json' });
+    const encoded = encodeHttpRecord(
+      snapshot(JSON.stringify({ card: 4242 }), 201, headers),
+      resolved({ redaction: throwingRedactor }),
+      undefined,
+    );
+    expect(encoded.omitted).toBe('redaction-failed');
+    expect(JSON.parse(encoded.record)).toEqual({ v: 1, s: 201, h: [], b: null, o: true });
+    const decoded = decodeHttpRecord(encoded.record, resolved());
+    if (decoded instanceof IdempotencyRecordError) throw decoded;
+    expect(decoded.status).toBe(201);
+    expect(decoded.body).toBeNull();
+    expect(decoded.bodyOmitted).toBe(true);
   });
 
   it('round-trips a binary body', () => {

@@ -355,7 +355,7 @@ export async function runAddSignIn(
   if (usersTable?.read === false) {
     deps.error(
       `Cannot read ${escapeName(usersTable.path)} to look for a users table, so nothing was ` +
-        'written. Correct the file, then run the command again.',
+        'written. Correct its syntax, or move its tables to a file of their own, then run the command again.',
     );
     return EXIT_ERROR;
   }

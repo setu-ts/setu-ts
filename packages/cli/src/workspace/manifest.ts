@@ -21,6 +21,7 @@ import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 import { isWorkspaceRuntime } from './runtime-profile.ts';
 import { DEFAULT_BROKER, getBroker, type BrokerName } from './transport.ts';
+import { isPlainAddress } from './broker-address.ts';
 
 /** The workspace manifest's filename, at the workspace root. */
 export const WORKSPACE_MANIFEST = 'setu.workspace.json';
@@ -1146,6 +1147,31 @@ function addressable(broker: string): boolean {
 }
 
 /**
+ * Refuses a stored broker address carrying a user, password or query. The
+ * address is written to committed files, so only a plain address may be read
+ * back; the refusal never repeats the address.
+ *
+ * @param field - The manifest field that holds the address
+ * @param broker - A known, addressable broker name
+ * @param url - The stored address
+ * @returns The refused result, or `undefined` when the address is plain
+ */
+function credentialedAddressRefusal(
+  field: 'brokerUrl' | 'transportUrl',
+  broker: string,
+  url: string,
+): { readonly ok: false; readonly problem: WorkspaceManifestProblem } | undefined {
+  const variable = getBroker(broker)?.connection?.variable;
+  if (variable === undefined) return undefined;
+  if (isPlainAddress(url)) return undefined;
+  return malformed(
+    field,
+    `may hold only a scheme, host, port and path, because Git keeps the file. ` +
+      `Remove it from setu.workspace.json, and set ${variable} in each member's .env and in your secret store`,
+  );
+}
+
+/**
  * The refusal of a manifest whose field has the wrong type or value.
  *
  * @param field - The field, as a path in the file
@@ -1207,6 +1233,10 @@ function readBus(record: Record<string, unknown>, version: number): BusRead {
     }
     if (url !== undefined && !addressable(transport))
       return malformed('transportUrl', `cannot be set for ${transport}`);
+    if (url !== undefined) {
+      const refusal = credentialedAddressRefusal('transportUrl', transport, url);
+      if (refusal !== undefined) return refusal;
+    }
     return {
       ok: true,
       broker: transport as BrokerName,
@@ -1225,6 +1255,10 @@ function readBus(record: Record<string, unknown>, version: number): BusRead {
     return malformed('brokerUrl', 'must be a string');
   if (url !== undefined && !addressable(broker))
     return malformed('brokerUrl', `cannot be set for the ${broker} broker`);
+  if (url !== undefined) {
+    const refusal = credentialedAddressRefusal('brokerUrl', broker, url);
+    if (refusal !== undefined) return refusal;
+  }
   return {
     ok: true,
     broker: broker as BrokerName,

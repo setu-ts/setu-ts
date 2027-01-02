@@ -275,3 +275,23 @@ describe('options and snapshot parsing', () => {
     expect(parseSnapshot(JSON.stringify({ ...base, life: 'forever' }))).toBeNull();
   });
 });
+
+it('tells the store which writes only extend the lifetime', async () => {
+  const given: unknown[] = [];
+  class WatchedStore extends RecordingStore {
+    override write(id: string, data: SessionData, ttlMs: number, options?: unknown): Promise<void> {
+      given.push(options);
+      return super.write(id, data, ttlMs);
+    }
+  }
+  const { service, clock } = await build({ store: new WatchedStore(), rolling: true });
+  const cookie = (await signIn(service)).split(';')[0]!;
+  clock.advance(1_000);
+  const read = makeContext({ headers: { cookie } });
+  await service.commit(read.ctx, await service.load(read.ctx));
+  const change = makeContext({ headers: { cookie } });
+  const session = await service.load(change.ctx);
+  session.set('cart', 1);
+  await service.commit(change.ctx, session);
+  expect(given).toEqual([undefined, { refreshOnly: true }, undefined]);
+});

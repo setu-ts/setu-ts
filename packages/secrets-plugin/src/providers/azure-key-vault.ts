@@ -72,8 +72,8 @@ export interface AzureKeyVaultProviderOptions {
   disableChallengeResourceVerification?: boolean | undefined;
   /**
    * Bound on each Key Vault call, in milliseconds, including the SDK's own
-   * retries. A call that fails on the network, gets a `5xx`, or does not
-   * answer in time rejects with `SecretProviderUnavailableError` (`503`). `0`
+   * retries. A call that fails on the network, gets a `5xx` or `429`, or does
+   * not answer in time rejects with `SecretProviderUnavailableError` (`503`). `0`
    * disables the bound; anything outside `0`–`2147483647` throws `RangeError`
    * at construction.
    *

@@ -2188,8 +2188,13 @@ try {
         await expect(nodeFs.stat(`${project}/deno.json`)).rejects.toMatchObject({ code: 'ENOENT' });
         // This synthetic boot-logic probe runs on Deno with a stub platform sink,
         // independently of the workerd-backed bundle/install proofs. Its private
-        // config belongs to the probe: Workers scaffolds no longer emit one.
-        await nodeFs.writeFile(`${project}/deno.json`, '{}\n');
+        // config belongs to the probe: Workers scaffolds no longer emit one. The
+        // entry imports `cloudflare-plugin`, which must be this repository's copy.
+        await nodeFs.writeFile(
+          `${project}/deno.json`,
+          `${JSON.stringify({ imports: { '@setu-ts/cloudflare-plugin': 'workspace' } })}\n`,
+        );
+        await useWorkspacePackages(project);
 
         // A config whose FIRST construction fails with an error carrying a path
         // marker — under the old memoisation both requests would replay this

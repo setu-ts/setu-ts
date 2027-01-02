@@ -10,6 +10,7 @@
  * @since 0.15.0
  */
 
+import { withHttpStatusHint } from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /** The largest key a KV namespace accepts, in UTF-8 bytes, prefix included. */
@@ -25,9 +26,13 @@ export const KV_MAX_KEY_BYTES = 512;
  */
 export function assertKvKeyBytes(key: string): void {
   if (new TextEncoder().encode(key).byteLength > KV_MAX_KEY_BYTES) {
-    throw new CloudflareUnsupportedError(
-      `the key is longer than the ${KV_MAX_KEY_BYTES} bytes of UTF-8 a KV key takes, ` +
-        'prefix included. Shorten the key or the configured prefix.',
-    );
+    const detail =
+      `The key exceeds the ${KV_MAX_KEY_BYTES} bytes of UTF-8 a KV key takes, ` +
+      'prefix included. Shorten the key or the configured prefix.';
+    throw withHttpStatusHint(new CloudflareUnsupportedError(detail), {
+      status: 400,
+      title: 'Bad Request',
+      detail,
+    });
   }
 }

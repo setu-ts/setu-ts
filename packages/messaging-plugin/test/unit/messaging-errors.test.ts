@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 import {
   CloudBrokerUnavailableError,
   IntegrationEventRejectedError,
@@ -52,6 +53,11 @@ describe('messaging errors', () => {
     expect(err.message).toContain('messaging.replies');
     expect(err.message).toContain('Manage');
     expect(err).toBeInstanceOf(Error);
+  });
+
+  it('answers 503 for a reply inbox that could not be opened', () => {
+    const error = new ReplyInboxUnavailableError('messaging.replies');
+    expect(httpStatusHintOf(error)).toMatchObject({ status: 503, title: 'Service Unavailable' });
   });
 
   it('IntegrationEventRejectedError carries its structured fields and is an Error', () => {

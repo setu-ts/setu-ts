@@ -207,6 +207,11 @@ redirect to another address throws an `HttpClientError` with the redirect's stat
 address directly. In a browser every redirect of such a request does, because the page cannot see
 its address; the status is then `0`.
 
+A value in `headers` of `createClient` or `createSseClient` is sent again when the server redirects
+to another origin: `fetch` removes `Authorization` there, but not a header of your own such as
+`X-API-Key`. For a key, use the interceptor instead. For SSE, pass a `fetch` that uses
+`redirect: 'error'`.
+
 ## Resilience
 
 ### Retry
@@ -572,7 +577,8 @@ publish or format it has nowhere to go.
   the same rule.
 - Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
 - A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
-  sends nothing.
+  sends nothing. A comma inside a joined value looks like a separator, so let the name repeat
+  (`explode: true`) for such values.
 - `$ref`s to shared parameters, request bodies and responses are read.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
@@ -669,6 +675,15 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `HttpClientError`        | Non-2xx HTTP response (carries `status`, `headers`, `body`) |
 | `ClientCircuitOpenError` | Circuit breaker is open for the request origin              |
 | `OpenApiCodegenError`    | Invalid OpenAPI document during code generation             |
+
+With `errorHandler()`, an uncaught SDK deadline or a lost connection after sending answers 504. A
+connection the transport reports as refused or never made answers 503. Some transports, including
+browser fetch, give no connection stage for a failed request. An unclassified failure keeps its
+usual 500 response.
+
+A plain `fetch` with `AbortSignal.timeout()` still answers 500 if the timeout escapes the route
+through `errorHandler()`. To answer 504, give the error a status as
+[the exceptions package shows](https://github.com/setu-ts/setu-ts/blob/main/packages/exceptions/README.md#options).
 
 ## Public Surface
 
@@ -781,7 +796,11 @@ becomes `closed`. Create a new client to connect again.
 
 - `createSseClient` stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is
   not `text/event-stream`. Network errors, `5xx`, `408` and `429` connect again.
-- `createRealtimeClient` stops after close code `1008` or `4401`. Every other close connects again.
+- `createRealtimeClient` stops after close code `1008`. Every other close connects again.
+
+A handshake refused by a guard (401, 403, 503) is tried again, because the platform does not tell
+the client the status. To stop the client, accept the connection and close it with code 1008, or set
+`maxAttempts`.
 
 For a token that expires, pass a function. It runs before every connection and may be asynchronous;
 one that fails counts as a failed connection.

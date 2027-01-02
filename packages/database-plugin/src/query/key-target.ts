@@ -14,6 +14,7 @@
  * @module
  */
 import type { EntityKey } from '@setu-ts/common';
+import { InvalidQueryError } from '../errors.ts';
 import { checkKeyValue } from './query-input.ts';
 
 /**
@@ -62,7 +63,10 @@ export function resolveKeyColumns(primaryKey: string | readonly string[]): reado
  * @param columns - The resolved target columns from {@linkcode resolveKeyColumns}
  * @param operation - The repository operation being performed (for the error message)
  * @returns The key values in column order
- * @throws {Error} When the key shape does not match the target
+ * @throws {InvalidQueryError} When the key shape does not match the target —
+ *   a scalar against a multi-column target, or a record missing any key
+ *   column. These are caller faults a request body can carry (an object that
+ *   is not a key), answered 400 like the other wrong keys
  * @throws {InvalidQueryError} When a record member is not a plain value
  * @since 0.2.0
  */
@@ -73,7 +77,7 @@ export function keyValues(
 ): readonly (string | number)[] {
   if (typeof id === 'string' || typeof id === 'number') {
     if (columns.length > 1) {
-      throw new Error(
+      throw new InvalidQueryError(
         `Database ${operation}: entity key must be a composite record for ` +
           `multi-column target ${columns.join(', ')}, got scalar '${String(id)}'.`,
       );
@@ -86,7 +90,7 @@ export function keyValues(
   for (const column of columns) {
     const value = id[column];
     if (value === undefined) {
-      throw new Error(
+      throw new InvalidQueryError(
         `Database ${operation}: composite key is missing required column '${column}'.`,
       );
     }

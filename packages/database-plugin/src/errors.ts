@@ -39,11 +39,11 @@ import { describeValueKind, withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
 /**
- * An isolation level as a refusal shows it: text as given, any other value by
- * its kind only.
+ * An isolation level as a refusal shows it: short text on one line, any other value by its kind
+ * only.
  */
 function shownLevel(level: unknown): string {
-  return typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+  return typeof level === 'string' ? renderDiagnosticName(level) : describeValueKind(level);
 }
 
 /** Portable refusal, shared with D1. @since 0.11.0 */
@@ -72,11 +72,12 @@ export class UnsupportedIsolationLevelError extends Error {
     readonly adapter: string,
     readonly level: string,
   ) {
-    const shown = shownLevel(level);
-    super(`The '${adapter}' database adapter does not support ${shown} transaction isolation.`);
+    super(
+      `The '${adapter}' database adapter does not support ${shownLevel(level)} transaction isolation.`,
+    );
     withHttpStatusHint(this, {
       ...NOT_IMPLEMENTED,
-      detail: `Transaction isolation ${shown} is not supported by the '${adapter}' database adapter.`,
+      detail: `The requested transaction isolation is not supported by the '${adapter}' database adapter.`,
     });
   }
 }
@@ -295,7 +296,7 @@ export class OuterWriteInTransactionError extends Error {
  * than a masked `500`.
  *
  * This class is shared by two kinds of refusal, which is why the brand is not
- * unconditional (M89b code review, Qodo finding 3). A caller-caused refusal
+ * unconditional. A caller-caused refusal
  * describes the query or payload the application just sent — its sort, its
  * pagination capability, its key, a value the backend cannot represent — and `501` is honest:
  * the backend does not implement what was asked for, permanently.
@@ -324,7 +325,7 @@ export class OuterWriteInTransactionError extends Error {
  */
 /**
  * The caller-input refusal of a conditional write, answered `400` rather than
- * the `501` of an unsupported query shape (M128 audit L2).
+ * the `501` of an unsupported query shape.
  */
 const WRITE_PRECONDITION = 'write-precondition';
 
@@ -414,12 +415,12 @@ export class UnsupportedFilterOperatorError extends Error {
 
 /**
  * Thrown by {@linkcode MongoAdapter.rawQuery} — MongoDB has no SQL, so a raw
- * query is refused by name rather than emulated (the silent-divergence defect
- * M70j closed). The error names the adapter and points at the injected client
- * for native commands.
+ * query is refused by name rather than emulated. The error names the adapter
+ * and points at the injected client for native commands.
  *
  * It rejects, never throws synchronously — a synchronous throw from a
- * `Promise`-typed method is the M52b/M52c/M70j defect class.
+ * `Promise`-typed method reads as a resolution the caller cannot tell from a
+ * refusal.
  *
  * @example
  * ```typescript
@@ -511,7 +512,7 @@ export class UnsupportedMigrationError extends Error {
  * The feature `'write-precondition'` is the one caller-INPUT refusal (an
  * invalid conditional-write predicate or payload, an expected version that is
  * not a non-negative safe integer, a tenant-scoped precondition naming the
- * tenant column): it answers `400 Bad Request` with a fixed detail (M128),
+ * tenant column): it answers `400 Bad Request` with a fixed detail,
  * since the input usually comes from the request — a version read from a
  * query string, say.
  *
@@ -917,7 +918,7 @@ export class DatabaseTimeoutError extends Error {
 /**
  * Thrown by {@linkcode updateVersioned} and {@linkcode deleteVersioned} when
  * the record exists but its version no longer matches the one the caller
- * read: another write changed it in between (M128). Nothing was written.
+ * read: another write changed it in between. Nothing was written.
  *
  * The condition reaches the client as `409 Conflict`. The served `detail` is
  * a fixed sentence; the entity, when the caller named it, is on

@@ -23,6 +23,7 @@ import {
   CAPABILITIES,
   createCachedProbe,
   createCapabilityToken,
+  describeError,
   guardLogger,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
@@ -69,6 +70,7 @@ import {
   isSaturated,
   probeHitAcquireTimeout,
   QueryProgressTracker,
+  readLastProbeError,
   readPoolCapacity,
   hasUncountedQueries,
   readQueryProgress,
@@ -496,21 +498,54 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // `isHealthy?()`; the mapping gives "an answerable probe that did not
       // answer" `degraded` — never `up`, which is the claim that put a
       // dead-database pod back in rotation.
-      const reachabilityProbe = createCachedProbe<boolean | undefined>({
-        probe: () => {
-          clearQueuedCallers(adapter);
-          return service.reachability();
-        },
-        fallback: undefined,
-        ttlMs: PROBE_TTL_MS,
-        timeoutMs: PROBE_TIMEOUT_MS,
-        ...resolveProbeTiming(ctx.runtime),
-      });
+      //
+      // A probe that the adapter SKIPPED because of a full pool answered
+      // nothing, and that must not stay cached after the pool has drained. So
+      // the next check starts a new cached probe.
+      let skipped = false;
+      const newProbe = (): (() => Promise<boolean | undefined>) =>
+        createCachedProbe<boolean | undefined>({
+          probe: async () => {
+            clearQueuedCallers(adapter);
+            const capacity = readPoolCapacity(adapter);
+            const answer = await service.reachability();
+            skipped = answer === undefined && capacity !== undefined && isSaturated(capacity);
+            return answer;
+          },
+          fallback: undefined,
+          ttlMs: PROBE_TTL_MS,
+          timeoutMs: PROBE_TIMEOUT_MS,
+          ...resolveProbeTiming(ctx.runtime),
+        });
+      let cachedProbe = newProbe();
+      const reachabilityProbe = (): Promise<boolean | undefined> => {
+        if (skipped) {
+          skipped = false;
+          cachedProbe = newProbe();
+        }
+        return cachedProbe();
+      };
 
       // M101a review fix: a saturated pool reads `up` only while queries are
       // still completing, so a hung database behind a full pool — which shows
       // the same `idle === 0 && waiting > 0` — reads `degraded`.
       const progress = new QueryProgressTracker();
+
+      // One line per outage says why the check fails; the report does not.
+      let failureLogged = false;
+      const noteProbeState = (down: boolean): void => {
+        if (!down) failureLogged = false;
+        if (!down || failureLogged) return;
+        const failure = readLastProbeError(adapter);
+        if (failure === undefined) return;
+        failureLogged = true;
+        logger?.warn('database health check failed', {
+          check: token,
+          adapter: adapterType,
+          name: connectionName,
+          error: describeError(failure),
+        });
+      };
 
       const indicator = async (): Promise<HealthCheckResult> => {
         progress.observe(readQueryProgress(adapter), ctx.runtime.hrtime());
@@ -544,6 +579,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           if (service.isClosed) {
             return { status: 'down', data };
           }
+          noteProbeState(!healthy);
           return { status: healthy ? 'up' : 'down', data };
         }
         // The LIFECYCLE read still gates the probe. It is free — it reaches
@@ -554,6 +590,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         // the gate belongs here where it holds for every adapter.
         const healthy = await probe();
         if (!healthy) {
+          noteProbeState(true);
           return { status: 'down', data: { ...data, reachable: false } };
         }
         const reachable = await reachabilityProbe();
@@ -561,6 +598,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           return { status: 'down', data };
         }
         if (reachable === false) {
+          noteProbeState(true);
           return { status: 'down', data: { ...data, reachable: false } };
         }
         if (reachable === undefined) {
@@ -606,6 +644,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // `degraded`, and `/ready` fails with it (`degraded` is not 'up').
           return { status: 'degraded', data: { ...data, reachable: 'unknown' } };
         }
+        noteProbeState(false);
         return { status: 'up', data: { ...data, reachable: true } };
       };
       const readiness =

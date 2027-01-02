@@ -28,21 +28,27 @@ export function maskAttribute<T>(value: T): T {
  * An error as a span records it: the same error when nothing had to be hidden,
  * else a copy of what the exception event carries.
  *
+ * A numeric `code` (a gRPC status) is dropped: the OpenTelemetry SDK takes
+ * `exception.code` as `exception.type` when it exists, so a gRPC error would
+ * be recorded as `5` instead of its name. A text code (`ECONNREFUSED`) stays,
+ * as it is the type the SDK records today.
+ *
  * @param error - The error
  * @returns The error to record
  * @internal
  */
 export function maskException(error: Error): Error {
   const { name, message, stack } = error;
+  const code = (error as { readonly code?: unknown }).code;
+  const numeric = typeof code === 'number';
   const maskedMessage = maskAttribute(message);
   const maskedStack = maskAttribute(stack);
-  if (maskedMessage === message && maskedStack === stack) return error;
+  if (maskedMessage === message && maskedStack === stack && !numeric) return error;
   const copy = new Error(maskedMessage);
   copy.name = name;
   if (maskedStack === undefined) delete copy.stack;
   else copy.stack = maskedStack;
-  const code = (error as { readonly code?: unknown }).code;
-  return code === undefined ? copy : Object.assign(copy, { code });
+  return numeric || code === undefined ? copy : Object.assign(copy, { code });
 }
 
 /** Masks each value of an attribute record in place. */

@@ -147,6 +147,49 @@ describe('setu types', () => {
     expect(h.err.join('\n')).toContain('pass `--config <module>`');
   });
 
+  it('boots with the declared Workers variables in the environment, the shell winning', async () => {
+    // A Workers project keeps its variables in wrangler.toml and .dev.vars, and
+    // this boot runs on Node, where the runtime reads the process environment.
+    const h = harness();
+    const fs = createFakeFs({
+      '/app/package.json': '{}',
+      '/app/wrangler.toml': '[vars]\nLEVEL = "info"\n',
+      '/app/.dev.vars': `JWT_SECRET=${'a'.repeat(32)}\n`,
+    });
+    let seen: Record<string, string | undefined> = {};
+    const loadApp = vi.fn(() => {
+      seen = {
+        jwt: process.env['JWT_SECRET'],
+        level: process.env['LEVEL'],
+        kept: process.env['SETU_TYPES_SHELL_VAR'],
+      };
+      return Promise.resolve({ createApp: h.createApp });
+    });
+    const had = {
+      jwt: process.env['JWT_SECRET'],
+      level: process.env['LEVEL'],
+      shell: process.env['SETU_TYPES_SHELL_VAR'],
+    };
+    process.env['SETU_TYPES_SHELL_VAR'] = 'from the shell';
+    delete process.env['JWT_SECRET'];
+    delete process.env['LEVEL'];
+    try {
+      expect(await h.run([], { fs, loadApp }), fs.read(OUTPUT)).toBe(0);
+    } finally {
+      for (const [name, value] of Object.entries({
+        JWT_SECRET: had.jwt,
+        LEVEL: had.level,
+        SETU_TYPES_SHELL_VAR: had.shell,
+      })) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect(seen['jwt']).toBe('a'.repeat(32));
+    expect(seen['level']).toBe('info');
+    expect(seen['kept']).toBe('from the shell');
+  });
+
   it('stops an application whose start fails, and writes nothing', async () => {
     const h = harness();
     h.start.mockRejectedValue(new Error('database unreachable'));

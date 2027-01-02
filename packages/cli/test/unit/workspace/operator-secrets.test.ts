@@ -38,6 +38,35 @@ describe('operator secrets', () => {
     },
   );
 
+  it.each([
+    ['/.env\n', true],
+    ['.env\n!.env\n', true],
+    [undefined, true],
+    ['.env\n.env.*\n!.env.example\n', false],
+    ['k8s/secrets/\n', false],
+    ['/k8s/secrets/\n', false],
+  ])('ignores the folder itself when the root .gitignore is %j: %s', async (rules, own) => {
+    const fs = createFakeFs({
+      '/ws/package.json': '{}',
+      ...(rules === undefined ? {} : { '/ws/.gitignore': rules }),
+    });
+    const plan = () => operatorSecretFiles(fs, '/ws', 'api', ['JWT_SECRET'], () => 'value');
+    const { files } = await plan();
+    expect(files.slice(1)).toEqual(
+      own
+        ? [
+            {
+              path: '/ws/k8s/secrets/.gitignore',
+              contents: '# Secret values stay out of Git.\n*\n!.gitignore\n',
+            },
+          ]
+        : [],
+    );
+    await fs.mkdir('/ws/k8s/secrets', { recursive: true });
+    await fs.writeFile('/ws/k8s/secrets/.gitignore', new TextEncoder().encode('mine'));
+    expect((await plan()).files).toHaveLength(1);
+  });
+
   it('keeps empty and exported keys, appending only the newly absent key', async () => {
     const path = '/ws/k8s/secrets/api/.env';
     const before = '# comment\nexport JWT_SECRET=\nSESSION_SECRET=operator-owned\n';

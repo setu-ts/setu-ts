@@ -25,6 +25,16 @@ import { HttpClientError, outboundRefusalReasonOf } from '../errors.ts';
 // JavaScript runtimes clamp larger setTimeout delays, commonly to 1 ms.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+/** Every field of a retry policy; the compiler refuses a missing one. */
+const RETRY_POLICY_FIELDS = {
+  limit: true,
+  delayMs: true,
+  backoff: true,
+  jitter: true,
+  maxDelayMs: true,
+  maxRetryAfterMs: true,
+} satisfies Record<keyof ClientRetryPolicy, true>;
+
 /**
  * Validate a retry policy and return a frozen shallow copy of it.
  *
@@ -48,6 +58,13 @@ export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientR
   if ('maxDelay' in Object(policy)) {
     throw new TypeError("sdk retry: 'maxDelay' was renamed to 'maxDelayMs'.");
   }
+  // Read each field once, by name: a spread would lose inherited fields and getters.
+  const given = policy;
+  policy = Object.fromEntries(
+    Object.keys(RETRY_POLICY_FIELDS)
+      .map((field) => [field, given[field as keyof ClientRetryPolicy]] as const)
+      .filter(([, value]) => value !== undefined),
+  ) as unknown as ClientRetryPolicy;
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {
     throw new Error('retry.limit must be a positive safe integer');
   }
@@ -100,7 +117,7 @@ export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientR
   if (policy.maxRetryAfterMs !== undefined && policy.maxRetryAfterMs > MAX_TIMER_DELAY_MS) {
     throw new Error('retry.maxRetryAfterMs exceeds the maximum timer delay');
   }
-  return Object.freeze({ ...policy });
+  return Object.freeze(policy);
 }
 
 // Idempotent/safe methods that may be automatically retried.

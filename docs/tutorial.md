@@ -288,7 +288,8 @@ usually holds a whole /64. The count is kept in this process.
 
 Behind a proxy, all clients would share one count. Before you deploy, add
 `ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.5'] }`, with your own proxy's address and
-not its whole network, to the `HttpSecurityPlugin` call in `setu.config.ts`.
+not its whole network, to the `HttpSecurityPlugin` call in `setu.config.ts`. The session cookie
+needs nothing for this: its `secure: true` default keeps `Secure` behind a proxy.
 [Behind a reverse proxy](./deployment.md#behind-a-reverse-proxy) explains these settings.
 
 ```typescript

@@ -112,6 +112,8 @@ interface PathParameterSpec {
    * parameter.
    */
   readonly wildcard?: 'rest' | 'segment';
+  /** True for a `:name?` segment: the route also answers without it. */
+  readonly optional?: boolean;
 }
 
 /** The OpenAPI template of a registered route pattern and its path parameters. */
@@ -142,7 +144,10 @@ function nextWildcardName(taken: Set<string>): string {
  * Converts a registered route pattern into the OpenAPI path template the
  * document carries, and names the path parameters it documents.
  *
- * A `:name` segment becomes `{name}`. A `*` segment becomes a path parameter
+ * A `:name` segment becomes `{name}`; a `:name?` segment becomes `{name}` too
+ * (OpenAPI path parameters are always required), marked `optional` so the
+ * parameter's description can say the route also answers without it.
+ * A `*` segment becomes a path parameter
  * instead of a literal star, because that is what the router matches: a `*` in
  * the last named segment matches THE REST OF THE PATH and documents
  * `{wildcard}` (a final `prefix*` documents `prefix{wildcard}`), while a `*`
@@ -170,8 +175,10 @@ function openApiPathOf(path: string): OpenApiPathTemplate {
   const template = segments
     .map((segment, index) => {
       if (segment.includes(':')) {
-        return segment.replace(PATH_PARAM_PATTERN, (_match, name: string) => {
-          parameters.push({ name });
+        const optional = /:[a-zA-Z_][a-zA-Z0-9_]*\?$/.test(segment);
+        const bare = optional ? segment.slice(0, -1) : segment;
+        return bare.replace(PATH_PARAM_PATTERN, (_match, name: string) => {
+          parameters.push(optional ? { name, optional: true } : { name });
           return `{${name}}`;
         });
       }
@@ -195,9 +202,10 @@ function openApiPathOf(path: string): OpenApiPathTemplate {
  * The shape of a registered route pattern with every `:name` parameter
  * replaced by one placeholder, so two patterns differing ONLY in their
  * parameter names (`/users/:id`, `/users/:userId`) share a shape and one
- * documented path item. Anything else keeps patterns apart: segment count, a
- * literal, a final parameter's `?`, and a `*` wildcard, whose shape is its own
- * segment so a wildcard route never merges with a `:name` one.
+ * documented path item. An optional marker (`/users/:id?`) does not keep
+ * patterns apart either: both document `/users/{id}`. Anything else keeps
+ * patterns apart: segment count, a literal, and a `*` wildcard, whose shape
+ * is its own segment so a wildcard route never merges with a `:name` one.
  *
  * @param path - The registered route pattern
  * @returns The name-insensitive shape key
@@ -207,10 +215,15 @@ function pathItemShape(path: string): string {
     .split('/')
     .map((segment) => {
       if (segment.includes('*')) return segment;
-      if (segment.startsWith(':')) return `\u0000${segment.endsWith('?') ? '?' : ''}`;
+      if (segment.startsWith(':')) return '\u0000';
       return segment;
     })
     .join('/');
+}
+
+/** How many segments of a route pattern are `:name` parameters. */
+function namedParts(path: string): number {
+  return path.split('/').filter((segment) => segment.startsWith(':')).length;
 }
 
 /**
@@ -1287,6 +1300,18 @@ export class OpenApiGenerator {
       // The first route of each documented path, by the path without its
       // parameter names: OpenAPI forbids two paths that differ only in those.
       const pathOwners = new Map<string, { readonly path: string; readonly registered: string }>();
+      // Two patterns can be documented as the same path: `/files/*` and
+      // `/files/:wildcard`, or a literal `/p/{x}` and `/p/:x`. The router
+      // answers with the one that has more `:name` parts, so that one is shown.
+      const answering = new Map<string, string>();
+      for (const route of routes) {
+        if (this.#isExcluded(route)) continue;
+        const key = `${route.method} ${this.#convertPath(route.path)}`;
+        const shown = answering.get(key);
+        if (shown === undefined || namedParts(route.path) > namedParts(shown)) {
+          answering.set(key, route.path);
+        }
+      }
       for (const route of routes) {
         // Excluded paths are dropped for every method registered on them. The
         // plugin's own `/docs` and `/openapi.json` arrive here pre-excluded, so
@@ -1319,14 +1344,28 @@ export class OpenApiGenerator {
               );
             }
           }
+          const shown = answering.get(`${route.method} ${openApiPath}`);
+          if (shown !== undefined && namedParts(shown) > namedParts(route.path)) {
+            this.#warn(
+              `${method.toUpperCase()} of the path ${JSON.stringify(openApiPath)} is documented by ` +
+                `the route ${JSON.stringify(shown)}, which answers it, so the ` +
+                `${method.toUpperCase()} operation of ${JSON.stringify(route.path)} is left out.`,
+            );
+            continue;
+          }
           const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
           // Another pattern can already be documented here: one that joined this
           // path, or `/files/:wildcard` beside `/files/*`. The first one stays.
           if (item[method] !== undefined) {
             this.#warn(
-              `${method.toUpperCase()} is already documented under the path ` +
-                `${JSON.stringify(openApiPath)}, so the ${method.toUpperCase()} operation of ` +
-                `${JSON.stringify(route.path)} is left out.`,
+              owner === undefined
+                ? `${method.toUpperCase()} is already documented under the path ` +
+                    `${JSON.stringify(openApiPath)}, so the ${method.toUpperCase()} operation of ` +
+                    `${JSON.stringify(route.path)} is left out.`
+                : `${method.toUpperCase()} is already documented under the path ` +
+                    `${JSON.stringify(openApiPath)} by the route ` +
+                    `${JSON.stringify(owner.registered)}, so the ${method.toUpperCase()} operation of ` +
+                    `${JSON.stringify(route.path)} is left out.`,
             );
             continue;
           }
@@ -1337,7 +1376,8 @@ export class OpenApiGenerator {
         // A later template differing only in parameter names joins the first
         // one. The method the first template already documents stays; the
         // warning names both templates and says what happened.
-        const item = paths[owner.template] as Record<string, OpenApiOperation>;
+        // The first template has no path item while its own route is left out.
+        const item = (paths[owner.template] ??= {}) as Record<string, OpenApiOperation>;
         if (item[method] !== undefined) {
           this.#warn(
             `The route templates ${JSON.stringify(owner.registered)} and ` +
@@ -2026,20 +2066,23 @@ export class OpenApiGenerator {
       const paramSchema = constrains(declared)
         ? declared
         : { ...defaultPathParamSchema(), ...declared };
+      let description =
+        spec.wildcard === undefined
+          ? undefined
+          : spec.wildcard === 'rest'
+            ? 'The rest of the path. It may contain slashes.'
+            : 'One path segment.';
+      if (spec.optional === true) {
+        const sentence = 'Optional: the route also answers without it.';
+        description = description === undefined ? sentence : `${description} ${sentence}`;
+      }
 
       parameters.push({
         name: spec.name,
         in: 'path',
         required: true,
         schema: paramSchema,
-        ...(spec.wildcard === undefined
-          ? {}
-          : {
-              description:
-                spec.wildcard === 'rest'
-                  ? 'The rest of the path. It may contain slashes.'
-                  : 'One path segment.',
-            }),
+        ...(description === undefined ? {} : { description }),
         ...(spec.wildcard === 'rest' ? { 'x-setu-wildcard': true } : {}),
       });
     }

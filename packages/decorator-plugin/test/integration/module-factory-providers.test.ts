@@ -26,6 +26,75 @@ beforeEach(() => {
   metadataStore.clear();
 });
 
+describe.each([false, true])('module provider tokens with a container: %s', (withContainer) => {
+  const context = () =>
+    createFakeContext(
+      withContainer
+        ? { container: new DiContainer({ defaultScope: 'singleton', autoRegister: false }) }
+        : {},
+    );
+  const first = {
+    provide: 'shared',
+    useFactory: function firstFactory() {
+      return {};
+    },
+  };
+  const second = {
+    provide: 'shared',
+    useFactory: function secondFactory() {
+      return {};
+    },
+  };
+
+  function modules() {
+    @Injectable({ token: 'shared' })
+    class ListedService {}
+
+    @Module({ providers: [first] })
+    class FirstModule {}
+    @Module({ providers: [first] })
+    class ReusingModule {}
+    @Module({ providers: [second] })
+    class SecondModule {}
+    @Module({ providers: [ListedService] })
+    class ServiceModule {}
+
+    return { FirstModule, ReusingModule, SecondModule, ServiceModule };
+  }
+
+  it('refuses distinct factories under one token', async () => {
+    const { FirstModule, SecondModule } = modules();
+    await expect(
+      DecoratorPlugin({ modules: [FirstModule, SecondModule] }).register(context().ctx),
+    ).rejects.toThrow(/token 'shared': the factory firstFactory and the factory secondFactory/);
+  });
+
+  it('refuses a class and factory under one token', async () => {
+    const { FirstModule, ServiceModule } = modules();
+    await expect(
+      DecoratorPlugin({ modules: [FirstModule, ServiceModule] }).register(context().ctx),
+    ).rejects.toThrow(/token 'shared': ListedService and the factory firstFactory/);
+  });
+
+  it('names inline factories by what they are', async () => {
+    @Module({
+      providers: [
+        { provide: 'shared', useFactory: () => ({}) },
+        { provide: 'shared', useFactory: () => ({}) },
+      ],
+    })
+    class InlineModule {}
+    await expect(
+      DecoratorPlugin({ modules: [InlineModule] }).register(context().ctx),
+    ).rejects.toThrow("token 'shared': a factory and a factory.");
+  });
+
+  it('accepts the same factory entry reached through two modules', async () => {
+    const { FirstModule, ReusingModule } = modules();
+    await DecoratorPlugin({ modules: [FirstModule, ReusingModule] }).register(context().ctx);
+  });
+});
+
 describe('@Module factory providers with a DI container', () => {
   it('registers the entry under its token, and a class injects it', async () => {
     let built = 0;

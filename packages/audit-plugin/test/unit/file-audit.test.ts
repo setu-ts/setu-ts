@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { FileAuditStorage } from '../../src/storage/file-audit.ts';
 import type { IFileSystem } from '@setu-ts/common';
+import type { StoredAuditEntry } from '../../src/index.ts';
 
 describe('FileAuditStorage', () => {
   function makeFakeFs(files: Record<string, string>): IFileSystem {
@@ -49,6 +50,15 @@ describe('FileAuditStorage', () => {
     const lines = content!.split('\n').filter((l) => l.trim().length > 0);
     expect(lines.length).toBe(1);
     expect(JSON.parse(lines[0]).id).toBe('1');
+  });
+
+  it('reads back an entry given with a field it does not store', async () => {
+    const storage = new FileAuditStorage({ fs: makeFakeFs({}) });
+    const entry = { id: '1', timestamp: 100, action: 'a', resource: 'r', result: 'success' };
+    await storage.append({ ...entry, traceId: 't' } as unknown as StoredAuditEntry);
+    const [read] = await storage.query({});
+    expect(read).toMatchObject(entry);
+    expect(read).not.toHaveProperty('traceId');
   });
 
   it('multiple appends accumulate lines', async () => {
@@ -460,5 +470,97 @@ describe('FileAuditStorage', () => {
     const lines = content!.split('\n').filter((l) => l.trim().length > 0);
     expect(lines.length).toBe(1);
     expect(JSON.parse(lines[0]).id).toBe('B');
+  });
+
+  describe('a stored line the reader refuses', () => {
+    /** Reads one stored line back through the storage. */
+    function readStoredLine(line: string): Promise<StoredAuditEntry[]> {
+      const files: Record<string, string> = { '/audit.log': `${line}\n` };
+      const storage = new FileAuditStorage({ fs: makeFakeFs(files), path: '/audit.log' });
+      return storage.query();
+    }
+
+    // No object, a truncated one, an unquoted key, a missing colon, an open
+    // string, text after the object, a repeated or nested repeated field.
+    const REFUSED = [
+      'not json at all',
+      '[1,2]',
+      '{',
+      "{'a':1}",
+      '{"a" 1}',
+      '{"action":"pay',
+      '{"a":1} x',
+      '{"action":"a","action":"b"}',
+      '{"after":{"total":1,"total":2}}',
+    ];
+
+    it('reports an unreadable entry instead of the line', async () => {
+      for (const line of REFUSED) {
+        const entries = await readStoredLine(line);
+        expect(entries, line).toEqual([
+          {
+            id: '',
+            timestamp: 0,
+            action: 'unreadable',
+            resource: 'unreadable',
+            resourceId: undefined,
+            userId: undefined,
+            result: 'failure',
+            before: undefined,
+            after: undefined,
+            metadata: undefined,
+            integrity: { keyId: '', mac: '' },
+          },
+        ]);
+      }
+    });
+
+    it('keeps an unreadable entry in a filtered and limited read', async () => {
+      const first = { action: 'pay', resource: 'order', result: 'success', id: 'a', timestamp: 1 };
+      const last = { action: 'pay', resource: 'order', result: 'success', id: 'c', timestamp: 3 };
+      const files: Record<string, string> = {
+        '/audit.log': `${JSON.stringify(first)}\nnot json at all\n${JSON.stringify(last)}\n`,
+      };
+      const storage = new FileAuditStorage({ fs: makeFakeFs(files), path: '/audit.log' });
+      const filtered = await storage.query({ resource: 'order' });
+      expect(filtered.map((entry) => entry.id)).toEqual(['a', '', 'c']);
+      const limited = await storage.query({ limit: 1 });
+      expect(limited.map((entry) => entry.id)).toEqual(['', 'c']);
+    });
+
+    it('reads an empty object line as an empty record', async () => {
+      expect(await readStoredLine('{}')).toEqual([{}]);
+    });
+
+    it('reads back every value the writer can store', async () => {
+      const after = {
+        10: 'b',
+        2: 'a',
+        é: '\u2028\ud800',
+        n: [-0, 1e21, 1.5e-7, null, true],
+        d: {},
+      };
+      const line = JSON.stringify({ action: 'a', resource: 'r', result: 'success', after });
+      expect(await readStoredLine(line)).toEqual([JSON.parse(line)]);
+    });
+
+    it('reads a line whose string holds escaped quotes with the value intact', async () => {
+      const entries = await readStoredLine('{"metadata":{"note":"say \\"hi\\""}}');
+      expect(entries).toEqual([{ metadata: { note: 'say "hi"' } }]);
+    });
+  });
+
+  it('isHealthy answers true for a bare filename without looking at the filesystem', async () => {
+    let stats = 0;
+    const fs: IFileSystem = {
+      ...makeFakeFs({}),
+      stat: () => {
+        stats++;
+        return Promise.resolve({ isFile: true, isDirectory: true, size: 0 });
+      },
+    };
+    const storage = new FileAuditStorage({ fs, path: 'audit.log' });
+    expect(await storage.isHealthy()).toBe(true);
+    expect(stats).toBe(0);
   });
 });

@@ -155,7 +155,8 @@ export class AccountFlowsService implements IAccountFlows {
     }
     // Detached, so a known and an unknown address answer alike and at once: the lookup starts on a
     // later task, so even a directory doing synchronous work before its promise cannot delay the
-    // answer. The failure names its stage only: an error's own text may carry the address.
+    // answer. A failed lookup logs its stage only. A failed send adds the error's name and code,
+    // never its text: a mailer's error can repeat the address, the token or the link.
     let stage: 'lookup' | 'send' = 'lookup';
     const job: Promise<void> = new Promise<void>((resolve) => {
       this.#deps.runtime.setTimeout(resolve, 0);
@@ -175,9 +176,13 @@ export class AccountFlowsService implements IAccountFlows {
               // carry the token.
               error instanceof AccountFlowConfigurationError
               ? this.#warn(REFUSED_RESET_LINK, { stage: 'configuration' })
-              : this.#warn('password reset delivery failed', { stage }),
+              : this.#warn(
+                  'password reset delivery failed',
+                  stage === 'send' ? { stage, ...nameAndCodeOf(error) } : { stage },
+                ),
       );
-    const tracked = job.finally(() => this.#pending.delete(tracked));
+    // Nothing awaits this job, so a rejection here would end the process.
+    const tracked = job.catch(() => undefined).finally(() => this.#pending.delete(tracked));
     this.#pending.add(tracked);
     // Where an invocation ends with its response (Workers), keep it alive until
     // the delivery settles; elsewhere drain() on stop is the bound.
@@ -402,7 +407,7 @@ export class AccountFlowsService implements IAccountFlows {
     flow: ResolvedAccountFlow,
     email: string,
     scope: AccountScope,
-    sending: () => void,
+    onSend: () => void,
   ): Promise<void> {
     const record = this.#accountOf(
       await callStore('auth-plugin: account directory', () =>
@@ -411,7 +416,7 @@ export class AccountFlowsService implements IAccountFlows {
       scope,
     );
     if (record === null) return;
-    sending();
+    onSend();
     await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE);
   }
 
@@ -465,8 +470,18 @@ export class AccountFlowsService implements IAccountFlows {
     );
   }
 
-  /** Logs a detached failure with no address or error text; a logger that fails cannot escape. */
-  #warn(message: string, metadata: { readonly stage: 'lookup' | 'send' | 'configuration' }): void {
+  /**
+   * Logs a detached failure; a logger that fails cannot escape. Only the send
+   * stage names the error, and never with its text.
+   */
+  #warn(
+    message: string,
+    metadata: {
+      readonly stage: 'lookup' | 'send' | 'configuration';
+      readonly error?: string;
+      readonly code?: string | number;
+    },
+  ): void {
     try {
       if (this.#deps.services.has(CAPABILITIES.LOGGER)) {
         const logger = guardLogger(this.#deps.services.get(CAPABILITIES.LOGGER));
@@ -531,6 +546,40 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
     ...(tenantId === undefined ? {} : { tenantId }),
     ...(record.claims === undefined ? {} : { claims: Object.freeze({ ...record.claims }) }),
   });
+}
+
+/**
+ * The class name of an error and its code (`ECONNREFUSED`, `550`), its own or its
+ * cause's. Only short identifiers and whole numbers are taken, so neither can
+ * carry a full address, a token or a link.
+ */
+function nameAndCodeOf(error: unknown): { error: string; code?: string | number } {
+  const name = plainField(error, 'name');
+  const code = plainField(error, 'code') ?? plainField(causeOf(error), 'code');
+  return {
+    error: typeof name === 'string' ? name : 'Error',
+    ...(code === undefined ? {} : { code }),
+  };
+}
+
+/** The error's cause; `undefined` when it has none or reading it throws. */
+function causeOf(error: unknown): unknown {
+  try {
+    return (error as { cause?: unknown } | null | undefined)?.cause;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A field that is a short identifier or an integer; `undefined` for anything else. */
+function plainField(value: unknown, field: 'name' | 'code'): string | number | undefined {
+  try {
+    const read = (value as Record<string, unknown> | null | undefined)?.[field];
+    if (typeof read === 'string') return /^[A-Za-z0-9_]{1,40}$/.test(read) ? read : undefined;
+    return Number.isSafeInteger(read) ? (read as number) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

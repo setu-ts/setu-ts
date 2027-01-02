@@ -153,7 +153,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
   // the single-line form: this argument is long enough that Prettier wraps the
   // call, and a generated project must pass its OWN \`prettier --check\` (M63).
   return `
-    (config): FullStackStarterOptions => {
+    (${runtime === 'cloudflare-workers' ? '' : 'config'}): FullStackStarterOptions => {
 ${runtime === 'cloudflare-workers' ? '' : TRUSTED_PROXIES_SETUP}      return {${context.runtimeOptions === undefined ? '' : `\n        runtime: ${context.runtimeOptions},`}
         reactRouter: {
           // Production entries pass the compiled server build as a MODULE so
@@ -175,7 +175,6 @@ ${runtime === 'cloudflare-workers' ? '' : TRUSTED_PROXIES_SETUP}      return {${
           },
         },
         session: {
-          secret: config.getOrThrow<string>('SESSION_SECRET'),
           // A form sent after the session ended goes to the sign-in page.
           csrf: ${csrf},
         },
@@ -382,8 +381,6 @@ An edit under \`src/\` or in \`setu.config.ts\` restarts the server, and records
 Import a page's generated types as \`import type { Route } from './+types/<file>.ts'\`.
 `,
     envFilePath: '.env',
-    // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so
-    // without this the template scaffolds a project that throws at startup.
     envVariables: [
       {
         name: 'TRUSTED_PROXIES',

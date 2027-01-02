@@ -661,7 +661,8 @@ failure is never followed up; retry backoff still applies. Closing stops the cha
 
 The first full sweep warns `outbox relay is at its sweep budget` with `publishLimit` and
 `intervalMs`; the first failure-free completed lap logs `outbox relay caught up` at info. A sweep
-with failures neither starts nor clears that warning episode.
+with failures neither starts nor clears that warning episode. While the relay catches up normally,
+the scheduler may also warn `Job 'outbox-relay': still running at its next scheduled time`.
 
 The relay walks the pending set in LAPS, keyset-paged on `position`, examining rows one at a time. A
 failed row, a row in retry backoff, a row held by another relay, or a row whose status write failed

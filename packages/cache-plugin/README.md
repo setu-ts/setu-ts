@@ -22,6 +22,11 @@ wraps an application-built `ICacheStore` (see
 
 ## Installation
 
+```bash
+npm install @setu-ts/cache-plugin
+# Deno: deno add npm:@setu-ts/cache-plugin
+```
+
 ```typescript
 import { CachePlugin } from '@setu-ts/cache-plugin';
 ```
@@ -62,7 +67,7 @@ if (cache instanceof CacheService) {
 | `options`          | `CacheStoreOptions`                         | —           | Store-specific configuration.                                                                                                                                                                                                                                                                                                                                                                 |
 | `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters.                                                                                                                                                                                                                                                                                                                                                                    |
 | `transactionScope` | `string`                                    | —           | Capability token of the transaction scope this cache defers through; the bare `CAPABILITIES.TRANSACTION_SCOPE` by default, `transaction-scope.<name>` for a named database instance. When set, the token is also added to the plugin's `dependencies`: startup fails with the kernel's missing-dependency error when no database instance provides it; the default bare token stays optional. |
-| `joinTimeoutMs`    | `number`                                    | `5000`      | How long a caller waits for another caller's load of the same key, in milliseconds.                                                                                                                                                                                                                                                                                                           |
+| `joinTimeoutMs`    | `number`                                    | `5000`      | How long to wait before one waiting caller starts another load of the same key, in milliseconds.                                                                                                                                                                                                                                                                                              |
 | `whenUnavailable`  | `'load' \| 'refuse'`                        | `'load'`    | Run the loader or handler when a cache read cannot reach its store, or propagate the read error.                                                                                                                                                                                                                                                                                              |
 
 Fields of `options`:
@@ -129,18 +134,18 @@ can coexist in one application.
 ## Loading a value once
 
 `getOrSet(key, loader, ttl)` returns the cached value, or runs the loader and stores its result. All
-callers in one process that ask for the same key at the same time share one load:
+callers in one process that ask for the same key share the first successful result:
 
-- A caller waits at most `joinTimeoutMs` for another caller's load. Then one waiting caller starts a
-  load of its own, the others wait for that one, and the first load no longer writes. Set it above
-  the time your slowest loader takes: under steady traffic a slower one is overtaken every time, and
-  its value is never stored.
-- When the load fails, every caller that waited gets the same error, and the next call loads again.
-  When the first caller was cancelled, one of the others loads for all of them; when that one was
-  cancelled too, each of the rest loads for itself. The cache sees a cancellation in an `AbortError`
-  or a text, thrown or as the `cause` of the error. A loader with a time limit of its own should
-  throw another error, as `AbortSignal.timeout` does: a limit that keeps throwing `AbortError` ends
-  with every waiting caller loading for itself.
+- After `joinTimeoutMs` without a result, one waiting caller starts another load, and so on. The
+  first successful load answers every waiting caller. Loads that still run then, or once the newest
+  load has failed, store nothing, and neither does a load whose key was changed in the meantime.
+- A caller whose own load fails gets that error at once. When the newest load fails, its error
+  reaches every caller that only waited, also while an older load still runs. When the caller whose
+  load failed was cancelled, one of the others loads for all of them; when that one was cancelled
+  too, each of the rest loads for itself. The cache sees a cancellation in an `AbortError` or a
+  text, thrown or as the `cause` of the error. A loader with a time limit of its own should throw
+  another error, as `AbortSignal.timeout` does: a limit that keeps throwing `AbortError` ends with
+  every waiting caller loading for itself.
 - A waiting caller gets its own copy of the value.
 - A loader that gives `undefined` is not stored; a loader that gives `null` counts as a miss at the
   next call. `has()` returns `true` for a stored `null`; `get()` and `getOrSet()` treat it as a
@@ -362,9 +367,10 @@ wins. A response that is stale at once is not stored.
 and on a protected route after the guard: a `HIT` runs nothing behind the cache. When the tenant or
 the locale changes after the lookup, the response is not stored and one warning says so.
 
-**Equal requests.** Requests that carry no cookie and no credential share one run of the handler in
-one process, and wait at most `joinTimeoutMs` for it. An error, a stream or a response that may not
-be stored is never passed on; every waiting request then runs the handler itself.
+**Equal requests.** Requests that carry no cookie and no credential share the first successful run
+of the handler in one process. After `joinTimeoutMs` without a result, one waiting request starts
+another run, and its own handler answers it. An error, a stream or a response that may not be stored
+is never passed on; each request then runs the handler itself.
 
 **Never stored:** a stream, a response that sets a cookie, `Cache-Control` with `private`,
 `no-store` or `no-cache` or one that cannot be read, `Vary: *`, and a response that varies on more

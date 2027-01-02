@@ -130,12 +130,9 @@ export interface CachePluginOptions {
    */
   transactionScope?: string;
   /**
-   * How long a `getOrSet` caller, or a request behind `cacheMiddleware`, waits for another caller's
-   * load of the same key, in milliseconds. Then one of the waiting callers starts a load of its own
-   * and the others wait for that one. Default `5000`; a whole number from 1 to 2147483647.
-   *
-   * A load that was overtaken answers its callers but no longer writes. Set this above the time your
-   * slowest loader takes, or under steady traffic its value is never stored.
+   * How long before one waiting `getOrSet` or `cacheMiddleware` caller starts another load,
+   * in milliseconds. The first successful load answers the waiting callers.
+   * Default `5000`. Accepts whole numbers from 1 to 2147483647.
    *
    * @since 0.15.0
    */

@@ -113,10 +113,23 @@ export function toAuditRow(record: StoredAuditEntry): Record<string, unknown> {
 }
 
 /**
+ * Whether an entry stands for a stored record that cannot be read: its
+ * integrity stamp is empty. A signed stamp never is.
+ *
+ * @param entry - The entry read back from storage
+ * @returns `true` when the entry stands for an unreadable record
+ */
+export function isUnreadableEntry(entry: StoredAuditEntry): boolean {
+  return entry.integrity?.keyId === '' && entry.integrity.mac === '';
+}
+
+/**
  * Orders entries ascending by `timestamp` (stable — equal timestamps keep their
  * input order) and applies the query `limit` by returning the newest `limit`
  * records, still ascending. `limit <= 0` returns none; an omitted or
- * out-of-range `limit` returns all. Shared by every in-process backend so the
+ * out-of-range `limit` returns all. Unreadable entries stay in the answer
+ * however the limit cuts: a limited read must not hide a damaged record, also
+ * from `verifyAuditEntries`. Shared by every in-process backend so the
  * ordering/limit contract has one implementation.
  *
  * @param entries - Already-filtered entries in insertion order
@@ -127,7 +140,8 @@ export function orderAndLimit(entries: StoredAuditEntry[], limit?: number): Stor
   const ordered = [...entries].sort((a, b) => a.timestamp - b.timestamp);
   if (limit === undefined || limit >= ordered.length) return ordered;
   if (limit <= 0) return [];
-  return ordered.slice(ordered.length - limit);
+  const kept = new Set(ordered.slice(ordered.length - limit));
+  return ordered.filter((entry) => kept.has(entry) || isUnreadableEntry(entry));
 }
 
 /**
@@ -168,14 +182,20 @@ export function unreadableEntry(timestamp: number): StoredAuditEntry {
   });
 }
 
-/** Reads a JSON body column; a damaged one is replaced by a marker, never thrown. */
+/** Reads a JSON body column; an absent one stays absent and any other unreadable value is marked. */
 function parseBodyColumn(column: unknown): Readonly<Record<string, unknown>> | undefined {
-  if (typeof column !== 'string') return undefined;
+  if (column === undefined || column === null) return undefined;
+  if (typeof column !== 'string') return UNREADABLE_BODY;
+  let parsed: unknown;
   try {
-    return JSON.parse(column);
+    parsed = JSON.parse(column);
   } catch {
     return UNREADABLE_BODY;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return UNREADABLE_BODY;
+  }
+  return parsed as Readonly<Record<string, unknown>>;
 }
 
 /**

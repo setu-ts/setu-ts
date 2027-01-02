@@ -54,7 +54,9 @@ export const ZERO_CONFIG_WIRINGS: ReadonlyMap<string, IPluginWiring> = new Map([
  * mistake whichever way the call was meant to arrive. `auth-plugin` is not
  * listed: its quota and error helpers (`createQuota`, `respondQuotaExceeded`)
  * are used without registering `AuthPlugin`, so an installed copy with no call
- * is not evidence of a missing registration.
+ * is not evidence of a missing registration. `cloudflare-plugin` is reported
+ * only when the config imports `CloudflarePlugin`: every Worker entry uses the
+ * package for its application runner.
  * @since 0.13.0
  */
 export const CONFIGURED_PROVIDERS: ReadonlyMap<string, IPluginWiring> = new Map([

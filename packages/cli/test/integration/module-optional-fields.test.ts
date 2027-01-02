@@ -19,6 +19,8 @@ import { DiPlugin } from '@setu-ts/di-plugin';
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { ValidationPlugin } from '@setu-ts/validation-plugin';
+import { McpPlugin, mcpTool } from '../../../mcp-plugin/src/index.ts';
+import { clientFor } from '../../../mcp-plugin/test/integration/app.ts';
 import { generateFullStackModule } from '../../src/schematics/module-full-stack.ts';
 import { generateModule } from '../../src/schematics/module.ts';
 import { parseFields } from '../../src/utils/fields.ts';
@@ -126,8 +128,9 @@ const load = async (project: string, path: string): Promise<Record<string, unkno
 async function boot(
   style: 'functional' | 'class-based',
   store: 'memory' | 'sql',
+  withTools = false,
 ): Promise<IKernelApplication> {
-  const project = `${style}-${store}`;
+  const project = withTools ? 'tools' : `${style}-${store}`;
   const classBased = style === 'class-based';
   const files = generateModule(names, {
     runtime: 'node',
@@ -158,6 +161,7 @@ async function boot(
     RuntimePlugin(),
     ValidationPlugin(),
     OpenApiPlugin({ title: 'Bookmarks', version: '1.0.0' }),
+    ...(withTools ? [McpPlugin({})] : []),
   ];
   if (classBased) {
     const module = await load(project, `${DIR}/bookmarks.module.ts`);
@@ -171,13 +175,85 @@ async function boot(
     const { registerBookmarksModule } = (await load(project, `${DIR}/index.ts`)) as {
       registerBookmarksModule: (router: IRouterApi) => void;
     };
-    registerBookmarksModule(app.router);
+    const router: IRouterApi = withTools
+      ? {
+          ...app.router,
+          group(prefix, configure) {
+            app.router.group(prefix, (routes) => {
+              const post = routes.post.bind(routes);
+              const get = routes.get.bind(routes);
+              routes.post = (path, route) => {
+                if (typeof route === 'function') throw new Error('Expected a generated definition');
+                post(path, {
+                  ...route,
+                  schema: { ...route.schema, security: [] },
+                  middleware: [
+                    ...(route.middleware ?? []),
+                    mcpTool({
+                      name: 'create_bookmark',
+                      description: 'Create a bookmark',
+                      repeatable: true,
+                    }),
+                  ],
+                });
+              };
+              routes.get = (path, route) => {
+                if (path !== '/:id' || typeof route === 'function') {
+                  get(path, route);
+                  return;
+                }
+                get(path, {
+                  ...route,
+                  schema: { ...route.schema, security: [] },
+                  middleware: [
+                    ...(route.middleware ?? []),
+                    mcpTool({ name: 'read_bookmark', description: 'Read a bookmark' }),
+                  ],
+                });
+              };
+              configure(routes);
+            });
+          },
+        }
+      : app.router;
+    registerBookmarksModule(router);
   }
   await app.start();
   return app;
 }
 
 type Row = Record<string, unknown> & { readonly id: string };
+
+it('creates a record through a generated tool and reads it back through the generated get tool', async () => {
+  const app = await boot('functional', 'memory', true);
+  try {
+    const { client } = await clientFor(app);
+    try {
+      const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+      for (const name of ['create_bookmark', 'read_bookmark']) {
+        expect(tools.get(name)?.outputSchema).toMatchObject({
+          type: 'object',
+          properties: { id: { type: 'string' }, title: { type: 'string' } },
+        });
+      }
+      const created = await client.callTool({
+        name: 'create_bookmark',
+        arguments: { title: 'Docs' },
+      });
+      expect(created.isError).toBeUndefined();
+      expect(created.structuredContent).toMatchObject({ title: 'Docs', id: expect.any(String) });
+      const read = await client.callTool({
+        name: 'read_bookmark',
+        arguments: { id: (created.structuredContent as Row).id },
+      });
+      expect(read.structuredContent).toEqual(created.structuredContent);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await app.stop();
+  }
+});
 
 for (const style of ['functional', 'class-based'] as const) {
   for (const store of ['memory', 'sql'] as const) {

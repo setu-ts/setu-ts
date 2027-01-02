@@ -631,7 +631,11 @@ describe('template scaffolding — end to end', () => {
       // MODULE_FILES_PER_NAME for the aggregate. Plus one seam barrel per family that has
       // one — emitted at SCAFFOLD time, so every host carries all eight whether or not
       // this group generated into them — plus the two entry points.
-      const perName = group === 'module' ? MODULE_FILES_PER_NAME : schematics.length;
+      // A job comes with its test.
+      const perName =
+        group === 'module'
+          ? MODULE_FILES_PER_NAME
+          : schematics.length + (schematics.includes('job') ? 1 : 0);
       // The class-based template adds its greeting service and controller.
       expect(sources.length).toBe(
         perName * accepted + SCAFFOLDED_BARRELS - (group === 'module' ? 1 : 0) + 4,

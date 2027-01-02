@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { afterAll, beforeAll, describe, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -53,4 +53,37 @@ describe.skipIf(!hasWrangler && !onCi)('STORAGE_CASES over local R2', () => {
     const prefix = `case-${caseIndex++}/`;
     it(name, () => run(new R2Storage(bucket, { prefix }), FEATURES), 60_000);
   }
+});
+
+describe.skipIf(!hasWrangler && !onCi)('R2 stream lengths on workerd', () => {
+  let worker: Awaited<ReturnType<typeof import('wrangler').unstable_startWorker>>;
+
+  beforeAll(async () => {
+    const { unstable_startWorker } = await import('wrangler');
+    worker = await unstable_startWorker({
+      config: at('./fixtures/workerd-r2/wrangler.toml'),
+      entrypoint: at('./fixtures/workerd-r2/lengths.ts'),
+      build: { alias: { '@setu-ts/common': at('../../../common/src/index.ts') } },
+      dev: { persist: false, watch: false, server: { port: 0 } },
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await worker?.dispose();
+  });
+
+  it.each([3, 5, 7])(
+    'leaves no object when the declared length is %s for six bytes',
+    async (length) => {
+      const response = await worker.fetch(`http://r2.test/${length}`, { method: 'PUT' });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ stored: false });
+    },
+  );
+
+  it('stores all bytes when the stream matches the declared length', async () => {
+    const response = await worker.fetch('http://r2.test/6', { method: 'PUT' });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('abcdef');
+  });
 });

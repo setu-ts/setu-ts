@@ -9,6 +9,7 @@ import {
   openTicketCount,
   releaseTicket,
   shareLoad,
+  writeLoadedValue,
   startRefresh,
   takeTicket,
 } from '../../src/services/load-registry.ts';
@@ -61,6 +62,33 @@ function asyncContext(): IAsyncContext<LoadFrame> {
 describe('shareLoad', () => {
   const unbounded: LoadWaiting = { joinTimeoutMs: 5_000 };
 
+  it('gives a caller that joins at any moment a value of its own', async () => {
+    let joiners = 0;
+    for (let steps = 0; steps < 12; steps++) {
+      const store = {};
+      const loaded = { n: 1 };
+      const load = () =>
+        shareLoad(
+          store,
+          'k',
+          () => Promise.resolve(loaded),
+          { joinTimeoutMs: 5000 },
+          (value) => () => ({ ...value }),
+        );
+      const first = load();
+      for (let step = 0; step < steps; step++) await Promise.resolve();
+      const second = await load();
+      if (!second.ok || second.ok === 'recursive') throw new Error('expected a value');
+      if (second.joined) {
+        joiners++;
+        expect(second.value).not.toBe(loaded);
+      }
+      expect(second.value).toEqual(loaded);
+      await first;
+    }
+    expect(joiners).toBeGreaterThan(1);
+  });
+
   it('runs one load for callers of one key, and tells who joined', async () => {
     const store = {};
     const gate = deferred<string>();
@@ -111,28 +139,169 @@ describe('shareLoad', () => {
     expect(outcomes).toEqual([1, 2, 3].map((value) => ({ ok: true, value, joined: false })));
   });
 
-  it('lets one waiter overtake a load that takes too long; the others wait for that one', async () => {
+  it('answers five callers with the first load to finish after another starts', async () => {
     const store = {};
     const timers = manualTimers();
-    const gates = [deferred<string>(), deferred<string>()];
+    const first = deferred<string>();
+    const second = deferred<string>();
     const tickets: WriteTicket[] = [];
+    const answers: string[] = [];
     const work = (ticket: WriteTicket): Promise<string> => {
       tickets.push(ticket);
-      return gates[tickets.length - 1]!.promise;
+      return tickets.length === 1 ? first.promise : second.promise;
     };
-    const callers = [1, 2, 3].map(() => shareLoad(store, 'key', work, timers.waiting));
+    const callers = Array.from({ length: 5 }, () =>
+      shareLoad(store, 'key', work, timers.waiting).then((outcome) => {
+        if (outcome.ok === true) answers.push(outcome.value);
+      }),
+    );
     await settle();
     expect(tickets).toHaveLength(1);
     timers.fire();
     await settle();
     expect(tickets).toHaveLength(2);
-    expect(tickets.map((ticket) => ticket.current)).toEqual([false, true]);
+    first.resolve('first');
+    await settle();
+    expect(answers).toEqual(Array<string>(5).fill('first'));
+    expect(timers.open()).toBe(0);
+    await Promise.all(callers);
+    second.resolve('second');
+    await settle();
+    expect(openTicketCount(store)).toBe(0);
+  });
 
-    gates[1]!.resolve('new');
-    await expect(callers[1]).resolves.toEqual({ ok: true, value: 'new', joined: false });
-    await expect(callers[2]).resolves.toEqual({ ok: true, value: 'new', joined: true });
-    gates[0]!.resolve('old');
-    await expect(callers[0]).resolves.toEqual({ ok: true, value: 'old', joined: false });
+  it('answers the first caller even when its load never finishes', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const first = shareLoad(store, 'key', () => new Promise<string>(() => {}), timers.waiting);
+    const second = shareLoad(store, 'key', () => Promise.resolve('replacement'), timers.waiting);
+    expect(timers.open()).toBe(1);
+    timers.fire();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { ok: true, value: 'replacement', joined: true },
+      { ok: true, value: 'replacement', joined: false },
+    ]);
+    expect(timers.open()).toBe(0);
+    expect(openTicketCount(store)).toBe(0);
+    await expect(
+      shareLoad(store, 'key', () => Promise.resolve('fresh'), timers.waiting),
+    ).resolves.toEqual({ ok: true, value: 'fresh', joined: false });
+  });
+
+  it('stops waiting for an earlier write that never settles', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const written: number[] = [];
+    const load = (value: number, write: () => Promise<boolean>) =>
+      shareLoad(
+        store,
+        'k',
+        async (ticket) => {
+          await writeLoadedValue(store, ticket, write);
+          return value;
+        },
+        timers.waiting,
+      );
+    const first = load(1, () => new Promise(() => {}));
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = load(2, () => Promise.resolve(written.push(2) > 0));
+    timers.fire();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(written).toEqual([]);
+    timers.fire();
+    expect(await second).toMatchObject({ ok: true, value: 2 });
+    expect(await first).toMatchObject({ ok: true, value: 2 });
+    expect(written).toEqual([2]);
+    expect(timers.open()).toBe(0);
+  });
+
+  it('answers a caller at once when its own load fails, and the others with the newer one', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const [first, second] = [deferred<string>(), deferred<string>()];
+    const error = new Error('first failure');
+    const owner = shareLoad(store, 'key', () => first.promise, timers.waiting);
+    const others = [1, 2].map(() => shareLoad(store, 'key', () => second.promise, timers.waiting));
+    timers.fire();
+    await settle();
+    first.reject(error);
+    await expect(owner).resolves.toEqual({ ok: false, error, joined: false });
+    second.resolve('second');
+    await expect(Promise.all(others)).resolves.toEqual([
+      { ok: true, value: 'second', joined: false },
+      { ok: true, value: 'second', joined: true },
+    ]);
+    expect(timers.open()).toBe(0);
+    expect(openTicketCount(store)).toBe(0);
+  });
+
+  it('answers the waiting callers with a newer failure while an older load hangs', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const hanging = deferred<string>();
+    const error = new Error('second failure');
+    let hangingAnswered = false;
+    let ticket: WriteTicket | undefined;
+    const first = shareLoad(
+      store,
+      'key',
+      (held) => {
+        ticket = held;
+        return hanging.promise;
+      },
+      timers.waiting,
+    ).then((outcome) => {
+      hangingAnswered = true;
+      return outcome;
+    });
+    const others = [1, 2].map(() =>
+      shareLoad(store, 'key', () => Promise.reject(error), timers.waiting),
+    );
+    await settle();
+    timers.fire();
+    await expect(Promise.all(others)).resolves.toEqual([
+      { ok: false, error, joined: false },
+      { ok: false, error, joined: true },
+    ]);
+    expect(hangingAnswered).toBe(false);
+    expect(ticket?.current).toBe(false);
+    await expect(
+      shareLoad(store, 'key', () => Promise.resolve('next'), timers.waiting),
+    ).resolves.toEqual({ ok: true, value: 'next', joined: false });
+    hanging.resolve('late');
+    await expect(first).resolves.toEqual({ ok: true, value: 'late', joined: false });
+    expect(timers.open()).toBe(0);
+    expect(openTicketCount(store)).toBe(0);
+  });
+
+  it('gives every waiting caller a timer, and starts one extra load per elapsed wait', async () => {
+    const store = {};
+    const timers = manualTimers();
+    const gates = Array.from({ length: 5 }, () => deferred<string>());
+    let count = 0;
+    const callers = gates.map((gate) =>
+      shareLoad(
+        store,
+        'key',
+        () => {
+          count++;
+          return gate.promise;
+        },
+        timers.waiting,
+      ),
+    );
+    await settle();
+    for (const expected of [2, 3, 4]) {
+      // Everyone without a load waits on its own timer: Workers needs that.
+      expect(timers.open()).toBe(6 - expected);
+      timers.fire();
+      await settle();
+      expect(count).toBe(expected);
+    }
+    gates[2]!.resolve('third');
+    await expect(Promise.all(callers)).resolves.toEqual(
+      gates.map((_, index) => ({ ok: true, value: 'third', joined: index !== 2 })),
+    );
     expect(timers.open()).toBe(0);
     expect(openTicketCount(store)).toBe(0);
   });
@@ -202,6 +371,38 @@ describe('write tickets', () => {
     endTickets(store, 'key');
     expect(given.current).toBe(false);
   });
+
+  it.each(['base', 'variant'])(
+    'ends a shared variant load when its %s key changes',
+    async (key) => {
+      const store = {};
+      const timers = manualTimers();
+      const gate = deferred<string>();
+      let ticket: WriteTicket | undefined;
+      const original = shareLoad(
+        store,
+        'variant',
+        (held) => {
+          ticket = held;
+          return gate.promise;
+        },
+        timers.waiting,
+        undefined,
+        false,
+        'base',
+      );
+      await settle();
+      expect(openTicketCount(store)).toBe(1);
+      endTickets(store, key);
+      expect(ticket?.current).toBe(false);
+      expect(openTicketCount(store)).toBe(0);
+      await expect(
+        shareLoad(store, 'variant', () => Promise.resolve('refreshed'), timers.waiting),
+      ).resolves.toEqual({ ok: true, value: 'refreshed', joined: false });
+      gate.resolve('original');
+      await expect(original).resolves.toEqual({ ok: true, value: 'original', joined: false });
+    },
+  );
 
   it('a changed key is loaded anew instead of joining the load that began before', async () => {
     const store = {};

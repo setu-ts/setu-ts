@@ -5,6 +5,9 @@ import { McpPluginConfigurationError } from '../errors.ts';
 import { resolveOptions } from '../options.ts';
 import type { McpToolDeclaration, ResolvedOptions } from '../options.ts';
 
+/** The brand `withMcpToolMetadata` of `@setu-ts/common` writes. */
+const MCP_TOOL_METADATA = Symbol.for('setu.mcp-tool.metadata');
+
 /** Resolves marker identity and refuses ambiguous or unintentionally public tool exposure. */
 export function discoverTools(
   routes: readonly RouteInfo[],
@@ -22,6 +25,12 @@ export function discoverTools(
     const fail: (message: string) => never = (message) => {
       throw new McpPluginConfigurationError(`${label}: ${message}`);
     };
+    if (
+      (route.definition.middleware ?? []).some(
+        (fn) => Object.hasOwn(fn, MCP_TOOL_METADATA) && mcpToolMetadataOf(fn) === undefined,
+      )
+    )
+      fail('An MCP marker has a member of the wrong type.');
     if (markers.length > 1) fail('Two MCP markers on one route.');
     if (markers.length > 0 && listed) fail('MCP route is both marked and listed.');
     if (markers.length === 0 && !listed) continue;

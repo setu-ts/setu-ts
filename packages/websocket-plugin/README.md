@@ -255,6 +255,10 @@ frame `behaviors` arm; no route-level behaviour arm exists. A `behaviors` entry 
 method is refused with a `TypeError` naming its index: a declared one by `WebSocketPlugin(...)`, a
 factory's result during `start()`.
 
+A handshake refused by a guard (401, 403, 503) is tried again by the client, because the platform
+does not tell the client the status. To stop the client, accept the connection and close it with
+code 1008, or set `maxAttempts` on the client.
+
 Configuring one or more behaviours makes frame dispatch promise-mediated, so a synchronous
 `onMessage` runs after a microtask. With no behaviours configured, dispatch remains the direct,
 synchronous invoke.
@@ -276,13 +280,16 @@ client's heartbeat reply: it counts as activity and is not passed to `onMessage`
 behaviours. An empty payload turns this off. An opt-out route speaks its own protocol, so an inbound
 frame equal to `heartbeatPayload` is delivered to it like any other.
 
-`idleTimeoutMs` requires `heartbeatMs > 0`, since the heartbeat tick performs the sweep. Configuring
-one without the other **throws at construction** rather than silently doing nothing.
+`idleTimeoutMs` requires `heartbeatMs > 0`, since the heartbeat tick performs the sweep. When both
+are enabled, set `idleTimeoutMs` longer than `heartbeatMs` so healthy quiet clients have time to
+answer a heartbeat before they are closed. Configuring one without the other **throws at
+construction** rather than silently doing nothing.
 
 ## Routing
 
-Routes match on **exact path**. Variable data belongs in the query string and reaches `onOpen` via
-`WebSocketConnectionContext.query`:
+Routes match on **exact path**. If no exact spelling is registered, the router compares the encoded
+path and ignores the case of hexadecimal escapes. Variable data belongs in the query string and
+reaches `onOpen` via `WebSocketConnectionContext.query`:
 
 ```typescript
 ws.route('/ws/chat', handlers); // matches /ws/chat and /ws/chat?room=general
@@ -374,6 +381,9 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   handled, then after `onClose`. While `onOpen` runs, such messages stay in memory and
   `maxConnections` does not limit them: give a slow `onOpen` a time limit, or lower
   `maxMessageBytes`.
+- **Asynchronous message handlers can overlap.** The dispatcher does not wait for one message's
+  handler to finish before starting the next. If replies must finish in order, serialize the work
+  for each connection in your handler.
 - **A failed `onOpen` closes the connection** with `1011`, after the error reached `onError` or the
   log. To keep the connection open, catch the error inside `onOpen`.
 - **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
@@ -453,6 +463,10 @@ createApplication({
 `transport: 'memory'` — a real bus, but a _single-process_ one. Registering it bare silences the
 startup notice described below without fanning anything out. Use `'redis'`, or `'messaging'` to
 reuse whichever broker `MessagingPlugin` already registered.
+
+With a configured Redis backplane, startup waits for the transport to connect and subscribe; it does
+not fall back to local rooms if Redis is unavailable. For a single-process test or local development
+without Redis, omit the backplane or explicitly use `transport: 'memory'`.
 
 Rooms now fan out across every replica sharing that transport, including
 `RoomBroadcastOptions.except` — connection ids are UUIDs, so the exclusion is honored cluster-wide.

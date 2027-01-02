@@ -308,3 +308,55 @@ it('M131b 3.4 serves and logs RequestBodyReadError safely at warn', async () => 
   expect(logger.calls[0]?.level).toBe('warn');
   expect(JSON.stringify(logger.calls)).not.toContain('CANARY');
 });
+
+describe('a client that left before the answer', () => {
+  it('logs info with 499 for its own abort, and the answer is unchanged', async () => {
+    const logger = new FakeLogger();
+    const client = new AbortController();
+    client.abort(new Error('gone'));
+    const { ctx, responseSnapshot } = createFakeContext({
+      services: new Map([[CAPABILITIES.LOGGER, logger]]),
+      request: { signal: client.signal },
+    });
+    await errorHandler()(ctx, () => {
+      throw client.signal.reason;
+    });
+    expect(responseSnapshot().status).toBe(500);
+    expect(logger.calls).toHaveLength(1);
+    expect(logger.calls[0]?.level).toBe('info');
+    expect(logger.calls[0]?.meta?.status).toBe(499);
+  });
+
+  it('logs an error line with 500 for a disk error after the client left (control)', async () => {
+    const logger = new FakeLogger();
+    const client = new AbortController();
+    client.abort(new Error('gone'));
+    const { ctx } = createFakeContext({
+      services: new Map([[CAPABILITIES.LOGGER, logger]]),
+      request: { signal: client.signal },
+    });
+    await errorHandler()(ctx, () => {
+      throw new Error('disk full');
+    });
+    expect(logger.calls).toHaveLength(1);
+    expect(logger.calls[0]?.level).toBe('error');
+    expect(logger.calls[0]?.meta?.status).toBe(500);
+  });
+
+  it('writes nothing for its abort without a logger', async () => {
+    const records: Readonly<Record<string, unknown>>[] = [];
+    const client = new AbortController();
+    client.abort(new Error('gone'));
+    const { ctx } = createFakeContext({
+      request: { signal: client.signal },
+    });
+    ctx.services.register(CAPABILITIES.RUNTIME, {
+      ...createRuntimeServices(),
+      reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
+    });
+    await errorHandler()(ctx, () => {
+      throw client.signal.reason;
+    });
+    expect(records).toEqual([]);
+  });
+});

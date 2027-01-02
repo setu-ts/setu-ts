@@ -14,6 +14,11 @@ owns the optional ORM and driver clients and injects them into the plugin.
 
 ## Installation
 
+```bash
+npm install @setu-ts/database-plugin
+# Deno: deno add npm:@setu-ts/database-plugin
+```
+
 ```typescript
 import { DatabasePlugin } from '@setu-ts/database-plugin';
 ```
@@ -211,6 +216,9 @@ Precondition field names must be non-empty and may not start with `$`, contain a
 | `offset`  | `number`                                               | Results to skip                                                                                                                                                               |
 | `select`  | `readonly FieldOf<Entity>[]`                           | Projected fields                                                                                                                                                              |
 | `cursor`  | `string`                                               | Continuation position for `findPage`                                                                                                                                          |
+
+Pass a whole number of 0 or more as `offset`. The repository does not validate it. Validate offsets
+from the request at the route.
 
 `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances such
 as `Date`. On D1, which has no date type, pass a time as the text or number it is stored as, unless

@@ -22,6 +22,7 @@ afterEach(() => {
 /** A server that answers with `status`, or never with `0`. */
 async function serve(status: number): Promise<ServiceInstance> {
   const server = createServer((req, res) => {
+    if (status < 0) req.socket.destroy();
     if (status > 0) res.writeHead(status).end(`${req.method} ${req.url}`);
   });
   servers.push(server);
@@ -63,8 +64,22 @@ describe('discoveryFetch', () => {
     const instance = await serve(200);
     await new Promise((resolve) => servers.pop()!.close(resolve));
     const discovery = discoveryOf(instance);
-    await expect(discoveryFetch(discovery, 'billing')).rejects.toThrow(TypeError);
+    const error: unknown = await discoveryFetch(discovery, 'billing').catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(TypeError);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
     expect(discovery.reports).toEqual([[instance, 'failure']]);
+  });
+
+  it('marks a connection dropped after the request arrived as 504', async () => {
+    const discovery = discoveryOf(await serve(-1));
+    const error: unknown = await discoveryFetch(discovery, 'billing').catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(TypeError);
+    expect(httpStatusHintOf(error)?.status).toBe(504);
+    expect(discovery.reports.map(([, outcome]) => outcome)).toEqual(['failure']);
   });
 
   it('reports a call that ran out of time, not one its caller cancelled', async () => {

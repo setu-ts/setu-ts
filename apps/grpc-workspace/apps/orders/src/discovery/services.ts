@@ -43,6 +43,20 @@ export const SERVICE_ENDPOINTS = {
   ],
 };
 
+/** The options of the static provider, which a local member uses. */
+interface StaticDiscovery {
+  readonly provider: 'static';
+  readonly services: typeof SERVICE_ENDPOINTS;
+}
+
+/** The options of the DNS provider, which a deployed member uses. */
+interface DnsDiscovery {
+  readonly provider: 'dns';
+  readonly mode: 'srv';
+  readonly domainTemplate: string;
+  readonly cacheTtlMs?: number;
+}
+
 /**
  * The discovery options setu.config.ts registers.
  *
@@ -55,9 +69,7 @@ export const SERVICE_ENDPOINTS = {
  *
  * @returns The options object
  */
-export function discoveryOptions():
-  | { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS }
-  | { readonly provider: 'dns'; readonly mode: 'srv'; readonly domainTemplate: string } {
+export function discoveryOptions(): StaticDiscovery | DnsDiscovery {
   if (process.env.SETU_DISCOVERY === 'dns') {
     const namespace = process.env.POD_NAMESPACE ?? '';
     if (namespace === '') {
@@ -68,6 +80,7 @@ export function discoveryOptions():
     return {
       provider: 'dns',
       mode: 'srv',
+      cacheTtlMs: 2000,
       domainTemplate: `_http._tcp.{service}-pods.${namespace}.svc.cluster.local`,
     };
   }

@@ -1,6 +1,6 @@
 /** Structural comparison for files the CLI owns and regenerates. @module */
 import type { SeamSpec } from '../seams/seam-spec.ts';
-import { field, identifierName, isNode, lineOf, nodeList, type AstNode } from './ast.ts';
+import { identifierName, isNode, lineOf, nodeList, type AstNode } from './ast.ts';
 import {
   loadConfigParser,
   parseFile,
@@ -134,15 +134,6 @@ function unit(
   };
 }
 
-function registrarDeclaration(statement: AstNode): AstNode | undefined {
-  if (statement.type === 'FunctionDeclaration') return statement;
-  if (statement.type === 'ExportNamedDeclaration' && isNode(statement.declaration)) {
-    const declaration = statement.declaration;
-    if (declaration.type === 'FunctionDeclaration') return declaration;
-  }
-  return undefined;
-}
-
 /** A `const NAME = [a, b]` statement, exported or not, whose every element is a plain node. */
 function listDeclaration(
   statement: AstNode,
@@ -177,6 +168,63 @@ function withoutElements(value: unknown, elements: ReadonlySet<unknown>): unknow
   );
 }
 
+/** Whether a node is a function with a `{ … }` body. An arrow's expression is compared whole. */
+function hasBlockBody(node: AstNode): node is AstNode & { readonly body: AstNode } {
+  return /Function|Method$/.test(node.type) && isNode(node.body)
+    ? node.body.type === 'BlockStatement'
+    : false;
+}
+
+/** The functions in a value, outermost only, in source order. */
+function outermostFunctions(value: unknown): readonly (AstNode & { readonly body: AstNode })[] {
+  if (Array.isArray(value)) return value.flatMap(outermostFunctions);
+  if (!isNode(value)) return [];
+  if (hasBlockBody(value)) return [value];
+  return Object.entries(value).flatMap(([key, entry]) =>
+    OMITTED.has(key) ? [] : outermostFunctions(entry),
+  );
+}
+
+/** The value with the bodies of its outermost functions emptied. */
+function withoutBodies(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutBodies);
+  if (!isNode(value)) return value;
+  if (hasBlockBody(value))
+    return { ...value, body: { type: 'BlockStatement', body: [], directives: [] } };
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [
+      key,
+      OMITTED.has(key) ? entry : withoutBodies(entry),
+    ]),
+  );
+}
+
+/**
+ * A statement without the bodies of its functions, then each line of those
+ * bodies, so that only the lines that differ are named.
+ */
+function statementUnits(
+  lines: readonly string[],
+  statement: AstNode,
+  scope: string,
+): StatementUnit[] {
+  const named = new Map<string, number>();
+  return [
+    unit(lines, statement, scope, withoutBodies(statement)),
+    ...outermostFunctions(statement).flatMap((fn, index) => {
+      const given = identifierName(fn.id) ?? identifierName(fn.key) ?? String(index);
+      // A getter and its setter share a name, and so can methods of nested objects.
+      const own = fn.kind === 'get' || fn.kind === 'set' ? `${fn.kind} ${given}` : given;
+      const earlier = named.get(own) ?? 0;
+      named.set(own, earlier + 1);
+      const name = earlier === 0 ? own : `${own}#${earlier}`;
+      return [...nodeList(fn.body.directives), ...nodeList(fn.body.body)].flatMap((inner) =>
+        statementUnits(lines, inner, `${scope}/${name}`),
+      );
+    }),
+  ];
+}
+
 function compareProgram(program: AstNode, source: string): ComparedProgram {
   const lines = lineTable(source);
   const imports = new Map<string, StatementUnit>();
@@ -192,26 +240,9 @@ function compareProgram(program: AstNode, source: string): ComparedProgram {
       importList.push(imported);
       continue;
     }
-    const declaration = registrarDeclaration(statement);
-    const name = declaration === undefined ? undefined : identifierName(declaration.id);
-    if (declaration !== undefined && name?.startsWith('register') === true) {
-      const shell = normalize(statement) as Record<string, unknown>;
-      const shellDeclaration =
-        statement.type === 'ExportNamedDeclaration'
-          ? (shell.declaration as Record<string, unknown>)
-          : shell;
-      shellDeclaration.body = { type: 'BlockStatement', body: [], directives: [] };
-      ordered.push(unit(lines, statement, 'module', shell));
-      const scope = `body:${name}`;
-      for (const directive of nodeList(field(declaration.body, 'directives')))
-        ordered.push(unit(lines, directive, scope));
-      for (const bodyStatement of nodeList(field(declaration.body, 'body')))
-        ordered.push(unit(lines, bodyStatement, scope));
-      continue;
-    }
     // Entry by entry, so adding one to a generated list does not read as the list being removed.
     const list = listDeclaration(statement);
-    if (list === undefined) ordered.push(unit(lines, statement, 'module'));
+    if (list === undefined) ordered.push(...statementUnits(lines, statement, 'module'));
     else {
       const elements = new Set(list.elements);
       ordered.push(unit(lines, statement, 'module', withoutElements(statement, elements)));

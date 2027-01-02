@@ -344,9 +344,8 @@ export class D1Adapter implements IDatabaseAdapter {
     this.assertReady();
     const isolation = options?.isolation;
     if (isolation !== undefined) {
-      const shown = typeof isolation === 'string' ? `'${isolation}'` : describeValueKind(isolation);
       throw new CloudflareUnsupportedError(
-        `D1 does not support ${shown} transaction isolation. ` +
+        `D1 does not support transaction isolation. Received ${describeValueKind(isolation)}. ` +
           'Its deferred batch transaction has no isolation-level surface.',
       );
     }

@@ -320,6 +320,10 @@ describe('local CI plan', () => {
         env: {},
       },
       { run: 'pnpm test:coverage --no-tooling --skip cli --skip messaging-plugin', env: {} },
+      {
+        run: 'SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run data-change-hooks-postgres nested-transaction-postgres real-drizzle-adapter real-paging tenant-database-postgres tenant-precondition-postgres tenant-schema-postgres tenant-store-race-real && SETU_TEST_MEMBER=packages/audit-plugin pnpm exec vitest run audit-in-transaction auto-record-postgres',
+        env: { POSTGRES_URL: 'postgres://postgres:postgres@127.0.0.1:5433/postgres' },
+      },
     ]);
     expect(shardCommands(workflow, 'tooling')).toEqual([
       { run: 'pnpm run test:tooling:coverage', env: {} },

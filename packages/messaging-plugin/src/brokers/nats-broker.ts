@@ -25,6 +25,7 @@ import {
   JetStreamUnavailableError,
   NatsConsumerNameCollisionError,
   PublishTimeoutError,
+  ReplyInboxUnavailableError,
 } from '../errors.ts';
 import type { INatsConnection, INatsHeaders, NatsOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
@@ -102,6 +103,18 @@ const REPLY_INBOX_RETIRE_BOUND_MS = 5_000;
 
 /** How long the server may take to say which stream captures a subject. */
 const STREAM_LOOKUP_TIMEOUT_MS = 2_000;
+
+function subjectsOverlap(left: string, right: string): boolean {
+  const leftTokens = left.split('.');
+  const rightTokens = right.split('.');
+  for (const [index, token] of leftTokens.entries()) {
+    const other = rightTokens[index];
+    if (other === undefined) return false;
+    if (token === '>' || other === '>') return true;
+    if (token !== other && token !== '*' && other !== '*') return false;
+  }
+  return leftTokens.length === rightTokens.length;
+}
 
 /** The JetStream header carrying the schedule trigger. @since 0.14.1 */
 const NATS_SCHEDULE_HEADER = 'Nats-Schedule';
@@ -351,8 +364,17 @@ export class NatsBroker implements MessageBrokerAdapter {
       isReplyAddress: isTopicInboxAddress,
       isOutage: (error) => isReplyOutage(error, () => this.reachability(), this.#runtime),
       openInbox: createTopicInbox({
-        subscribe: (topic, handler, options) =>
-          this.#consumeMessages(topic, handler, options, null),
+        subscribe: async (topic, handler, options) => {
+          try {
+            return await this.#consumeMessages(topic, handler, options, null);
+          } catch (error) {
+            if (!findErrorInChain(error, (entry) => entry.name === 'TimeoutError')) throw error;
+            throw new ReplyInboxUnavailableError(topic, {
+              reason: 'NATS did not answer in time',
+              cause: error,
+            });
+          }
+        },
         uuid: () => this.#runtime.uuid(),
       }),
       openTimeoutMs: REPLY_INBOX_OPEN_TIMEOUT_MS,
@@ -377,14 +399,15 @@ export class NatsBroker implements MessageBrokerAdapter {
     });
     // Built once so the TTL cache and coalescing persist across health
     // scrapes (M70c §3.3). The inner probe performs only the I/O half of the
-    // check (isClosed + rtt); the zero-cost fault-flag check is done fresh in
+    // check; the zero-cost fault-flag check is done fresh in
     // reachability() so an observed Disconnect is never hidden by the cache.
     this.#probe = createCachedProbe({
       probe: async () => {
-        const connection = this.#connection;
-        if (connection === null) {
+        const client = this.#client;
+        if (client === null) {
           return false;
         }
+        const connection = client.connection;
         if (typeof connection.isClosed !== 'function' || typeof connection.rtt !== 'function') {
           return false;
         }
@@ -392,6 +415,12 @@ export class NatsBroker implements MessageBrokerAdapter {
         const rtt = connection.rtt;
         if (isClosed.call(connection) === false) {
           await rtt.call(connection);
+          if (this.#streamSubjects !== undefined) {
+            const { streams } = (await client.jetstreamManager()) as {
+              streams: { info(name: string): Promise<unknown> };
+            };
+            await streams.info(this.#streamName);
+          }
           return true;
         }
         return false;
@@ -672,8 +701,8 @@ export class NatsBroker implements MessageBrokerAdapter {
    * nats reconnects itself, so the broker runs the supervisor in **observe**
    * mode: the client's `disconnect`/`reconnect` status events mark the fault window, and the
    * probe is `isClosed() === false` **and** `rtt()` resolving. `true` when
-   * both hold, `false` when the window is active or the connection reports
-   * closed, `undefined` when the injected client exposes neither member (a
+   * both hold and any configured stream can be read, `false` when a check
+   * fails, `undefined` when the injected client exposes neither member (a
    * minimal fake) — the indicator then reports `reachable: 'unknown'`.
    *
    * @returns `true`/`false`/`undefined` as described
@@ -1039,8 +1068,9 @@ export class NatsBroker implements MessageBrokerAdapter {
     const js = this.#js as {
       consumers: { get(stream: string, consumer: string): Promise<unknown> };
     };
-    const { consumers } = (await client.jetstreamManager()) as {
+    const { consumers, streams } = (await client.jetstreamManager()) as {
       consumers: ConsumerManager;
+      streams: { info(name: string): Promise<unknown> };
     };
     // A group's consumer is durable and records its raw queue as metadata, so
     // a later process can tell which queue created the name. A transient one is
@@ -1079,10 +1109,12 @@ export class NatsBroker implements MessageBrokerAdapter {
       const ackWait = found?.config?.ack_wait;
       return typeof ackWait === 'number' && ackWait > 0 ? ackWait / 1e6 : DEFAULT_ACK_WAIT_MS;
     };
+    const ackWaitMs = await ensure();
+    if (this.#logger !== undefined) void this.#warnUncapturedSubject(topic, streams);
     return {
       name,
       transient,
-      ackWaitMs: await ensure(),
+      ackWaitMs,
       ensure,
       get: () => js.consumers.get(this.#streamName, name),
       remove: async (): Promise<void> => {
@@ -1098,6 +1130,40 @@ export class NatsBroker implements MessageBrokerAdapter {
         }
       },
     };
+  }
+
+  async #warnUncapturedSubject(
+    topic: string,
+    streams: { info(name: string): Promise<unknown> },
+  ): Promise<void> {
+    try {
+      const { config } = (await withDeadline(() => streams.info(this.#streamName), {
+        timeoutMs: STREAM_LOOKUP_TIMEOUT_MS,
+        onTimeout: () => new Error('NATS did not answer'),
+        timing: resolveProbeTiming(this.#runtime),
+      })) as {
+        config?: {
+          subjects?: readonly string[];
+          mirror?: unknown;
+          sources?: unknown[];
+          subject_transform?: unknown;
+        };
+      };
+      const subjects = config?.subjects;
+      if (
+        subjects?.length &&
+        !config?.mirror &&
+        !config?.sources?.length &&
+        !config?.subject_transform &&
+        !subjects.some((subject) => subjectsOverlap(subject, topic))
+      ) {
+        this.#logger?.warn(
+          `NATS subscription topic ${JSON.stringify(topic)} matches no subjects of stream ${JSON.stringify(this.#streamName)}`,
+        );
+      }
+    } catch {
+      return;
+    }
   }
 
   /** Builds the settlement rules of one subscription. */

@@ -568,6 +568,11 @@ describe('setu add backend guidance', () => {
       }
       expect(p.read('.env')).toContain(`\n${variable}=`);
       expect(p.read('.env.example')).toContain(`\n${variable}=\n`);
+      // Tests get a database of their own. Qdrant has none to name.
+      if (adapter === 'pgvector')
+        expect(p.read('.env.test')).toContain(
+          'PGVECTOR_URL=postgresql://postgres:postgres@127.0.0.1:5433/postgres\n',
+        );
       expect(p.read('docker/compose.yaml')).toContain(`  ${service}:`);
       // The PostgreSQL database arm keeps host port 5432: pgvector's host
       // port is 5433, and the URL the module falls back to matches it.
@@ -1005,11 +1010,11 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).not.toContain('the existing MailPlugin call');
   });
 
-  it('reports every printed-registration provider that nothing registers, with three exceptions', async () => {
+  it('reports installed providers that require registration', async () => {
     for (const [pkg, { symbol }] of CONFIGURED_PROVIDERS) {
-      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual([
-        { kind: 'plugin-unregistered', pkg, symbol },
-      ]);
+      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual(
+        pkg === 'cloudflare-plugin' ? [] : [{ kind: 'plugin-unregistered', pkg, symbol }],
+      );
       expect(ZERO_CONFIG_WIRINGS.has(pkg)).toBe(false);
     }
     expect(CONFIGURED_PROVIDERS.has('auth-plugin')).toBe(false);

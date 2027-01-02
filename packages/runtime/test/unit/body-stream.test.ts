@@ -152,10 +152,16 @@ describe('bodyStream() where the platform has FixedLengthStream', () => {
     expect(lengths).toEqual([5, 5]);
   });
 
-  it('still reports the bound as the reason', async () => {
-    stubFixedLength();
-    const error = await failureOf(declaring('5').bodyStream!({ maxBytes: 4 }));
-    expect(error).toBeInstanceOf(RequestBodyTooLargeError);
+  it('refuses a declared length above the bound before creating a fixed-length stream', () => {
+    const lengths = stubFixedLength();
+    expect(() => declaring('5').bodyStream!({ maxBytes: 4 })).toThrow(RequestBodyTooLargeError);
+    expect(lengths).toEqual([]);
+  });
+
+  it('reports an invalid bound before comparing the declared length', () => {
+    const lengths = stubFixedLength();
+    expect(() => declaring('5').bodyStream!({ maxBytes: -1 })).toThrow(RangeError);
+    expect(lengths).toEqual([]);
   });
 
   it.each([undefined, 'five', '-1'])('leaves a stream without a length for %s', async (length) => {

@@ -33,10 +33,9 @@ const policies = new WeakMap<IServiceRegistry, IResiliencePolicy>();
  * on first use and shared by every request after it.
  *
  * `Quote` only prices items, so a repeated call is safe. Three attempts with
- * jittered exponential backoff. `retryOn` narrows the retry to `Unavailable`:
- * the default predicate would also retry `DeadlineExceeded`, `Internal` and
- * other codes the gRPC client marks retryable, and three 5 s deadlines would
- * hold an order for over 15 s. An unknown SKU (`InvalidArgument`) fails at once.
+ * jittered exponential backoff. `retryOn` states the default rule
+ * explicitly — retry only `Unavailable`. An unknown SKU (`InvalidArgument`)
+ * fails at once.
  *
  * @param services - The application's service registry
  * @returns The application's billing policy

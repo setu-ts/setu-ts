@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { withHttpStatusHint } from '@setu-ts/common';
 import { errorLabel, errorLabelWithStatus } from '../../src/log/error-label.ts';
 import { UnitOfWorkUnavailableError } from '../../src/loop/unit-of-work-unavailable.ts';
 
@@ -45,6 +46,83 @@ describe('errorLabelWithStatus', () => {
     });
     expect(errorLabelWithStatus(new Error('secret'))).toEqual({ error: 'Error' });
     expect(errorLabelWithStatus('secret')).toEqual({ error: 'string' });
+  });
+
+  it('logs the whole-number status a provider error carries on statusCode', () => {
+    class APICallError extends Error {
+      override name = 'AI_APICallError';
+      constructor(
+        message: string,
+        readonly statusCode: number,
+      ) {
+        super(message);
+      }
+    }
+    expect(errorLabelWithStatus(new APICallError('x', 401))).toEqual({
+      error: 'AI_APICallError',
+      status: 401,
+    });
+    expect(errorLabelWithStatus(new APICallError('x', 503))).toEqual({
+      error: 'AI_APICallError',
+      status: 503,
+    });
+  });
+
+  it('logs the status of the last failed attempt of a retry error', () => {
+    class APICallError extends Error {
+      override name = 'AI_APICallError';
+      constructor(readonly statusCode: number) {
+        super('x');
+      }
+    }
+    class RetryError extends Error {
+      override name = 'AI_RetryError';
+      constructor(readonly lastError: Error) {
+        super('x');
+      }
+    }
+    expect(errorLabelWithStatus(new RetryError(new APICallError(404)))).toEqual({
+      error: 'AI_RetryError',
+      status: 404,
+    });
+    // A non-object `lastError` carries no status.
+    expect(errorLabelWithStatus(Object.assign(new Error('x'), { lastError: 'secret' }))).toEqual({
+      error: 'Error',
+    });
+  });
+
+  it('keeps only a whole-number status from 400 to 599 read from statusCode', () => {
+    expect(errorLabelWithStatus(Object.assign(new Error('x'), { statusCode: 302 }))).toEqual({
+      error: 'Error',
+    });
+    expect(errorLabelWithStatus(Object.assign(new Error('x'), { statusCode: 404.5 }))).toEqual({
+      error: 'Error',
+    });
+    expect(errorLabelWithStatus(Object.assign(new Error('x'), { statusCode: 600 }))).toEqual({
+      error: 'Error',
+    });
+    expect(errorLabelWithStatus(Object.assign(new Error('x'), { statusCode: '401' }))).toEqual({
+      error: 'Error',
+    });
+  });
+
+  it('keeps the status hint above statusCode and logs nothing else of the error', () => {
+    const error = Object.assign(new Error('x'), { statusCode: 500 });
+    expect(
+      errorLabelWithStatus(
+        withHttpStatusHint(error, { status: 429, title: 'Too Many Requests', detail: 'x' }),
+      ),
+    ).toEqual({ error: 'Error', status: 429 });
+  });
+
+  it('labels an error whose statusCode getter throws without throwing', () => {
+    const error = new Error('x');
+    Object.defineProperty(error, 'statusCode', {
+      get: () => {
+        throw new Error('boom');
+      },
+    });
+    expect(errorLabelWithStatus(error)).toEqual({ error: 'Error' });
   });
 
   it('labels a hostile Proxy without throwing', () => {

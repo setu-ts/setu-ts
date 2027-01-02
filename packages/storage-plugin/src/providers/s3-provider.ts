@@ -46,6 +46,7 @@ import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts'
 import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
+  assertStorableContentType,
   assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
@@ -752,6 +753,7 @@ export class S3Provider implements StorageProvider {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    assertStorableContentType(options?.contentType);
     assertStorableMetadata(options?.metadata);
 
     await this.#call('put', (client, signal) => client.put(path, data, options, signal));

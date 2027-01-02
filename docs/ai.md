@@ -24,14 +24,15 @@ wrapper's return type to consume that type without a separate provider dependenc
 ## Stream a UI response
 
 This block is the example's controller, shortened: it omits the `GET /chat/model` route, the
-`history` handling and `messageMetadata: usageMetadata`. Its imports point at the example's files.
-In an application it is `src/modules/chat/chat.controller.ts`, created by
-`setu generate module chat`, with `registerChatRoutes(router, services?)` kept as generated. The
-models come from the `CHAT_MODELS` capability of a plugin made with
-`setu generate plugin chat-models`, which reads the provider settings from the environment, and the
-module owns one quota per application (`chat.service.ts`). Nothing passes through the CLI-owned
-module indexes, so `setu generate` and `setu sync` can rewrite them safely. Tests replace the models
-with `overrideCapability(CHAT_MODELS, …)` from `@setu-ts/testing`.
+`history` handling and `messageMetadata: usageMetadata`. The files it imports with `./` come from
+the `apps/ai-chat` example in the repository; change the paths to where you keep them. In an
+application it is `src/modules/chat/chat.controller.ts`, created by `setu generate module chat`,
+with `registerChatRoutes(router, services?)` kept as generated. The models come from the
+`CHAT_MODELS` capability of a plugin made with `setu generate plugin chat-models`, which reads the
+provider settings from the environment, and the module owns one quota per application
+(`chat.service.ts`). Nothing passes through the CLI-owned module indexes, so `setu generate` and
+`setu sync` can rewrite them safely. Tests replace the models with
+`overrideCapability(CHAT_MODELS, …)` from `@setu-ts/testing`.
 
 ```typescript
 import {
@@ -45,11 +46,11 @@ import { z } from 'zod';
 import type { HandlerResult, IRequestContext, IRouterApi, IServiceRegistry } from '@setu-ts/common';
 import { QuotaExceededError, respondQuotaExceeded } from '@setu-ts/auth-plugin';
 import { validateBody } from '@setu-ts/validation-plugin';
-import { CHAT_MODELS } from '../../apps/ai-chat/src/plugins/chat-models.plugin.ts';
-import type { IChatModelsService } from '../../apps/ai-chat/src/plugins/chat-models.plugin.ts';
-import { budgetedModel, requestScope } from '../../apps/ai-chat/src/modules/chat/chat.budget.ts';
-import { ChatBody } from '../../apps/ai-chat/src/modules/chat/chat.schemas.ts';
-import { chatQuota } from '../../apps/ai-chat/src/modules/chat/chat.service.ts';
+import { CHAT_MODELS } from './chat-models.plugin.ts';
+import type { IChatModelsService } from './chat-models.plugin.ts';
+import { budgetedModel, requestScope } from './chat.budget.ts';
+import { ChatBody } from './chat.schemas.ts';
+import { chatQuota } from './chat.service.ts';
 
 const chatBody = validateBody(ChatBody);
 
@@ -166,10 +167,10 @@ keeps its own quota store:
 ```typescript
 import { createUIMessageStreamResponse, streamText, toUIMessageStream } from 'ai';
 import type { IRequestContext } from '@setu-ts/common';
-import { CHAT_MODELS } from '../../apps/ai-chat/src/plugins/chat-models.plugin.ts';
-import type { IChatModelsService } from '../../apps/ai-chat/src/plugins/chat-models.plugin.ts';
-import { budgetedModel, requestScope } from '../../apps/ai-chat/src/modules/chat/chat.budget.ts';
-import type { chatQuota } from '../../apps/ai-chat/src/modules/chat/chat.service.ts';
+import { CHAT_MODELS } from './chat-models.plugin.ts';
+import type { IChatModelsService } from './chat-models.plugin.ts';
+import { budgetedModel, requestScope } from './chat.budget.ts';
+import type { chatQuota } from './chat.service.ts';
 
 /** What the page's chat route calls. */
 export interface PageChatService {

@@ -305,7 +305,14 @@ export async function startTestServer(): Promise<
         : "{ configPath: new URL('../../wrangler.toml', import.meta.url) }"
     }],
   });
-  const { url } = await harness.listen();${
+  let url: URL;
+  try {
+    ({ url } = await harness.listen());
+  } catch (error) {
+    // Show the Worker's log, so the test says why it did not start.
+    harness.debug();
+    throw error;
+  }${
     secrets
       ? `
   try {

@@ -142,6 +142,8 @@ it(
         // The first read fixes this transaction's snapshot at 100.
         expect(await rows.findById('plain')).toMatchObject({ balance: 100 });
         await h.pool.query('UPDATE `rows` SET balance = 250');
+        // Nothing to set: the condition is still checked against the newest row.
+        expect(await rows.updateWhere!('where', { balance: 100 }, { name: undefined })).toBeNull();
         const committed = { name: 'same', balance: 250 };
         expect(await rows.update('plain', { name: 'same' })).toMatchObject(committed);
         expect(await rows.updateWhere!('where', { version: 1 }, { name: 'same' })).toMatchObject(

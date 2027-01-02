@@ -42,16 +42,17 @@ function RoutePlugin(): IPlugin {
   };
 }
 
-/**
- * A POST carrying upgrade headers and a body. `isWebSocketUpgradeRequest`
- * inspects headers only — there is no method check — so this IS detected as an
- * upgrade, which is how the kernel's body guard becomes reachable at all. A GET
- * cannot be used: `new Request` forbids a body on one.
- */
+/** A GET handshake with a body, as received from a socket. */
+class UpgradeWithBody extends Request {
+  override get method(): string {
+    return 'GET';
+  }
+}
+
 function upgradeWithBody(bytes: number): Request {
-  return new Request('http://localhost/ws', {
+  return new UpgradeWithBody('http://localhost/ws', {
     method: 'POST',
-    headers: { upgrade: 'websocket', connection: 'Upgrade' },
+    headers: { upgrade: 'websocket', connection: 'Upgrade', 'content-length': String(bytes) },
     body: 'X'.repeat(bytes),
   });
 }

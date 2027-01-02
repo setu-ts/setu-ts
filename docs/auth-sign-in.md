@@ -1307,6 +1307,10 @@ later record silently replace the earlier one, `principalId` included; a count r
 separate write lets a burst of concurrent registrations overshoot the cap. `claimChallenge` must be
 atomic too. It and `updateCounter` answer `true` or `false`.
 
+A sign-in advances only the counter: `updateCounter` never writes `backedUp`, so a credential's
+`backedUp` flag stays the one it reported at registration, even when the key later becomes backed up
+(or stops being so).
+
 Under the default `userVerification: 'required'` a UV-unset assertion is refused everywhere — the
 options told the browser user verification is required, so the server enforces it. Under
 `'preferred'` or `'discouraged'` a UV-unset assertion is refused for a username-less sign-in and

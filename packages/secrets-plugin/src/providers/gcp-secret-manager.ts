@@ -75,8 +75,8 @@ export interface GcpSecretManagerProviderOptions {
   /**
    * Bound on each Secret Manager call, in milliseconds, including gax's own
    * retries; also passed to gax as the call `timeout`. A call that fails on
-   * the network, is `UNAVAILABLE` or `DEADLINE_EXCEEDED`, or does not answer in
-   * time rejects with `SecretProviderUnavailableError` (`503`). `0` disables
+   * the network, is `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`, or
+   * does not answer in time rejects with `SecretProviderUnavailableError` (`503`). `0` disables
    * the bound; anything outside `0`–`2147483647` throws `RangeError` at
    * construction.
    *

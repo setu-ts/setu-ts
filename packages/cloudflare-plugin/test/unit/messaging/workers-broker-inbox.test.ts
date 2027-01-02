@@ -202,6 +202,26 @@ describe('brokered request-reply inboxes', () => {
     expect(await next).toBe(3);
   });
 
+  it('times out while opening the inbox and closes an inbox that opens later', async () => {
+    const { broker, producer, gated, runtime } = fixture();
+    const pending = broker.request('sum', 1, { timeoutMs: 500 });
+    const outcome = pending.catch((error: unknown) => error);
+
+    try {
+      expect(runtime.outstandingTimers).toBe(1);
+      runtime.fire(0);
+      expect(await outcome).toMatchObject({ message: expect.stringContaining('within 500ms') });
+      expect(runtime.outstandingTimers).toBe(0);
+    } finally {
+      gated.openAll();
+      await flush();
+      await broker.disconnect();
+    }
+
+    expect([...gated.sockets.values()].map((socket) => socket.closed)).toEqual([true]);
+    expect(producer.sends).toHaveLength(0);
+  });
+
   it('closes after timeout while the queue send is still pending', async () => {
     const producer = new FakeQueueProducer();
     const blocked = Promise.withResolvers<void>();

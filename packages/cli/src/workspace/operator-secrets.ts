@@ -10,7 +10,33 @@ import {
   joinPath,
   readExistingText,
 } from '../utils/file-writer.ts';
+import { listedLast } from '../utils/env-planning.ts';
 import { secretValuesPath } from './secrets.ts';
+
+/** The folder of every member's operator values. */
+const SECRETS_DIR = 'k8s/secrets';
+
+/**
+ * An ignore file inside `k8s/secrets`, for a root whose `.gitignore` does not clearly cover the
+ * folder, such as one that lists only `/.env`. The project's own file is never edited.
+ *
+ * @param fs - The command's filesystem
+ * @param root - Absolute workspace root
+ * @returns The file to write, its path relative to the root, or none when the folder is covered or has its own ignore file
+ * @throws {Error} When an ignore file cannot be read safely
+ */
+export async function operatorSecretsIgnore(
+  fs: IFileSystem,
+  root: string,
+): Promise<readonly GeneratedFile[]> {
+  const rules = await readExistingText(fs, joinPath(root, '.gitignore'));
+  const covering = ['.env', `${SECRETS_DIR}/`, `/${SECRETS_DIR}/`];
+  if (rules !== undefined && listedLast(rules, covering, '.gitignore')) return [];
+  const path = `${SECRETS_DIR}/.gitignore`;
+  await assertInsideProject(fs, root, joinPath(root, path));
+  if ((await readExistingText(fs, joinPath(root, path))) !== undefined) return [];
+  return [{ path, contents: '# Secret values stay out of Git.\n*\n!.gitignore\n' }];
+}
 
 /**
  * Plans an exact-key append, preserving operator values and all existing text.
@@ -70,6 +96,10 @@ export async function operatorSecretFiles(
         managed: true,
         secret: true,
       },
+      ...(await operatorSecretsIgnore(fs, root)).map((file) => ({
+        ...file,
+        path: joinPath(root, file.path),
+      })),
     ],
     appended: [...missing, ...missingDeclared.map((variable) => variable.name)],
   };

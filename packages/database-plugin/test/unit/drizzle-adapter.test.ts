@@ -11,6 +11,7 @@
  * @module
  */
 import { beforeEach, describe, expect, it } from 'vitest';
+import { InvalidFieldValueError } from '@setu-ts/common';
 import {
   createDrizzleDataSource,
   DrizzleAdapter,
@@ -536,6 +537,57 @@ describe('DrizzleAdapter', () => {
       expect(updated.name).toBe('Alice2');
       const found = await ds.findById('u1');
       expect(found?.name).toBe('Alice2');
+    });
+
+    it('an update with nothing to set returns the row unchanged', async () => {
+      // Drizzle refuses `.set()` with no settable value ("No values to set"),
+      // and the other adapters answer such an update with the row, so the row
+      // is read instead of writing — `{}` and every value `undefined` alike.
+      const updatesBefore = fakeDb.recordedCalls.filter((e) => e.action === 'update').length;
+      expect(await ds.update('u1', {})).toEqual({ id: 'u1', name: 'Alice', role: 'admin' });
+      expect(await ds.update('u1', { name: undefined })).toEqual({
+        id: 'u1',
+        name: 'Alice',
+        role: 'admin',
+      });
+      // No update statement was issued for either payload.
+      expect(fakeDb.recordedCalls.filter((e) => e.action === 'update').length).toBe(updatesBefore);
+    });
+
+    it('an update with nothing to set still reports an absent row as not found', async () => {
+      await expect(ds.update('missing', {})).rejects.toThrow('record does not exist');
+    });
+
+    it('an updateWhere with nothing settable reads the row under the same predicate', async () => {
+      // An empty payload is refused as a caller fault before this path, so the
+      // case that reaches Drizzle is a payload whose every value is undefined.
+      expect(await ds.updateWhere!('u1', { role: 'admin' }, { name: undefined })).toEqual({
+        id: 'u1',
+        name: 'Alice',
+        role: 'admin',
+      });
+      // The precondition is still applied: a row it does not match is `null`,
+      // the way a conditional write that matched nothing is.
+      expect(await ds.updateWhere!('u1', { role: 'user' }, { name: undefined })).toBeNull();
+    });
+
+    it('a JSON payload nested deeper than the serializer can write is the named field refusal', async () => {
+      // Drizzle's JSON columns serialize a write with `JSON.stringify` at
+      // execution, which throws `RangeError` before anything is sent for a
+      // payload nested deeper than the serializer can walk. PostgreSQL stores
+      // deeper JSON than the serializer writes, so the refusal is exactly what
+      // the serializer refused — 400, not a masked 500 and not a depth limit.
+      let deep: unknown = 0;
+      for (let level = 0; level < 20_000; level++) deep = { child: deep };
+      await expect(ds.create({ id: 'u9', title: deep })).rejects.toBeInstanceOf(
+        InvalidFieldValueError,
+      );
+      expect(await ds.findById('u9')).toBeNull();
+      await expect(ds.update('u1', { title: deep })).rejects.toBeInstanceOf(InvalidFieldValueError);
+      // Control: a payload the serializer can write is stored and read back.
+      let shallow: unknown = 0;
+      for (let level = 0; level < 10; level++) shallow = { child: shallow };
+      await expect(ds.create({ id: 'u10', title: shallow })).resolves.toMatchObject({ id: 'u10' });
     });
 
     it('throws when updating an absent row', async () => {

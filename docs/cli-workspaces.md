@@ -125,7 +125,8 @@ broker and discovery from the workspace.
 
 Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. Delete
 `.setu-ts/write.lock/`, then run the same `setu adopt` command again. If it finishes, or says
-`this IS a workspace`, you are done. If not, start again in this order:
+`this IS a workspace`, you are done. If files were already moved, it refuses and names them, because
+it does not resume the first run. Then start again in this order:
 
 1. Copy the project folder to a safe place.
 2. Move your own work back from `apps/<member>/`: ignored files such as `.env`, and every file you
@@ -182,9 +183,9 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 | `--tag`, `--build-arg`, `--network` | As for `build`                                                     |
 | `--dry-run`                         | Check everything and print the plan, change nothing                |
 
-- Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Deploy refuses,
-  naming every variable from the member's `.env.example` that has no value or still holds a
-  `test-only-` value.
+- Put each member's secret values in `k8s/secrets/<member>/.env` (never committed). Quote a value
+  that contains `#`. Deploy refuses, naming every variable from the member's `.env.example` that has
+  no value or still holds a `test-only-` value.
 - A `kind-<cluster>` context loads images into that cluster; any other context needs `--registry`.
 - After editing `setu.workspace.json`, run `setu sync` at the root: deploy refuses a
   `k8s/members.yaml` that does not match the manifest.

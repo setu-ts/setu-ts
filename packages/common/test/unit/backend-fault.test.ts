@@ -178,6 +178,11 @@ const TABLE: ReadonlyArray<readonly [label: string, shape: unknown, expected: Ou
     }),
     O,
   ],
+  [
+    'Deno fetch: closed while the body was read',
+    err('TypeError', 'error reading a body from connection'),
+    O,
+  ],
   ['another error that quotes the text', err('Error', 'said: client error (Connect)'), 'pass'],
   ['qdrant client timeout', err('QdrantClientTimeoutError', 'This operation was aborted'), O],
   [

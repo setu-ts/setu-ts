@@ -40,6 +40,50 @@ describe('guardEmptyChunks', () => {
     expect((await reader.read()).done).toBe(true);
   });
 
+  it('hands on every chunk that came before the source failed', async () => {
+    const { runtime } = createFakeRuntime();
+    let part = 0;
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        part++;
+        if (part < 3) controller.enqueue(new Uint8Array([part]));
+        else controller.error(new Error('source broke'));
+      },
+    });
+    const reader = guardEmptyChunks(failing, runtime).getReader();
+    expect([...(await reader.read()).value!]).toEqual([1]);
+    expect([...(await reader.read()).value!]).toEqual([2]);
+    await expect(reader.read()).rejects.toThrow('source broke');
+  });
+
+  it('survives a source that sends and fails in the turn its reader leaves', async () => {
+    const lost: unknown[] = [];
+    const onLost = (error: unknown): void => void lost.push(error);
+    process.on('unhandledRejection', onLost);
+    const { runtime } = createFakeRuntime();
+    let fail!: () => void;
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        fail = () => {
+          controller.enqueue(new Uint8Array([1]));
+          controller.error(new Error('client left'));
+        };
+      },
+    });
+    const errors: unknown[] = [];
+    const reader = guardEmptyChunks(source, runtime, (error) => errors.push(error)).getReader();
+    const read = reader.read().catch(() => undefined);
+    // The read has to be waiting at the source.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    fail();
+    await reader.cancel().catch(() => undefined);
+    await read;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    process.off('unhandledRejection', onLost);
+    expect(lost).toEqual([]);
+    expect(errors).toHaveLength(1);
+  });
+
   it('drops an empty chunk and waits a timer turn before reading on', async () => {
     const { runtime, tick } = createFakeRuntime();
     const data = new Uint8Array([7]);
@@ -120,5 +164,24 @@ describe('guardEmptyChunks', () => {
     });
     await expect(guarded.getReader().read()).rejects.toBe(failure);
     expect(seen).toEqual([failure]);
+  });
+
+  it('reports and errors a source that fails before the reader asks for more', async () => {
+    const { runtime } = createFakeRuntime();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    });
+    const failure = new Error('source failed');
+    const seen: unknown[] = [];
+    const reader = guardEmptyChunks(body, runtime, (error) => void seen.push(error)).getReader();
+    controller.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    controller.error(failure);
+    await settle();
+    expect(seen).toEqual([failure]);
+    await expect(reader.closed).rejects.toBe(failure);
   });
 });

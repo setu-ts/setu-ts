@@ -66,6 +66,15 @@ const RUN_AS_USER = 1000;
  */
 const PRE_STOP_SLEEP_SECONDS = 5;
 
+const TERMINATION_GRACE_SECONDS = 45;
+
+/**
+ * The same two numbers for a member that others find through DNS. Callers can hold an old pod's
+ * address for the cluster's DNS cache (30 s) plus their own (2 s), so it serves longer than that.
+ */
+const DNS_PRE_STOP_SLEEP_SECONDS = 45;
+const DNS_TERMINATION_GRACE_SECONDS = 80;
+
 /**
  * A member's transport-defaults ConfigMap, read before its Secret so a Secret value overrides a
  * broker endpoint. Named per member, like the `<member>-env` Secret: a fixed name would let two
@@ -206,13 +215,18 @@ ${envEntries}`;
   // between the pod leaving the Service endpoints and every node's kube-proxy
   // noticing; SIGTERM is not sent until it returns. Without it a rolling deploy
   // drops in-flight requests to endpoints that no longer exist.
+  const dnsDiscovered = siblings.length > 0;
   const lifecycleBlock = `          lifecycle:
             # Covers the gap between this pod leaving the Service endpoints and every
-            # node's kube-proxy noticing. SIGTERM is not sent until this returns.
+            # node's kube-proxy noticing. SIGTERM is not sent until this returns.${
+              dnsDiscovered
+                ? '\n            # It also outlasts the DNS caches (about 32 s) through which other members find this pod.'
+                : ''
+            }
             preStop:
               sleep:
                 # Requires Kubernetes 1.30+ (native sleep action).
-                seconds: ${PRE_STOP_SLEEP_SECONDS}`;
+                seconds: ${dnsDiscovered ? DNS_PRE_STOP_SLEEP_SECONDS : PRE_STOP_SLEEP_SECONDS}`;
 
   return `# ${name}
 apiVersion: apps/v1
@@ -238,7 +252,7 @@ ${annotationsBlock}      labels:
     spec:
       # Only real because the generated entry installs a SIGTERM handler; without
       # one the container dies from the signal in milliseconds.
-      terminationGracePeriodSeconds: 45
+      terminationGracePeriodSeconds: ${dnsDiscovered ? DNS_TERMINATION_GRACE_SECONDS : TERMINATION_GRACE_SECONDS}
       securityContext:
         runAsNonRoot: true
         # NUMERIC. runAsNonRoot refuses an image whose user is a name —

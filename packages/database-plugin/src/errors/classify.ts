@@ -212,6 +212,9 @@ const MONGO_NOT_WRITABLE_PRIMARY = 10107;
 /** MongoDB `Interrupted`: the operation was stopped, for example by `killOp`. */
 const MONGO_INTERRUPTED = 11601;
 
+/** MongoDB `MaxTimeMSExpired`: the server ended the call at its own `maxTimeMS` bound. */
+const MONGO_MAX_TIME_MS_EXPIRED = 50;
+
 /**
  * A driver refuses a statement on a connection that already failed: node-postgres's two messages,
  * and mysql2's closed-connection message.
@@ -263,7 +266,7 @@ const PRISMA_WRITE_CONFLICT = 'P2034';
 export function classifyDriverError(
   error: unknown,
   adapterType?: DatabaseAdapterType,
-  site?: 'transaction-work',
+  site?: 'transaction-work' | 'commit',
 ): DriverErrorClass | null {
   // Errors this milestone already classified are final. Only the TOP-LEVEL
   // value is checked: walking INTO a classified error's cause could
@@ -442,7 +445,10 @@ export function isUnansweredConnect(error: unknown): boolean {
  * @returns `true` when a chain with no string code carries the pool anchor,
  *   or any member carries a mysql2 pool-refusal code
  */
-export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'): boolean {
+export function isPoolAcquireTimeout(
+  error: unknown,
+  site?: 'transaction-work' | 'commit',
+): boolean {
   const candidates = membersAtSite(error, site);
   if (
     candidates.some(
@@ -471,7 +477,7 @@ export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'):
 export function isConnectionLostMidCall(
   error: unknown,
   adapterType?: DatabaseAdapterType,
-  site?: 'transaction-work',
+  site?: 'transaction-work' | 'commit',
 ): boolean {
   if (classifyDriverError(error, adapterType, site) !== 'timeout') return false;
   const candidates = membersAtSite(error, site);
@@ -533,17 +539,20 @@ export function isUnreachableProbe(error: unknown, adapterType: DatabaseAdapterT
 export function isUnconfirmedCall(
   error: unknown,
   adapterType?: DatabaseAdapterType,
-  site?: 'transaction-work',
+  site?: 'transaction-work' | 'commit',
 ): boolean {
-  return membersAtSite(error, site).some(
-    ({ code, names, message }) =>
+  return membersAtSite(error, site).some((member) => {
+    const { code, names, message } = member;
+    return (
+      (site === 'commit' && isReachabilityCode(code) && socketOutcome(member) === 'timeout') ||
       names?.includes('MongoWriteConcernError') === true ||
       (adapterType === 'mongodb' && code === MONGO_INTERRUPTED) ||
       (typeof code === 'string' &&
         PG_CONNECTION_EXCEPTION.test(code) &&
         !PG_CONNECTION_ABSENT.has(code)) ||
-      (adapterType === 'bigtable' && code === GRPC_UNAVAILABLE && !bigtableNothingSent(message)),
-  );
+      (adapterType === 'bigtable' && code === GRPC_UNAVAILABLE && !bigtableNothingSent(message))
+    );
+  });
 }
 
 /**
@@ -557,6 +566,7 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22007',
   '22008',
   '22021',
+  '22P05',
   'ER_DATA_TOO_LONG',
   'ER_WARN_DATA_OUT_OF_RANGE',
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
@@ -617,7 +627,7 @@ function isValueRefusal({ code, name, kind, namespace, message }: DriverErrorMem
 export function isLockTimeout(
   error: unknown,
   adapterType?: DatabaseAdapterType,
-  site?: 'transaction-work',
+  site?: 'transaction-work' | 'commit',
 ): boolean {
   if (classifyDriverError(error, adapterType, site) !== 'conflict') return false;
   return membersAtSite(error, site).some(
@@ -633,7 +643,8 @@ export function isLockTimeout(
  * column: a SQLSTATE input refusal (`22001` too long,
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow, `22021` a NUL
- * character in text) anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
+ * character in text, `22P05` a Unicode escape a JSON column cannot take)
+ * anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
  * length, range, wrong-type, wrong-value and JSON-depth codes (numeric codes are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
  * before any SQL. The other class 22 codes count too, except division by zero (`22012`), a data fault the server
@@ -861,6 +872,17 @@ type DriverErrorMembers = {
 const TLS_NOT_ESTABLISHED =
   'Client network socket disconnected before secure TLS connection was established';
 
+function isReachabilityCode(code: unknown): boolean {
+  return code === 'EHOSTUNREACH' || code === 'ENETUNREACH';
+}
+
+/** Whether a commit failed to reach its backend before sending. */
+export function commitConnectionUnavailable(error: unknown): boolean {
+  return classificationMembers(error).some(
+    (member) => isReachabilityCode(member.code) && socketOutcome(member) === 'unavailable',
+  );
+}
+
 function socketOutcome({
   code,
   syscall,
@@ -868,7 +890,7 @@ function socketOutcome({
   message,
 }: DriverErrorMembers): 'timeout' | 'unavailable' | null {
   if (!isConnectionFaultCode(code)) return null;
-  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+  if (isReachabilityCode(code)) {
     return syscall === 'read' || syscall === 'write' ? 'timeout' : 'unavailable';
   }
   if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT') {
@@ -928,6 +950,7 @@ function classifyStructured(
   if (typeof code === 'number') {
     if (adapterType === 'mongodb' && code === MONGO_DUPLICATE_KEY) return 'duplicate';
     if (adapterType === 'mongodb' && code === MONGO_NOT_WRITABLE_PRIMARY) return 'unavailable';
+    if (adapterType === 'mongodb' && code === MONGO_MAX_TIME_MS_EXPIRED) return 'timeout';
     if (adapterType === 'bigtable') {
       if (code === 4) return 'timeout';
       if (code === GRPC_ABORTED) return 'conflict';
@@ -1149,8 +1172,8 @@ function prototypeNames(value: object): string[] {
  * @param site - Transaction work restricts both the chain and signal vocabulary
  * @returns The members this interception site may read
  */
-function membersAtSite(error: unknown, site?: 'transaction-work'): DriverErrorMembers[] {
-  if (site === undefined) return classificationMembers(error);
+function membersAtSite(error: unknown, site?: 'transaction-work' | 'commit'): DriverErrorMembers[] {
+  if (site !== 'transaction-work') return classificationMembers(error);
   if (typeof error !== 'object' || error === null) return [];
   let candidate: object = error;
   try {
