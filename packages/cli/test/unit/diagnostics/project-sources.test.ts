@@ -68,6 +68,15 @@ describe('readProjectSources', () => {
     expect(read.files.size).toBe(2_000);
   });
 
+  it('says when a folder could not be read', async () => {
+    const fs = createFakeFs({ '/p/src/a.ts': '1', '/p/src/deep/b.ts': '2' });
+    const refuse = () => Promise.reject(new Error('EACCES'));
+    const readdir = (path: string) => (path.endsWith('deep') ? refuse() : fs.readdir(path));
+    const folder = await readProjectSources({ ...fs, readdir }, '/p');
+    expect([...folder.files.keys()]).toEqual(['src/a.ts']);
+    expect(folder.complete).toBe(false);
+  });
+
   it('reads nothing from a project without src/', async () => {
     expect(await sourcesOf({ 'main.ts': '' })).toEqual({ files: new Map(), complete: true });
   });
@@ -154,6 +163,40 @@ describe('registeredInAnotherFile', () => {
     ['in an unused variable, with a type', 'const cache = CachePlugin() as unknown;', false],
   ])('judges a call %s', async (_name, code, registered) => {
     const source = code === '' ? `export const c = CachePlugin();\n${IMPORT}` : IMPORT + code;
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
+  it.each([
+    ['a call', `${IMPORT}CachePlugin();\nclass {`, true],
+    [
+      'a call under another name',
+      "import { CachePlugin as $c } from '@setu-ts/cache-plugin';\n$c();\nclass {",
+      true,
+    ],
+    ['an import alone', `${IMPORT}class {`, false],
+  ])('searches the text of a file that does not parse: %s', async (_label, source, registered) => {
+    expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
+      registered,
+    );
+  });
+
+  it('searches the text once the parser budget is spent', async () => {
+    const spent = { usedBytes: 0, limitBytes: 0 };
+    const sources = await sourcesOf({ 'src/x.ts': `${IMPORT}CachePlugin();` });
+    expect(await registeredInAnotherFile(finding, sources, spent)).toBe(true);
+  });
+
+  it.each([
+    ['taken apart where it is made', `${IMPORT}const { name } = CachePlugin();`, true],
+    [
+      'of another export of the package',
+      "import { CacheService, type CachePlugin } from '@setu-ts/cache-plugin';\nexport const c = CacheService();",
+      false,
+    ],
+    ['through an object', `${IMPORT}export const c = other.CachePlugin();`, false],
+  ])('judges a call %s', async (_label, source, registered) => {
     expect(await registeredInAnotherFile(finding, await sourcesOf({ 'src/x.ts': source }))).toBe(
       registered,
     );

@@ -215,7 +215,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
   // examples move to the CLI guide pages.
   'packages/cli/README.md': 1,
-  'packages/cloudflare-plugin/README.md': 14,
+  'packages/cloudflare-plugin/README.md': 15,
   'packages/cqrs-plugin/README.md': 4,
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table
