@@ -257,7 +257,7 @@ factory's result during `start()`.
 
 A handshake refused by a guard (401, 403, 503) is tried again by the client, because the platform
 does not tell the client the status. To stop the client, accept the connection and close it with
-code 1008 or 4401, or set `maxAttempts` on the client.
+code 1008, or set `maxAttempts` on the client.
 
 Configuring one or more behaviours makes frame dispatch promise-mediated, so a synchronous
 `onMessage` runs after a microtask. With no behaviours configured, dispatch remains the direct,

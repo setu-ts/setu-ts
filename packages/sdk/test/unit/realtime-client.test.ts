@@ -1086,36 +1086,33 @@ it('answers requests in flight when the server closes with a refusal code', asyn
   }
 });
 
-it.each([1000, 1006, 4400, 4402])(
-  'reconnects after a close with code %i, as before',
-  async (code) => {
-    const sockets: FakeSocket[] = [];
-    const errors: unknown[] = [];
-    const client = createRealtimeClient({
-      url: 'wss://example.test/live',
-      timing: immediateTiming,
-      reconnect: { maxAttempts: 1, delayMs: 0 },
-      webSocket: () => {
-        const socket = new FakeSocket();
-        sockets.push(socket);
-        return socket;
-      },
-      onMessage: () => {},
-      onError: (error) => errors.push(error),
-    });
-    try {
-      sockets[0]?.open();
-      sockets[0]?.serverCloses(code);
-      await flush();
+it.each([1000, 1006, 4400, 4401, 4402])('reconnects after a close with code %i', async (code) => {
+  const sockets: FakeSocket[] = [];
+  const errors: unknown[] = [];
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    timing: immediateTiming,
+    reconnect: { maxAttempts: 1, delayMs: 0 },
+    webSocket: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onMessage: () => {},
+    onError: (error) => errors.push(error),
+  });
+  try {
+    sockets[0]?.open();
+    sockets[0]?.serverCloses(code);
+    await flush();
 
-      expect(sockets).toHaveLength(2);
-      expect(errors).toEqual([]);
-      expect(client.state).toBe('connecting');
-    } finally {
-      client.close();
-    }
-  },
-);
+    expect(sockets).toHaveLength(2);
+    expect(errors).toEqual([]);
+    expect(client.state).toBe('connecting');
+  } finally {
+    client.close();
+  }
+});
 
 it('reconnects when a close event carries no readable code', async () => {
   const sockets: FakeSocket[] = [];

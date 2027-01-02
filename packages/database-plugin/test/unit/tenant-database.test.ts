@@ -2093,11 +2093,11 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       (await lease).release();
       tick(100);
     }
-    // More than half the pool hangs for good, but other closes finished in between.
+    // Seven of the eight places are held for good, and new tenants are still served.
     expect(hung).toBe(7);
   });
 
-  it('replaces a hung close again once another close has finished', async () => {
+  it('replaces each stuck close by closing another idle service', async () => {
     const stuck = Promise.withResolvers<void>();
     const { tenants, closed, tick } = clockedPool(
       { maxOpen: 3 },
@@ -2111,7 +2111,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       }
       (await lease).release();
     }
-    // a hung, b replaced it; c hung after b had finished, so d replaced c.
+    // b replaced a, which is stuck, and d replaced c.
     expect(closed).toEqual(['a', 'b', 'c', 'd']);
     stuck.resolve();
     await tenants.close();

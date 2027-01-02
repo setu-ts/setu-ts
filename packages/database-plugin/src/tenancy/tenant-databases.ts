@@ -665,7 +665,7 @@ export class TenantDatabases {
     if (now - this.#stuckReportedAt < WARNING_WINDOW_MS) return;
     this.#stuckReportedAt = now;
     this.#warn(
-      `Closes of per-tenant database services that have not finished after a second: ${String(stuck)}. Each keeps one of the ${String(this.#maxOpen)} places of maxOpen until it does; give onClose a time limit.`,
+      `Closes of per-tenant database services that have not finished after a second: ${String(stuck)}. Each keeps one of the ${String(this.#maxOpen)} places of maxOpen until it does; check onClose and the connections to the databases.`,
     );
   }
 
