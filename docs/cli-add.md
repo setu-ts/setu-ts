@@ -139,8 +139,8 @@ It refuses, writing nothing, and names the file or the missing step, when:
 - `setu.config.ts` already registers auth, already has a policy for the login page, may get
   `pagePolicies` through a spread, or has a shape the command cannot edit
 - the project already has a `users` table, a file with Drizzle tables cannot be parsed, or not every
-  TypeScript file under `src/` can be read (over 1 MiB, no access, a linked folder, or more than
-  2,000 files)
+  TypeScript file under `src/` can be read: over 1 MiB, no access, a linked file or folder, more
+  than 16 levels deep, or more than 2,000 files (this refusal names no file)
 - `src/modules/account/` or `src/database/user-table.ts` already exists
 - one of the pages and guards, or `src/modules/index.ts`, no longer holds what the CLI wrote: the
   run names them and links the by-hand guide

@@ -579,7 +579,8 @@ export async function runAddSignIn(
   if (!sources.complete) {
     deps.error(
       'Cannot read every TypeScript file under src/ to look for a users table, so nothing was ' +
-        'written. A file there is over 1 MiB, unreadable or linked from elsewhere, or there are too many.',
+        'written. A file or folder there is over 1 MiB, unreadable, a link or more than 16 levels ' +
+        'deep, or there are more than 2,000 files.',
     );
     return EXIT_ERROR;
   }
