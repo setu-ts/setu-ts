@@ -987,6 +987,115 @@ export const orders = (ctx: IRequestContext) =>
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 
+  it.each([
+    ['cannot be read', 'denied'],
+    ['is over 1 MiB', 'large'],
+  ])('a TypeScript file under src/ that %s refuses, and nothing is written', async (_, kind) => {
+    const h = await accepted();
+    await h.write('src/legacy.ts', kind === 'large' ? 'x'.repeat(1_100_000) : 'export {};');
+    if (kind === 'denied') {
+      const readFile = h.fs.readFile.bind(h.fs);
+      h.fs.readFile = (path: string) =>
+        path === '/work/svc/src/legacy.ts'
+          ? Promise.reject(new Error('EACCES: permission denied'))
+          : readFile(path);
+    }
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain('Cannot read every TypeScript file under src/');
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it('an edited module barrel refuses, names it, and nothing is written', async () => {
+    const h = await accepted();
+    await h.write('src/modules/index.ts', 'export const mine = 1;\n');
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines).toEqual([
+      'These files were changed since setu wrote them, so nothing was written. ' +
+        `Apply the sign-in changes by hand: ${GUIDE_LINK}`,
+      '  src/modules/index.ts',
+    ]);
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it.each([
+    ['node', 'package.json', 'scripts', 'script'],
+    ['deno', 'deno.json', 'tasks', 'task'],
+  ])(
+    'on %s, a user:add entry of the developer and a broken section both refuse',
+    async (runtime, file, section, noun) => {
+      const own = await accepted('--runtime', runtime);
+      const manifest = JSON.parse(own.read(file)) as Record<string, Record<string, string>>;
+      manifest[section]!['user:add'] = 'node mine.js';
+      await own.write(file, JSON.stringify(manifest));
+      const before = snapshotOf(own);
+      const writes = own.fs.projectWrites.length;
+      expect(await own.run(['add', 'auth', '--sign-in'])).toBe(1);
+      expect(own.err.text()).toContain(
+        `${file} already has a user:add ${noun} that says something else`,
+      );
+      expectTreeUnchanged(own, before, writes);
+
+      const broken = await accepted('--runtime', runtime);
+      await broken.write(file, JSON.stringify({ ...manifest, [section]: [] }));
+      const brokenBefore = snapshotOf(broken);
+      const brokenWrites = broken.fs.projectWrites.length;
+      expect(await broken.run(['add', 'auth', '--sign-in'])).toBe(1);
+      expect(broken.err.text()).toContain(
+        `${file} has a ${section} section this command cannot edit`,
+      );
+      expectTreeUnchanged(broken, brokenBefore, brokenWrites);
+    },
+  );
+
+  it('a manifest that is not JSON refuses, and nothing is written', async () => {
+    const h = await accepted();
+    await h.write('package.json', '{ "name": ');
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain('Cannot read package.json');
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a login policy that is already there refuses, and nothing is written', async () => {
+    const h = await accepted();
+    await h.write(
+      'setu.config.ts',
+      h
+        .read('setu.config.ts')
+        .replace(
+          'reactRouter: {',
+          `reactRouter: {\n          pagePolicies: { '${LOGIN_PAGE_POLICY_KEY}': { middleware: [] } },`,
+        ),
+    );
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines).toContain('  setu.config.ts');
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a write that fails is reported, and every file is put back', async () => {
+    const h = await accepted();
+    const before = snapshotOf(h);
+    const writeFile = h.fs.writeFile.bind(h.fs);
+    let failed = false;
+    h.fs.writeFile = (path: string, data: Uint8Array) => {
+      if (!failed && path.includes('add-user')) {
+        failed = true;
+        return Promise.reject(new Error('ENOSPC: no space left on device'));
+      }
+      return writeFile(path, data);
+    };
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(failed).toBe(true);
+    expect(h.err.text()).toContain('Failed to update the project files: ');
+    expect(snapshotOf(h)).toEqual(before);
+  });
+
   it('a migration that drops a users table is not one', async () => {
     const h = await accepted();
     await h.write('src/migrations/001.ts', "export const down = (k) => k.dropTable('users');\n");

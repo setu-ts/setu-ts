@@ -575,6 +575,15 @@ export async function runAddSignIn(
     }
   }
 
+  // A file this command did not read may hold a users table.
+  if (!sources.complete) {
+    deps.error(
+      'Cannot read every TypeScript file under src/ to look for a users table, so nothing was ' +
+        'written. A file there is over 1 MiB, unreadable or linked from elsewhere, or there are too many.',
+    );
+    return EXIT_ERROR;
+  }
+
   // The schema gains one line at the end, the way `setu add agent-runs` adds
   // its tables.
   const schemaContents = /^export \* from ['"]\.\/user-table(?:\.ts)?['"]/m.test(schema)
@@ -821,7 +830,7 @@ function withProperty(source: string, object: AstNode, property: string): string
  * @param key - The section the entries live under: `scripts` or `tasks`
  * @param command - The command line the entry records
  * @returns The rewritten manifest, `undefined` when the entry already says the
- *   wanted command, or `null` when the manifest is not a plain JSON object
+ *   wanted command, or `null` when the section is not a plain object
  *   this command can edit
  */
 function withUserAddEntry(
@@ -829,12 +838,8 @@ function withUserAddEntry(
   key: 'scripts' | 'tasks',
   command: string,
 ): string | null | undefined {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(source) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
+  // The dependency edit before this one refused a manifest that is not JSON.
+  const parsed = JSON.parse(source) as Record<string, unknown>;
   const section = parsed[key];
   if (
     section !== undefined &&

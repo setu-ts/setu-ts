@@ -175,7 +175,7 @@ export const invitePolicy: PagePolicy = {
     rateLimitMiddleware({
       windowMs: 60_000,
       max: 5,
-      // The template's sign-in stores `userEmail` in the session and sets no user.
+      // The template's placeholder stores `userEmail` in the session and sets no user.
       keyGenerator: (ctx) =>
         getSession(ctx).get<string>('userEmail') ??
         defaultRateLimitKey(ctx),
@@ -185,7 +185,8 @@ export const invitePolicy: PagePolicy = {
 ```
 
 Replace the template's placeholder sign-in first: it accepts any address, and each address gets its
-own allowance.
+own allowance. After `setu add auth --sign-in`, leave `keyGenerator` out: the default key counts per
+signed-in user.
 
 Register it in `setu.config.ts` under the starter's `reactRouter.pagePolicies`, keyed by the page's
 route id (for `app/routes/_app/invite._index.tsx`, `'routes/_app/invite._index'`), as the
@@ -204,11 +205,11 @@ function InviteForm({ csrfToken }: { csrfToken: string }) {
 }
 ```
 
-The limit counts per signed-in email. A signed-out caller gets the default key: `user:<id>` →
-`ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`. Without the `keyGenerator`, users
-behind one address share a limit, unless your sign-in sets `ctx.request.user`. For a limit inside
-the action's own code, use `createQuota` (`reserve`). An app with a hand-written intent check in its
-middleware keeps it.
+With the `keyGenerator`, the limit counts per signed-in email. A signed-out caller gets the default
+key: `user:<id>` → `ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`. Without the
+`keyGenerator`, users behind one address share a limit, unless your sign-in sets `ctx.request.user`.
+For a limit inside the action's own code, use `createQuota` (`reserve`). An app with a hand-written
+intent check in its middleware keeps it.
 
 ## Refusals in loaders and resource routes: `serviceCall`
 
