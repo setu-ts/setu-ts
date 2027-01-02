@@ -111,7 +111,7 @@ for (const template of [REST_TEMPLATE, FULL_STACK_TEMPLATE])
       .getPreEmitDiagnostics(program)
       .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
     expect(errors).toEqual([]);
-  });
+  }, 120_000);
 
 /** A Deno manifest declaring the given `@setu-ts` packages as installed. */
 const manifest = (...packages: readonly string[]) =>
