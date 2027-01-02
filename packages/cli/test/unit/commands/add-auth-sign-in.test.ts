@@ -904,6 +904,21 @@ export const orders = (ctx: IRequestContext) =>
       "export const people = pgTable(\n  'users', { id: text('id').primaryKey() });\n",
       '',
     ],
+    [
+      'a renamed function and its',
+      "import { pgTable as table } from 'drizzle-orm/pg-core';\nexport const people = table('users', { id: text('id') });\n",
+      '',
+    ],
+    [
+      'a block comment inside the call and its',
+      "export const people = pgTable(/* sql */ 'users', { id: text('id') });\n",
+      '',
+    ],
+    [
+      'a line comment inside the call and its',
+      "export const people = pgTable(\n  // the SQL name\n  'users', { id: text('id') });\n",
+      '',
+    ],
   ])('a schema that already has users through %s table refuses', async (_, schema, people) => {
     const h = await accepted();
     const head = "import { pgTable, text } from 'drizzle-orm/pg-core';\n";

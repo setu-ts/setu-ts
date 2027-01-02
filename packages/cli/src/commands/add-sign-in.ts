@@ -121,6 +121,13 @@ import {
   withDependency,
 } from './add.ts';
 
+/**
+ * A call whose first argument is 'users', with or without comments before it.
+ * The generated schema shows one in a comment, so comment lines do not count.
+ */
+const USERS_CALL =
+  /^(?!\s*(?:\/\/|\*)).*\(\s*(?:(?:\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/.*\n)\s*)*(['"`])users\1/m;
+
 /** The guide section the command's refusals and output point at. */
 const GUIDE_LINK = `${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`;
 
@@ -338,14 +345,15 @@ export async function runAddSignIn(
 
   // Another `users` table, by its export or by its name in the database, would
   // hide the one this command adds or be merged with it by the next migration.
-  // The generated schema shows one in a comment, so comment lines do not count.
+  // A table function may be renamed, so in a file that names one every call
+  // that starts with 'users' counts, even a harmless one.
   const sources = await readProjectSources(deps.fs, dir);
   const tables = await schemaTableNames(sources, createConfigParseBudget());
   const usersTable =
     tables.known && tables.names.includes('users')
       ? DATABASE_SCHEMA_PATH
-      : [...sources.files].find(([, text]) =>
-          /^(?!\s*(?:\/\/|\*)).*\b(?:pg|sqlite)Table\(\s*(['"`])users\1/m.test(text),
+      : [...sources.files].find(
+          ([, text]) => /\b(?:pg|sqlite)Table/.test(text) && USERS_CALL.test(text),
         )?.[0];
   if (usersTable !== undefined) {
     deps.error(
