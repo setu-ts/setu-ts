@@ -345,7 +345,7 @@ Call `request` again in the application instead. Failed statuses and connections
 **Who:** Apps that rely on a realtime client to connect again after the server refused it.
 
 - The SSE client stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is not
-  an event stream. The WebSocket client stops after close code `1008` or `4401`.
+  an event stream. The WebSocket client stops after close code `1008`.
 - `onError` gets the reason and the state becomes `closed`. Create a new client to connect again.
 - For a token that expires, pass a function: `headers` for SSE, `url` for WebSocket. It runs before
   every connection.

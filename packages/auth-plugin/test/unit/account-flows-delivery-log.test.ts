@@ -1,7 +1,6 @@
 /**
- * A failed account-mail send logs its cause once, at warn, with no address,
- * link or token in the line — the operator could previously only read
- * "password reset delivery failed". A directory outage during the lookup keeps
+ * A failed account-mail send logs the error's name and code once, at warn, and
+ * never its text, which can repeat the address, the link or the token. A directory outage during the lookup keeps
  * the cause-free line it always had: a store error's own text may carry the
  * address or the port. The answer to the visitor never changes: the delivery
  * is detached, so the response is unaffected either way.
@@ -103,7 +102,7 @@ function build(
 }
 
 describe('the detached reset delivery log', () => {
-  it('a failed mail logs its cause once', async () => {
+  it('a failed mail logs the name of its error once', async () => {
     const logger = recordingLogger();
     const flows = build(
       failingMailer(() => new Error('smtp down')),
@@ -114,80 +113,57 @@ describe('the detached reset delivery log', () => {
     await flows.drain();
     expect(logger.lines).toHaveLength(1);
     expect(logger.lines[0]!.message).toBe('account flows: password reset delivery failed');
-    expect(logger.lines[0]!.metadata).toEqual({ stage: 'send', error: 'Error: smtp down' });
+    expect(logger.lines[0]!.metadata).toEqual({ stage: 'send', error: 'Error' });
   });
 
-  it('hides a link that carries the address and the token in another form', async () => {
-    const logger = recordingLogger();
-    let link = '';
-    const flows = build(
-      failingMailer(() => new Error(`refused ${link} end`)),
-      directory(ALICE),
-      logger,
-      (token) => (link = `https://app.test/${ALICE.email}/reset/${btoa(token)}`),
-    );
-    await flows.requestPasswordReset(ALICE.email);
-    await flows.drain();
-    expect(link).not.toBe('');
-    expect(logger.lines[0]!.metadata).toEqual({
-      stage: 'send',
-      error: 'Error: refused <hidden> end',
-    });
-  });
-
-  it('hides a URL-encoded address, and the part of an address that a long error ends with', async () => {
-    const text = async (message: string): Promise<string> => {
+  it('adds the code of the error or of its cause, and nothing that is not a plain code', async () => {
+    const logged = async (error: unknown): Promise<unknown> => {
       const logger = recordingLogger();
       const flows = build(
-        failingMailer(() => new Error(message)),
+        failingMailer(() => error as Error),
         directory(ALICE),
         logger,
       );
       await flows.requestPasswordReset(ALICE.email);
       await flows.drain();
-      return (logger.lines[0]!.metadata as { error: string }).error;
+      return logger.lines[0]!.metadata;
     };
-    expect(await text(`POST /v3/${encodeURIComponent(ALICE.email)}/messages`)).toBe(
-      'Error: POST /v3/<hidden>/messages',
-    );
-    // Every cut position inside the address.
-    for (let start = 8150; start < 8192; start++) {
-      const shown = await text('x'.repeat(start) + ALICE.email + 'y'.repeat(100));
-      expect(shown).toMatch(/^Error: x+(?:<hid?d?e?n?>?|<h?)?… \[truncated\]$/);
+    const refused = Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
+    expect(await logged(refused)).toEqual({ stage: 'send', error: 'Error', code: 'ECONNREFUSED' });
+    expect(await logged(new TypeError('wrapped', { cause: refused }))).toEqual({
+      stage: 'send',
+      error: 'TypeError',
+      code: 'ECONNREFUSED',
+    });
+    expect(await logged(Object.assign(new Error('x'), { code: 550 }))).toEqual({
+      stage: 'send',
+      error: 'Error',
+      code: 550,
+    });
+    const hostile = {
+      name: ALICE.email,
+      code: `https://app.test/${ALICE.email}`,
+      get cause(): never {
+        throw new Error('no cause');
+      },
+    };
+    for (const value of [hostile, undefined, null, 'refused alice@example.com']) {
+      expect(await logged(value)).toEqual({ stage: 'send', error: 'Error' });
     }
   });
 
-  it('hides the address and the token that the mail service repeats in its error', async () => {
+  it('never logs the text of the error, which can repeat the address, the link and the token', async () => {
     const logger = recordingLogger();
-    let token = '';
-    const mailer = failingMailer((message) => {
-      token = /token=([\w.~-]+)/.exec(JSON.stringify(message))?.[1] ?? '';
-      return new Error(`refused ALICE@example.com https://app.test/reset?token=${token} end`);
-    });
+    const mailer = failingMailer((message) => new Error(`refused ${JSON.stringify(message)}`));
     const flows = build(mailer, directory(ALICE), logger);
-    await flows.requestPasswordReset('Alice@Example.com');
+    await flows.requestPasswordReset(ALICE.email);
     await flows.drain();
-    expect(token.length).toBeGreaterThan(20);
-    expect(logger.lines[0]!.metadata).toEqual({
-      stage: 'send',
-      error: 'Error: refused <hidden> <hidden> end',
-    });
-  });
-
-  it('hides an address whose domain the mail service writes in Punycode', async () => {
-    const logger = recordingLogger();
-    const email = 'anna@b\u00fccher.example';
-    const flows = build(
-      failingMailer(() => new Error(`refused anna@xn--bcher-kva.example and ${email}`)),
-      directory({ ...ALICE, email }),
-      logger,
-    );
-    await flows.requestPasswordReset(email);
-    await flows.drain();
-    expect(logger.lines[0]!.metadata).toEqual({
-      stage: 'send',
-      error: 'Error: refused <hidden> and <hidden>',
-    });
+    expect(logger.lines).toEqual([
+      {
+        message: 'account flows: password reset delivery failed',
+        metadata: { stage: 'send', error: 'Error' },
+      },
+    ]);
   });
 
   it('a directory outage during the lookup keeps the cause-free line', async () => {

@@ -1442,8 +1442,7 @@ All notable changes to this project are documented here. The format follows
   provider's status code.
 - **audit-plugin** (#PENDING) — An entry that cannot be read stays in a filtered or limited read. A
   `redaction.fields` entry uses the `classification` and `redactor` it inherits.
-- **auth-plugin** (#PENDING) — A failed password-reset mail logs its cause, without the address and
-  the token.
+- **auth-plugin** (#PENDING) — A failed password-reset mail logs the error's name and code.
 - **auth-plugin** (#PENDING) — A number as `accessToken.expiresIn`, and a store, `jwt` or Redis
   client without the needed methods, are refused at the start instead of at the first use.
 - **cache-plugin** (#PENDING) — The start warning names a top-level option that `CachePlugin` does

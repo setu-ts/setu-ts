@@ -1009,7 +1009,7 @@ it('reports nothing when the url function fails after the client closed', async 
   expect(errors).toEqual([]);
 });
 
-it.each([1008, 4401])('stops for good when the server closes with %i after opening', (code) => {
+it('stops for good when the server closes with 1008 after opening', () => {
   let sockets = 0;
   const socket = new FakeSocket();
   const errors: unknown[] = [];
@@ -1026,9 +1026,9 @@ it.each([1008, 4401])('stops for good when the server closes with %i after openi
   });
   try {
     socket.open();
-    socket.serverCloses(code);
+    socket.serverCloses(1008);
 
-    expect(errors).toEqual([new Error(`Realtime connection refused with close code ${code}.`)]);
+    expect(errors).toEqual([new Error('Realtime connection refused with close code 1008.')]);
     expect(states[states.length - 1]).toBe('closed');
     expect(client.state).toBe('closed');
     expect(sockets).toBe(1);
@@ -1054,9 +1054,9 @@ it('stops for good when the refusal close arrives before the socket opens', () =
   });
   try {
     expect(client.state).toBe('connecting');
-    socket.serverCloses(4401);
+    socket.serverCloses(1008);
 
-    expect(errors).toEqual([new Error('Realtime connection refused with close code 4401.')]);
+    expect(errors).toEqual([new Error('Realtime connection refused with close code 1008.')]);
     expect(states).not.toContain('open');
     expect(states[states.length - 1]).toBe('closed');
     expect(client.state).toBe('closed');

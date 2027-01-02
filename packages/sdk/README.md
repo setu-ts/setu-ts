@@ -796,11 +796,11 @@ becomes `closed`. Create a new client to connect again.
 
 - `createSseClient` stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is
   not `text/event-stream`. Network errors, `5xx`, `408` and `429` connect again.
-- `createRealtimeClient` stops after close code `1008` or `4401`. Every other close connects again.
+- `createRealtimeClient` stops after close code `1008`. Every other close connects again.
 
 A handshake refused by a guard (401, 403, 503) is tried again, because the platform does not tell
-the client the status. To stop the client, accept the connection and close it with code 1008 or
-4401, or set `maxAttempts`.
+the client the status. To stop the client, accept the connection and close it with code 1008, or set
+`maxAttempts`.
 
 For a token that expires, pass a function. It runs before every connection and may be asynchronous;
 one that fails counts as a failed connection.
