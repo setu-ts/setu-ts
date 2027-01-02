@@ -44,7 +44,8 @@ export function renderMemberPointer(): string {
  * under a strict npm layout.
  */
 function addFirst(facts: ProjectFacts, pkg: string | undefined): string {
-  if (pkg === undefined || facts.installed.has(pkg)) return '';
+  // Every Worker declares cloudflare-plugin for its entry; the command still registers the plugin.
+  if (pkg === undefined || (facts.installed.has(pkg) && pkg !== 'cloudflare-plugin')) return '';
   return ` Run \`setu add ${pkg.replace(/-plugin$/, '')}\` first.`;
 }
 

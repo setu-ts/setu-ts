@@ -475,10 +475,11 @@ What `setu check` saw, by case:
 
 The warning covers installed providers: zero-config ones, and those whose registration `setu add`
 prints (the database's Drizzle and Prisma arms, vector store, session and others); `auth-plugin` is
-exempt, its helpers work without the plugin. A call in another file under `src/` that imports the
-package counts. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config
-is not asked for a plugin `setu add` refuses there, nor for `MessagingPlugin` when its
-`CloudflarePlugin` call already carries the messaging arm.
+exempt, its helpers work without the plugin, and `cloudflare-plugin` is reported only when the
+config imports `CloudflarePlugin`. A call in another file under `src/` that imports the package
+counts. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not
+asked for a plugin `setu add` refuses there, nor for `MessagingPlugin` when its `CloudflarePlugin`
+call already carries the messaging arm.
 
 ### setu.W011
 

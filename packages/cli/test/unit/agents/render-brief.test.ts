@@ -318,7 +318,7 @@ describe('corrections and the index sentence', () => {
     );
     const cloudflare = new Set(['common', 'runtime', 'cloudflare-plugin']);
     expect(correctionsOf(renderBrief(agentFacts({ ...facts, installed: cloudflare })))).toBe(
-      "- Wrong: a module-level `Map` as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })`",
+      "- Wrong: a module-level `Map` as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })` Run `setu add cloudflare` first.",
     );
     // Declared by hand, the package is there to import.
     const declared = new Set([...starter, 'storage-plugin']);

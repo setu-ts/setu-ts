@@ -531,8 +531,8 @@ export interface TemplateHost {
  *
  * Cloudflare invokes a queue consumer through a **module-level export**, not
  * through `fetch`, so a template whose capabilities include consuming a queue
- * has to contribute one. The rendered export reuses the entry's memoised
- * `boot(env)`: a second application would mean a second broker with its own
+ * has to contribute one. The rendered export reuses the entry's
+ * `withApplication`: a second application would mean a second broker with its own
  * dispatch table, and the subscriptions registered on one would be invisible to
  * the other.
  *

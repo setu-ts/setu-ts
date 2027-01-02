@@ -626,3 +626,13 @@ describe('no W006 after each written registration', () => {
     });
   }
 });
+
+it('reports cloudflare-plugin without a call only when the config imports CloudflarePlugin', async () => {
+  const app =
+    "import { createApplication } from '@setu-ts/kernel';\nexport const createApp = () => createApplication({ plugins: [] });\n";
+  const imported = "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" + app;
+  expect(await unregistered(app, ['cloudflare-plugin'])).toEqual([]);
+  expect(await unregistered(imported, ['cloudflare-plugin'])).toMatchObject([
+    { kind: 'plugin-unregistered', symbol: 'CloudflarePlugin' },
+  ]);
+});

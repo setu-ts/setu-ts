@@ -16,8 +16,10 @@ Services registered under a standard capability token must implement its whole i
 
 ### Use `createApplicationRunner` in an existing Worker (optional)
 
-Add `@setu-ts/cloudflare-plugin` at the same version as your other Setu packages. In `src/index.ts`,
-replace the cache and boot functions with this import and declaration:
+Add `@setu-ts/cloudflare-plugin` at the same version as your other Setu packages. Move anything you
+added to `boot()` after `app.start()`, such as `queue.process(...)`, into a plugin in
+`setu.config.ts`. Then, in `src/index.ts`, replace the cache and boot functions with this import and
+declaration:
 
 ```typescript
 import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
@@ -25,8 +27,9 @@ import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
 const withApplication = createApplicationRunner((env) => createApp(env, waitUntil), waitUntil);
 ```
 
-Remove the unused `IKernelApplication` import. Keep your handler exports and factory arguments. For
-full-stack, keep passing `undefined, { serverBuild }` after `waitUntil`.
+Keep handler exports that already call `withApplication`. In an older entry, run each handler's body
+through `withApplication(env, async (app) => …)`. For full-stack, keep passing
+`undefined, { serverBuild }` after `waitUntil`. Remove the unused `IKernelApplication` import.
 
 ### Handle outbound failures from `sdk` and `discoveryFetch()`
 

@@ -6,7 +6,8 @@
  * function AND a structurally typed processor factory, so `setu add queue` wires the
  * existing file with no migration.
  * A Cloudflare Workers project has no factory at all: Cloudflare Queues deliver
- * the job to `run<Name>Job` through `boot()`, so the file emits only that function.
+ * the job to `run<Name>Job`, which a plugin in `setu.config.ts` registers, so the file emits only
+ * that function.
  * Class-based projects emit a decorated processor through the ingress seam.
  *
  * Class-based projects require queue-plugin; the command refuses before writing
@@ -320,12 +321,19 @@ ${members}
 /**
  * Runs the ${names.kebab} job.
  *
- * Cloudflare Queues deliver jobs to a Worker. Nothing runs this one until
- * \`boot()\` in \`src/index.ts\` names it, after \`await app.start()\`:
+ * Cloudflare Queues deliver jobs to a Worker. Nothing runs this one until a plugin
+ * registers it. Add this one to \`plugins\` in \`setu.config.ts\`:
  *
  * \`\`\`typescript
- * const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
- * queue.process<${names.pascal}JobData>(${names.screaming}_JOB, run${names.pascal}Job);
+ * {
+ *   name: '${names.kebab}-job',
+ *   version: '1.0.0',
+ *   dependencies: [CAPABILITIES.QUEUE],
+ *   register(ctx) {
+ *     const queue = ctx.services.get(CAPABILITIES.QUEUE);
+ *     queue.process<${names.pascal}JobData>(${names.screaming}_JOB, run${names.pascal}Job);
+ *   },
+ * }
  * \`\`\`
  *
  * It needs two more things:
