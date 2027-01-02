@@ -341,15 +341,16 @@ export async function runAddSignIn(
   // The generated schema shows one in a comment, so comment lines do not count.
   const sources = await readProjectSources(deps.fs, dir);
   const tables = await schemaTableNames(sources, createConfigParseBudget());
-  if (
-    (tables.known && tables.names.includes('users')) ||
-    [...sources.files.values()].some((text) =>
-      /^(?!\s*(?:\/\/|\*)).*Table\(\s*(['"`])users\1/m.test(text),
-    )
-  ) {
+  const usersTable =
+    tables.known && tables.names.includes('users')
+      ? DATABASE_SCHEMA_PATH
+      : [...sources.files].find(([, text]) =>
+          /^(?!\s*(?:\/\/|\*)).*\b(?:pg|sqlite)Table\(\s*(['"`])users\1/m.test(text),
+        )?.[0];
+  if (usersTable !== undefined) {
     deps.error(
-      'The project already has a users table, the name the sign-in table takes, so nothing was ' +
-        `written. To sign in with your own table, write the sign-in by hand: ${GUIDE_LINK}`,
+      `${escapeName(usersTable)} already has a users table, the name the sign-in table takes, so ` +
+        `nothing was written. To sign in with your own table, write the sign-in by hand: ${GUIDE_LINK}`,
     );
     return EXIT_ERROR;
   }
@@ -564,7 +565,7 @@ export async function runAddSignIn(
 
   // The schema gains one line at the end, the way `setu add agent-runs` adds
   // its tables.
-  const schemaContents = /^export \* from ['"]\.\/user-table/m.test(schema)
+  const schemaContents = /^export \* from ['"]\.\/user-table(?:\.ts)?['"]/m.test(schema)
     ? schema
     : `${schema}${schema.endsWith('\n') ? '' : '\n'}${USER_TABLE_EXPORT}\n`;
 

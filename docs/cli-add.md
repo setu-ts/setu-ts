@@ -136,8 +136,8 @@ It refuses, writing nothing, and names the file or the missing step, when:
 - a workspace root runs it: pass `--dir <member directory>`
 - the project targets Workers: it writes a Drizzle user table, and a Worker keeps its database in D1
 - `src/database/client.ts` was edited, or it or `src/database/schema.ts` is missing
-- `setu.config.ts` already registers auth, already has a policy for the login page or may get one
-  through a spread, or has a shape the command cannot edit
+- `setu.config.ts` already registers auth, already has a policy for the login page, may get
+  `pagePolicies` through a spread, or has a shape the command cannot edit
 - the project already has a `users` table
 - `src/modules/account/` or `src/database/user-table.ts` already exists
 - one of the pages and guards, or `src/modules/index.ts`, no longer holds what the CLI wrote: the

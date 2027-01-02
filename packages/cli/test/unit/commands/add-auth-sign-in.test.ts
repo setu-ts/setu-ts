@@ -915,10 +915,13 @@ export const orders = (ctx: IRequestContext) =>
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 
-  it('a comment that mentions ./user-table does not stand in for the export', async () => {
+  it.each([
+    ['a comment that mentions ./user-table', '// see ./user-table later'],
+    ['a file with a longer name', "export * from './user-tables.ts';"],
+  ])('%s does not stand in for the export', async (_, line) => {
     const h = await accepted();
     const schema = h.read(DATABASE_SCHEMA_PATH);
-    await h.write(DATABASE_SCHEMA_PATH, `// see ./user-table later\n${schema}`);
+    await h.write(DATABASE_SCHEMA_PATH, `${line}\n${schema}`);
     expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
     expect(h.read(DATABASE_SCHEMA_PATH)).toContain("\nexport * from './user-table.ts';");
   });
@@ -937,6 +940,12 @@ export const orders = (ctx: IRequestContext) =>
     expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
     expect(h.err.text()).toContain('  setu.config.ts');
     expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it('a migration that drops a users table is not one', async () => {
+    const h = await accepted();
+    await h.write('src/migrations/001.ts', "export const down = (k) => k.dropTable('users');\n");
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
   });
 
   it('a policy followed by a comment keeps a configuration that parses', async () => {
