@@ -18,7 +18,7 @@
 import type { DerivedNames, GeneratedFile, SchematicOptions } from './registry.ts';
 import { ingressNames, INGRESS_SEAM } from '../seams/ingress.ts';
 import { JOBS_SEAM } from '../seams/jobs.ts';
-import { seamNames } from '../seams/seam-spec.ts';
+import { renderImport, seamNames } from '../seams/seam-spec.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 import { examplePayloadObject, fieldInterfaceMembers } from '../utils/fields.ts';
 import { renderEquals, testHarnessFor } from './test-harness.ts';
@@ -230,7 +230,7 @@ function jobTest(
     return {
       path: `${INGRESS_SEAM.dir}/${ingress.kebab}.test.ts`,
       contents: `${testHarnessFor(runtime).imports}
-import { ${ingress.pascal}Ingress, ${names.screaming}_JOB } from './${ingress.kebab}${INGRESS_SEAM.suffix}';
+${renderImport([`${ingress.pascal}Ingress`, `${names.screaming}_JOB`], `./${ingress.kebab}${INGRESS_SEAM.suffix}`)}
 
 describe('${names.kebab} job', () => {
   it('processes the job', async () => {
@@ -254,7 +254,7 @@ describe('${names.kebab} job', () => {
       path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,
       contents: `${testHarnessFor(runtime).imports}
 import type { IServiceRegistry } from '@setu-ts/common';
-import { ${factory}, ${names.screaming}_JOB } from './${names.kebab}.job.ts';
+${renderImport([factory, `${names.screaming}_JOB`], `./${names.kebab}.job.ts`)}
 
 describe('${names.kebab} job', () => {
   it('processes the job', async () => {
@@ -289,7 +289,7 @@ describe('${names.kebab} job', () => {
   return {
     path: `${JOBS_SEAM.dir}/${names.kebab}.job.test.ts`,
     contents: `${testHarnessFor(runtime).imports}
-import { ${names.screaming}_JOB, run${names.pascal}Job } from './${names.kebab}.job.ts';
+${renderImport([`${names.screaming}_JOB`, `run${names.pascal}Job`], `./${names.kebab}.job.ts`)}
 
 describe('${names.kebab} job', () => {
   it('runs the job', async () => {

@@ -239,7 +239,7 @@
     },
     {
       "path": "src/ingress/products-job.test.ts",
-      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport { ProductsJobIngress, PRODUCTS_JOB } from './products-job.ingress.ts';\n\ndescribe('products job', () => {\n  it('processes the job', async () => {\n    assert.deepStrictEqual(PRODUCTS_JOB, 'products');\n    await new ProductsJobIngress().process({\n      id: 'example',\n      name: PRODUCTS_JOB,\n      data: { id: 'example' },\n      attempts: 1,\n      signal: new AbortController().signal,\n      updateProgress: () => Promise.resolve(),\n    });\n  });\n});\n"
+      "contents": "import { describe, it } from 'node:test';\nimport assert from 'node:assert';\nimport { PRODUCTS_JOB, ProductsJobIngress } from './products-job.ingress.ts';\n\ndescribe('products job', () => {\n  it('processes the job', async () => {\n    assert.deepStrictEqual(PRODUCTS_JOB, 'products');\n    await new ProductsJobIngress().process({\n      id: 'example',\n      name: PRODUCTS_JOB,\n      data: { id: 'example' },\n      attempts: 1,\n      signal: new AbortController().signal,\n      updateProgress: () => Promise.resolve(),\n    });\n  });\n});\n"
     }
   ],
   "event-functional": [

@@ -183,6 +183,14 @@ export const ${SERVICE_PORT_EXPORT} = ${member.port};${member.vitePort === undef
 /** Every OTHER member of this workspace, by service name. */
 export const ${SERVICE_ENDPOINTS_EXPORT} = ${endpoints};
 
+/** The options of the DNS provider, which a deployed member uses. */
+interface DnsDiscovery {
+  readonly provider: 'dns';
+  readonly mode: 'srv';
+  readonly domainTemplate: string;
+  readonly cacheTtlMs?: number;
+}
+
 /**
  * The discovery options ${CONFIG_MODULE} registers.
  *
@@ -197,12 +205,7 @@ export const ${SERVICE_ENDPOINTS_EXPORT} = ${endpoints};
  */
 export function ${DISCOVERY_OPTIONS_EXPORT}():
   | { readonly provider: 'static'; readonly services: typeof ${SERVICE_ENDPOINTS_EXPORT} }
-  | {
-      readonly provider: 'dns';
-      readonly mode: 'srv';
-      readonly domainTemplate: string;
-      readonly cacheTtlMs?: number;
-    } {
+  | DnsDiscovery {
   if (${profile.envGet('SETU_DISCOVERY')} === 'dns') {
     const namespace = ${profile.envGet('POD_NAMESPACE')} ?? '';
     if (namespace === '') {
