@@ -1237,17 +1237,17 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#676) — `setu add audit --storage log|memory|file` chooses where the audit trail goes.
 - **cli** (#676) — `setu credentials set <NAME>` stores one value in the encrypted credentials file.
   It asks for the value without showing it, or reads it from standard input.
-- **cli** (PR pending) — `setu add database --type drizzle` writes `src/database/schema.ts` and the
-  client module `src/database/client.ts`, registers the plugin from them, and records the dialect
-  driver in the project's dependencies.
-- **database-plugin** (PR pending) — Drizzle options take `onClose`, called once after the adapter
-  has disconnected, and an empty `drizzleTables` starts.
-- **cli** (PR pending) — `setu g module --page` writes the record and edit pages beside the list
-  page, and the list shows every field in a table.
-- **cli** (PR pending) — `setu check` reports `setu.W013` when a `getRepository` call names no entry
-  of the Drizzle table map. Not breaking
+- **cli** (#679) — `setu add database --type drizzle` writes `src/database/schema.ts` and the client
+  module `src/database/client.ts`, registers the plugin from them, and records the dialect driver in
+  the project's dependencies.
+- **database-plugin** (#679) — Drizzle options take `onClose`, called once after the adapter has
+  disconnected, and an empty `drizzleTables` starts.
+- **cli** (#679) — `setu g module --page` writes the record and edit pages beside the list page, and
+  the list shows every field in a table.
+- **cli** (#679) — `setu check` reports `setu.W013` when a `getRepository` call names no entry of
+  the Drizzle table map. Not breaking
   ([upgrade step](docs/upgrading.md#check-the-repository-names-setuw013-names)).
-- **cli** (PR pending) — `setu add auth --sign-in` writes the ready-made password sign-in of the
+- **cli** (#679) — `setu add auth --sign-in` writes the ready-made password sign-in of the
   full-stack template: the users table, the account module, the pages and guards, and the `auth` and
   `pagePolicies` wiring, with a `user:add` script for the first user.
 
@@ -2300,7 +2300,7 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#676) — `setu add auth --signed-values` compares `SIGNING_SECRET` with each key of a
   comma-separated `JWT_SECRET`.
 - **cli** (#676) — The layout `setu add view` writes takes the page's `lang` and `dir`.
-- **cli** (PR pending) — Generated REST tests delete the records they create.
+- **cli** (#679) — Generated REST tests delete the records they create.
 
 ## [0.14.1] — 2026-12-24
 
