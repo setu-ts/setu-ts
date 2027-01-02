@@ -70,6 +70,73 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A tool name's grammar, the same one the endpoint's discovery publishes. */
+const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * The title, `repeatable`, `readOnly` and `destructive` checks a route marker
+ * and a plugin tool declaration share: a present member must have the type
+ * its declaration gives it, so an ill-typed one is refused at start instead
+ * of being read as absent later.
+ *
+ * @param tool - The declaration or marker, as a plain record
+ * @param refuse - The refusal used by every other tool check
+ */
+function checkMcpToolMarkerFields(
+  tool: Record<string, unknown>,
+  refuse: (message: string) => never,
+): void {
+  const title: unknown = tool.title;
+  if (title !== undefined && typeof title !== 'string')
+    refuse(`Invalid MCP title; received ${describeValueKind(title)}.`);
+  if (tool.repeatable !== undefined && tool.repeatable !== true)
+    refuse(
+      `MCP repeatable must be true when present; received ${describeValueKind(tool.repeatable)}.`,
+    );
+  if (tool.readOnly !== undefined && typeof tool.readOnly !== 'boolean')
+    refuse(
+      'MCP readOnly must be true or false when present; received ' +
+        `${describeValueKind(tool.readOnly)}.`,
+    );
+  if (tool.destructive !== undefined && typeof tool.destructive !== 'boolean')
+    refuse(
+      'MCP destructive must be true or false when present; received ' +
+        `${describeValueKind(tool.destructive)}.`,
+    );
+  if (tool.readOnly === true && tool.destructive === true)
+    refuse('MCP readOnly and destructive cannot both be true.');
+}
+
+/**
+ * Validates the `mcpTool()` argument with the plugin's own tool checks, so a
+ * promise or a member of the wrong type is refused at registration instead of
+ * being branded as a marker that `mcpToolMetadataOf` then reads as absent. A
+ * well-typed value that breaks a rule (a name outside the grammar, a blank
+ * description) is left to discovery, whose refusal names the route.
+ *
+ * @param meta - The metadata as given, before TypeScript's own refusal
+ * @throws {McpPluginConfigurationError} Naming the first mistyped member
+ * @since 0.15.0
+ */
+export function validateMcpToolMarker(meta: unknown): void {
+  const refuse = (message: string): never => {
+    throw new McpPluginConfigurationError(message);
+  };
+  if (!isRecord(meta) || typeof (meta as { readonly then?: unknown }).then === 'function') {
+    // A thenable is refused like the plugin's own object checks refuse one: the
+    // awaited value, not the promise, is the metadata.
+    refuse(`Invalid MCP tool metadata; received ${describeValueKind(meta)}.`);
+  } else {
+    if (meta.name !== undefined && typeof meta.name !== 'string') {
+      refuse(`Invalid MCP tool name; received ${describeValueKind(meta.name)}.`);
+    }
+    if (meta.description !== undefined && typeof meta.description !== 'string') {
+      refuse(`MCP description must be non-empty; received ${describeValueKind(meta.description)}.`);
+    }
+    checkMcpToolMarkerFields(meta, refuse);
+  }
+}
+
 /**
  * Checks `allowedOrigins` and answers the checked copy, which the resolved
  * options freeze. Each entry is read once, stopping at the first one that is
@@ -136,11 +203,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
           ? `${tool.route.method} ${tool.route.path}: ${message}`
           : message,
       );
-    if (
-      !isRecord(tool) ||
-      typeof tool.name !== 'string' ||
-      !/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)
-    ) {
+    if (!isRecord(tool) || typeof tool.name !== 'string' || !TOOL_NAME_PATTERN.test(tool.name)) {
       const kind = describeValueKind(tool);
       refuse(
         `Invalid MCP tool name; received ${kind === 'an object' ? describeValueKind(tool.name) : kind}.`,
@@ -149,9 +212,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     const description: unknown = tool.description;
     if (typeof description !== 'string' || description.trim().length === 0)
       refuse(`MCP description must be non-empty; received ${describeValueKind(description)}.`);
-    const title: unknown = tool.title;
-    if (title !== undefined && typeof title !== 'string')
-      refuse(`Invalid MCP title; received ${describeValueKind(title)}.`);
+    checkMcpToolMarkerFields(tool, refuse);
     if (
       !isRecord(tool.route) ||
       !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(tool.route.method) ||
@@ -161,22 +222,6 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     if (names.has(tool.name)) refuse(`Duplicate MCP tool: ${tool.name}`);
     names.add(tool.name);
     if (tool.route.path === path) refuse('An MCP tool cannot bind to its own endpoint.');
-    if (tool.repeatable !== undefined && tool.repeatable !== true)
-      refuse(
-        `MCP repeatable must be true when present; received ${describeValueKind(tool.repeatable)}.`,
-      );
-    if (tool.readOnly !== undefined && typeof tool.readOnly !== 'boolean')
-      refuse(
-        'MCP readOnly must be true or false when present; received ' +
-          `${describeValueKind(tool.readOnly)}.`,
-      );
-    if (tool.destructive !== undefined && typeof tool.destructive !== 'boolean')
-      refuse(
-        'MCP destructive must be true or false when present; received ' +
-          `${describeValueKind(tool.destructive)}.`,
-      );
-    if (tool.readOnly === true && tool.destructive === true)
-      refuse('MCP readOnly and destructive cannot both be true.');
     return Object.freeze({ ...tool, route: Object.freeze({ ...tool.route }) });
   });
   const serverInfo =

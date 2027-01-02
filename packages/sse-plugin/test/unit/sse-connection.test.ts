@@ -4,6 +4,7 @@
  * @module
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fallbackErrorStatus } from '@setu-ts/common';
 import type { HandlerResult, JsonValue } from '@setu-ts/common';
 import { SseConnection } from '../../src/connection/sse-connection.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
@@ -396,39 +397,21 @@ describe('SseConnection', () => {
   // C1 — REAL byte-length backpressure (no desiredSize mocks)
   // ---------------------------------------------------------------------------
 
-  it('should close connection when real backlog exceeds ~1 MiB (C1 regression)', () => {
-    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
-    const teardown = captureControllers((ctrl) => controllers.push(ctrl));
+  it('errors the response and removes the connection of a client that reads too slowly', async () => {
+    const { conn } = makeConnection();
+    const snapshot = ctx.response.snapshot();
+    if (!snapshot.streaming) throw new Error('expected an SSE stream');
+    const reader = snapshot.body.getReader();
 
-    try {
-      const ac = new AbortController();
-      const conn = new SseConnection(
-        buildFakeContext(ac.signal, () => {}),
-        runtime,
-        undefined,
-        undefined,
-        () => {
-          onClosedCalled++;
-        },
-      );
+    const data = 'x'.repeat(100_000);
+    for (let index = 0; index < 13; index++) conn.send({ data });
 
-      expect(controllers.length).toBeGreaterThan(0);
-
-      // Enqueue enough frames to exceed 1 MiB total.
-      // Each "data: x\n\n" frame is 11 bytes. Need > ~95000 frames.
-      // Use a more efficient approach: large frames with many chars.
-      const bigData = 'x'.repeat(10000); // each: "data: <big>\n\n" = ~10012 bytes
-      const framesNeeded = 120; // 120 * 10012 ≈ 1.2 MiB
-      for (let i = 0; i < framesNeeded; i++) {
-        conn.send({ data: bigData });
-      }
-
-      // After exceeding 1 MiB backlog, backpressure should force-close.
-      expect(conn.isOpen).toBe(false);
-      expect(onClosedCalled).toBe(1);
-    } finally {
-      teardown();
-    }
+    expect(conn.isOpen).toBe(false);
+    expect(onClosedCalled).toBe(1);
+    const failure: unknown = await reader.read().catch((error: unknown) => error);
+    expect(String(failure)).toContain('a client that reads too slowly');
+    expect(fallbackErrorStatus(failure)).toBe(408);
+    conn.close();
   });
 
   it('should NOT close when modest burst is well under 1 MiB', () => {

@@ -231,6 +231,8 @@ describe('a symlinked member (shared helper, the project commands)', () => {
     ['client', 'setu client', ['client']],
     ['types', 'setu types', ['types']],
     ['build', 'setu build', ['build']],
+    ['credentials init', 'setu credentials init', ['credentials', 'init']],
+    ['credentials set', 'setu credentials set', ['credentials', 'set', 'NAME']],
     ['devtool enable', 'setu devtool enable <member>', ['devtool', 'enable']],
   ];
 

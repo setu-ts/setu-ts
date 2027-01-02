@@ -12,7 +12,11 @@ import type {
   StorageObjectDetails,
 } from '@setu-ts/common';
 import { collectUploadStream } from './upload-stream.ts';
-import { assertStreamOptions, readSignedExpiry } from './upload-options.ts';
+import {
+  assertStorableContentType,
+  assertStreamOptions,
+  readSignedExpiry,
+} from './upload-options.ts';
 import { assertDownloadName } from '../services/download-name.ts';
 import { resolveRangeEnd } from '../services/storage-range.ts';
 import { resolveListLimit } from '../services/storage-list.ts';
@@ -96,6 +100,11 @@ export class MemoryProvider implements StorageProvider {
    * @param options - Object attributes to record with the bytes
    */
   put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
+    try {
+      assertStorableContentType(options?.contentType);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     this.#store.set(path, {
       // Not `slice()`: on a Node `Buffer` that shares the caller's memory.
       data: new Uint8Array(data),

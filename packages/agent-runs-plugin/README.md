@@ -33,9 +33,11 @@ export function runs(model: LanguageModel) {
 Register `RuntimePlugin` and `DatabasePlugin` before this plugin. A definition that names a tool in
 `transactionalTools` also needs
 `IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })`;
-without it the application does not start and the error names the option. Scheduled idempotency
-purging needs a scheduler instead. The plugin provides `CAPABILITIES.AGENT_RUNS`
-(`IAgentRunService`) and installs no routes. See the
+without it the application does not start and the error names the option. To purge expired keys,
+either register `SchedulerPlugin()` and omit `purge: { schedule: false }`, or call
+`purgeTransactional()` on `IIdempotencyService` (`CAPABILITIES.IDEMPOTENCY`) periodically from one
+maintenance runner. The plugin provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`) and installs
+no routes. See the
 [complete route guide](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md) and
 [public API](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#durable-agent-runs-setu-tscommon--setu-tsagent-runs-plugin--setu-tsdatabase-plugin).
 

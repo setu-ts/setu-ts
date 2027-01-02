@@ -5,6 +5,10 @@
  *
  * @module
  */
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { RuntimePlatform } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -13,6 +17,7 @@ import type {
   IPluginContext,
 } from '@setu-ts/common';
 
+import { defineConfigSection, getConfigSection } from '../../src/index.ts';
 import { ConfigPlugin } from '../../src/plugin/config-plugin.ts';
 import type { ConfigPluginOptions } from '../../src/options.ts';
 import { loadConfig } from '../../src/services/load-config.ts';
@@ -46,6 +51,154 @@ async function registerAndGetSnapshot(
   const source = registry.get(CAPABILITIES.CONFIG_DIAGNOSTICS) as IConfigDiagnosticsSource;
   return source.snapshot('instance-1');
 }
+
+const PRELOAD_CASES = [
+  {
+    line: 'SETU_PLAIN=${SETU_HOST} # note',
+    node: '${SETU_HOST}',
+    deno: 'local',
+    bun: 'local',
+    value: 'local',
+  },
+  {
+    line: 'SETU_HASH=${SETU_HOST}#suffix',
+    node: '${SETU_HOST}',
+    deno: 'local',
+    bun: 'local',
+    value: 'local',
+  },
+  {
+    line: "SETU_SINGLE='${SETU_HOST} # text'",
+    node: '${SETU_HOST} # text',
+    deno: '${SETU_HOST} # text',
+    bun: 'local # text',
+    value: 'local # text',
+  },
+  {
+    line: 'SETU_DOUBLE="${SETU_HOST}\\nend"',
+    node: '${SETU_HOST}\nend',
+    deno: 'local\nend',
+    bun: 'local\nend',
+    value: 'local\nend',
+  },
+  {
+    line: 'SETU_TAB="${SETU_HOST}\\tend"',
+    node: '${SETU_HOST}\\tend',
+    deno: 'local\\tend',
+    bun: 'local\\tend',
+    value: 'local\tend',
+  },
+  {
+    line: 'export SETU_EXPORT=${SETU_HOST}',
+    node: '${SETU_HOST}',
+    deno: 'local',
+    bun: 'local',
+    value: 'local',
+  },
+  {
+    line: 'SETU_ESCAPED="\\${SETU_HOST}"',
+    node: '\\${SETU_HOST}',
+    deno: '${SETU_HOST}',
+    bun: '${SETU_HOST}',
+    value: '${SETU_HOST}',
+  },
+  { line: 'SETU_PRICE="a\\$b"', node: 'a\\$b', deno: 'a$b', bun: 'a$b', value: 'a$b' },
+] as const;
+
+const preloadKey = (line: string): string => line.split('=', 1)[0]!.replace('export ', '');
+const preloadFile = ['SETU_HOST=local', ...PRELOAD_CASES.map(({ line }) => line)].join('\n');
+const preloadPlatforms = ['node', 'deno', 'bun'] as const satisfies readonly RuntimePlatform[];
+
+describe('runtime dotenv preloading', () => {
+  it.each(preloadPlatforms)(
+    'gives whole values for what %s read from the file',
+    async (platform) => {
+      const observed = Object.fromEntries(
+        PRELOAD_CASES.map((entry) => [preloadKey(entry.line), entry[platform]]),
+      );
+      const config = await loadConfig(
+        createRuntime({
+          platform,
+          env: { SETU_HOST: 'local', ...observed },
+          fs: createFakeFileSystem({ '.env': preloadFile }),
+        }),
+        { envFilePath: '.env' },
+      );
+      for (const entry of PRELOAD_CASES) {
+        // Deno and Bun fill the references in themselves, so their value stands.
+        const expected = platform === 'node' ? entry.value : entry[platform];
+        expect(config.get(preloadKey(entry.line)), entry.line).toBe(expected);
+      }
+    },
+  );
+
+  it('matches the values read by Node with --env-file', async () => {
+    await mkdir('.tmp', { recursive: true });
+    const dir = await mkdtemp(join('.tmp', 'config-preload-'));
+    try {
+      const path = join(dir, '.env');
+      await writeFile(path, preloadFile);
+      const keys = PRELOAD_CASES.map(({ line }) => preloadKey(line));
+      const stdout = execFileSync(
+        process.execPath,
+        [
+          `--env-file=${path}`,
+          '-p',
+          `JSON.stringify(${JSON.stringify(keys)}.map(key => process.env[key]))`,
+        ],
+        { encoding: 'utf8', env: {} },
+      );
+      expect(JSON.parse(stdout)).toEqual(PRELOAD_CASES.map((entry) => entry.node));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the winning file origin for a section and records a distinct override as environment', async () => {
+    const section = defineConfigSection({
+      prefix: 'DB_',
+      keys: ['URL'],
+      schema: { parse: (input: unknown) => input },
+    });
+    const runtime = createRuntime({
+      platform: 'node',
+      env: { DB_HOST: 'local', DB_URL: 'postgres://${DB_HOST}/app', OTHER: 'base-${DB_HOST}' },
+      fs: createFakeFileSystem({
+        '.env.local': 'DB_HOST=local\nDB_URL=postgres://${DB_HOST}/app\nOTHER=local-${DB_HOST}',
+        '.env': 'DB_URL=base-${DB_HOST}\nOTHER=base-${DB_HOST}',
+      }),
+    });
+    const options = {
+      envFilePath: ['.env.local', '.env'],
+      sections: [section],
+      diagnostics: {
+        enabled: true as const,
+        keys: { DB_HOST: 'host', DB_URL: 'url', OTHER: 'other' },
+        files: { '.env.local': 'local', '.env': 'base' },
+      },
+    };
+    expect(getConfigSection(await loadConfig(runtime, options), section)).toEqual({
+      URL: 'postgres://local/app',
+    });
+    const snapshot = await registerAndGetSnapshot(runtime, options);
+    expect(snapshot.entries.find((entry) => entry.keyAlias === 'url')).toMatchObject({
+      origin: 'file',
+      sourceAlias: 'local',
+      expanded: true,
+      referenceAliases: ['host'],
+      overriddenSourceAliases: ['base'],
+    });
+    expect(snapshot.entries.find((entry) => entry.keyAlias === 'other')).toMatchObject({
+      origin: 'environment',
+      expanded: false,
+    });
+    const disabled = await loadConfig(runtime, { ...options, expandVariables: false });
+    expect(disabled.get('DB_URL')).toBe('postgres://${DB_HOST}/app');
+    expect(disabled.get('OTHER')).toBe('base-${DB_HOST}');
+    const all = await loadConfig(runtime, { ...options, expandVariables: 'all' });
+    expect(all.get('OTHER')).toBe('base-local');
+  });
+});
 
 describe('fileKeys from loadEnvWithProvenance', () => {
   it('returns the winning file keys always, without diagnostics', async () => {
@@ -90,6 +243,29 @@ describe('file-only expansion', () => {
     expect(config.get<string>('PASSWORD')).toBe('pa${USER}ss');
     expect(config.get<string>('UNKNOWN_REF')).toBe('${UNKNOWN}');
     expect(config.get<string>('RAW')).toBe('a\\$b');
+  });
+
+  it('expands preloaded values from the winning dotenv file', async () => {
+    const config = await loadConfig(
+      createRuntime({
+        platform: 'node',
+        env: {
+          HOST: 'local',
+          URL: 'postgres://${HOST}/app',
+          PRICE: 'a\\$b',
+          OTHER: 'base-${HOST}',
+        },
+        fs: createFakeFileSystem({
+          '.env.local':
+            'HOST=local\nURL=postgres://${HOST}/app # database\nPRICE="a\\$b"\nOTHER=local-${HOST}\n',
+          '.env': 'URL=base-${HOST}\nOTHER=base-${HOST}\n',
+        }),
+      }),
+      { envFilePath: ['.env.local', '.env'] },
+    );
+    expect(config.get<string>('URL')).toBe('postgres://local/app');
+    expect(config.get<string>('PRICE')).toBe('a$b');
+    expect(config.get<string>('OTHER')).toBe('base-${HOST}');
   });
 
   it('gives the environment value when a key is in both a file and the environment', async () => {

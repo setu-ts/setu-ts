@@ -147,22 +147,27 @@ export function abortSilentlyOnSourceError(
   onEnd: () => void = () => {},
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    const next = await reader.read().catch(() => undefined);
+    if (next === undefined) return;
+    if (next.done) {
+      onEnd();
+      controller.close();
+    } else controller.enqueue(next.value);
+  };
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
-        try {
-          next = await reader.read();
-        } catch {
+      start(controller) {
+        void reader.closed.catch(async () => {
+          // A read that already received bytes hands them on first. It rejects
+          // when the reader has left by then.
+          await reading.catch(() => undefined);
           onEnd();
           controller.error(undefined);
-          return;
-        }
-        if (next.done) {
-          onEnd();
-          controller.close();
-        } else controller.enqueue(next.value);
+        });
       },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason) {
         onEnd();
         return reader.cancel(reason);

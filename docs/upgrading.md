@@ -12,6 +12,63 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+Services registered under a standard capability token must implement its whole interface.
+
+### Use `createApplicationRunner` in an existing Worker (optional)
+
+Add `@setu-ts/cloudflare-plugin` at the same version as your other Setu packages. Move anything you
+added to `boot()` after `app.start()`, such as `queue.process(...)`, into a plugin in
+`setu.config.ts`. Then, in `src/index.ts`, replace the cache and boot functions with this import and
+declaration:
+
+```typescript
+import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
+
+const withApplication = createApplicationRunner((env) => createApp(env, waitUntil), waitUntil);
+```
+
+Keep handler exports that already call `withApplication`. In an older entry, run each handler's body
+through `withApplication(env, async (app) => …)`. For full-stack, keep passing
+`undefined, { serverBuild }` after `waitUntil`. Remove the unused `IKernelApplication` import.
+
+### Handle outbound failures from `sdk` and `discoveryFetch()`
+
+With `errorHandler()`, a route that lets these errors pass now answers 503 when a connection could
+not be made and 504 when the SDK deadline elapsed or the connection was lost after sending. Routes
+that depend on a different response should catch the error and return their chosen status.
+
+### Configure rotation for `SessionPlugin`
+
+Apps using a managed session secret now get an ordered comma-separated list. Each key must be at
+least 32 characters; spaces around it are removed. The first key signs new sessions and all keys can
+verify them. To keep a comma or an outer space as part of a single key, pass the literal through the
+explicit `secret` option. In an existing full-stack scaffold, remove the
+`secret: config.getOrThrow<string>('SESSION_SECRET')` line from `setu.config.ts` so the plugin can
+resolve and split the named secret.
+
+### Clear fields with `null` in `database-plugin`
+
+Apps updating MongoDB or memory records should use `null` to clear a field. An `undefined` field in
+an update now leaves the stored value alone, including in a versioned update.
+
+### Give each module provider in `decorator-plugin` its own token
+
+Apps listing separate factories, or a class and a factory, under the same token now fail to start.
+Give each entry its own token, or share the same provider entry across modules.
+
+### Quote env values that contain a hash (`parseEnv`)
+
+**Who:** anyone with an unquoted `#` in a value of a `.env` file or of `k8s/secrets/<member>/.env`.
+
+Put the value in quotes: `DB_PASSWORD="abc#def"`. Then run `setu workspace deploy` again, which
+names the values a `#` shortens. An app reading its own `.env` does not warn.
+
+### Pass printable `contentType` values to `storage-plugin`
+
+Apps supplying upload content types now get 400 for characters outside printable ASCII or spaces at
+either end. Clean and validate the value before passing it to `put`, `putStream` or a signed upload.
+The same rule applies to Workers R2 storage.
+
 ### Use `windowMs` and `timeoutMs` in policies
 
 **Who:** Apps with resilience or SDK policies.
@@ -305,7 +362,7 @@ Call `request` again in the application instead. Failed statuses and connections
 **Who:** Apps that rely on a realtime client to connect again after the server refused it.
 
 - The SSE client stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is not
-  an event stream. The WebSocket client stops after close code `1008` or `4401`.
+  an event stream. The WebSocket client stops after close code `1008`.
 - `onError` gets the reason and the state becomes `closed`. Create a new client to connect again.
 - For a token that expires, pass a function: `headers` for SSE, `url` for WebSocket. It runs before
   every connection.
@@ -462,6 +519,8 @@ Follow the redirect, or ask for `/docs/` in place of `/docs`.
 
 **Who:** applications that use `PasswordHasher` (`auth-plugin`).
 
+- Keep `algorithm: 'pbkdf2'` until every instance runs the new version: a 0.14.1 instance answers
+  `500` to a sign-in with a scrypt hash.
 - Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
 - On Cloudflare Workers, set the `nodejs_compat` flag.
 - To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`, on Workers with `iterations: 100_000`.
@@ -718,6 +777,7 @@ Add the extension: `./helper.ts`, not `./helper`. Define aliases in `deno.json`.
 or `,`.
 
 - Convert environment text to a number or a boolean.
+- Pass `jwt.secret` as a string of at least 32 bytes or a `Uint8Array`.
 - Leave out an option you don't use instead of passing `null`.
 - With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema.
 - For CORS, list each origin in full, or pass a matcher function.
@@ -999,10 +1059,9 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
 
 **Who:** applications that use the cache in their own code.
 
-- When a shared load fails, every waiting caller now gets the error, unless the first caller was
-  cancelled. Retry in the caller if needed.
-- Set `joinTimeoutMs` (default 5000) above your slowest loader, or its value may never be stored
-  under steady traffic.
+- With `getOrSet` and `cacheMiddleware`, `joinTimeoutMs` (default 5000) is the delay before one
+  waiting caller starts another load. The first successful load answers every eligible caller. When
+  the newest load fails, `getOrSet` passes its error on and can retry a cancelled load.
 - A value kept by `staleSeconds` is returned past its TTL only to `getOrSet` calls that pass
   `staleSeconds`.
 - With `CachePlugin`, inside `db.transaction()`, other requests see a value from `cache.set()`, and
@@ -6755,8 +6814,9 @@ Rewrite `@hono/hono/html` and `@hono/hono/jsx` imports as `hono/html` and `hono/
 Three defects were in generated output, so an earlier scaffold keeps them until you copy the fix:
 
 - **Workers:** pin `wrangler` and `@cloudflare/workers-types` as a fresh scaffold does (see
-  [Raise the `wrangler` pins](#raise-the-wrangler-pins)), and replace `src/index.ts`'s single
-  memoized application with the per-`env` cache, so a bindings-only deploy is picked up.
+  [Raise the `wrangler` pins](#raise-the-wrangler-pins)). Use
+  [`createApplicationRunner`](#use-createapplicationrunner-in-an-existing-worker-optional) to start
+  a separate application for each environment object after a bindings-only deploy.
 - **Full-stack on Node or Bun:** run the build before production start; use `start:dev` for
   development.
 - **Generated guards:** `setu generate guard <name>` now emits `requirePermission('<name>')`, which

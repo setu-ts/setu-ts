@@ -4,6 +4,7 @@
  * @module
  */
 
+import { withHttpStatusHint } from '@setu-ts/common';
 import type {
   ByteRange,
   IStorage,
@@ -169,10 +170,12 @@ export class R2Storage implements IStorage {
   }
 
   /** R2 bindings have no presign operation. @since 0.14.0 */
-  getSignedUploadUrl(path: string, _options: SignedUploadUrlOptions): Promise<SignedUpload> {
-    return Promise.reject(
-      storageKeyRefusal(path) ?? new StorageOperationUnsupportedError('r2', 'getSignedUploadUrl'),
-    );
+  // eslint-disable-next-line require-await -- this unsupported operation rejects through its promise.
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertStorableContentType(options?.contentType);
+    throw new StorageOperationUnsupportedError('r2', 'getSignedUploadUrl');
   }
 
   /**
@@ -195,6 +198,7 @@ export class R2Storage implements IStorage {
   ): Promise<void> {
     const key = this.#key(path);
     if (options === null) throw new TypeError('putStream options cannot be null');
+    const putOptions = r2PutOptions(options);
     const sized = await withLength(body, options?.contentLength);
     // The facade covers buffered puts. The Workers binding also accepts a
     // stream and is the only place that can see its internal length.
@@ -205,7 +209,7 @@ export class R2Storage implements IStorage {
         options: R2PutOptions,
       ) => ReturnType<IR2Bucket['put']>);
     try {
-      await put.call(this.#bucket, key, sized, r2PutOptions(options));
+      await put.call(this.#bucket, key, sized, putOptions);
     } catch (error) {
       if (
         error instanceof TypeError &&
@@ -469,11 +473,24 @@ async function withLength(
   return source.pipeThrough(new FixedLengthStream(length));
 }
 
+function assertStorableContentType(value: string | undefined): void {
+  if (
+    typeof value !== 'string' ||
+    (!/[^\u0020-\u007E]/u.test(value) && !value.startsWith(' ') && !value.endsWith(' '))
+  )
+    return;
+  throw withHttpStatusHint(new Error('storage-plugin: contentType is not storable'), {
+    status: 400,
+    title: 'Bad Request',
+    detail: 'Content type may contain only printable ASCII and cannot start or end with a space.',
+  });
+}
+
 function r2PutOptions(options: PutObjectOptions | undefined): R2PutOptions {
+  const contentType = options?.contentType;
+  assertStorableContentType(contentType);
   return {
-    ...(options?.contentType === undefined
-      ? {}
-      : { httpMetadata: { contentType: options.contentType } }),
+    ...(contentType === undefined ? {} : { httpMetadata: { contentType } }),
     ...(options?.metadata === undefined ? {} : { customMetadata: options.metadata }),
   };
 }

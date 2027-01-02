@@ -205,6 +205,7 @@ import {
   causeChain,
   classifyDriverError,
   isConnectionLostMidCall,
+  commitConnectionUnavailable,
   isLockTimeout,
   isPoolAcquireTimeout,
   isTooManyValues,
@@ -276,7 +277,7 @@ function classifiedOrOriginal(
   error: unknown,
   adapterType: DatabaseAdapterType,
   entity?: string,
-  site?: 'transaction-work',
+  site?: 'transaction-work' | 'commit',
 ): unknown {
   if (httpStatusHintOf(error) !== undefined) return scrubKeepingHint(error);
   if (entity !== undefined && isTooManyValues(error)) return tooManyValues();
@@ -438,7 +439,8 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * when they refuse. A MongoDB commit the server applied without meeting the
  * write concern, or interrupted, and a commit that answered an outcome-unknown
  * signal — a PostgreSQL class `08` code except `08001`/`08003`/`08004`, or a
- * Bigtable acknowledgement lost over gRPC `14` — are the unknown outcomes mapped
+ * Bigtable acknowledgement lost over gRPC `14`, or an unreachable host or network
+ * during a read or write — are the unknown outcomes mapped
  * here: their `504` says exactly that.
  */
 function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterType): unknown {
@@ -446,7 +448,12 @@ function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterT
   // Classify the raw driver error, then scrub it: a commit rejection can
   // carry a Drizzle statement's bound values just as a repository call can.
   const kind = classifyDriverError(error, adapterType);
-  if (isUnconfirmedCall(error, adapterType)) return classifiedOrOriginal(error, adapterType);
+  if (
+    isUnconfirmedCall(error, adapterType, 'commit') ||
+    (kind === 'unavailable' && commitConnectionUnavailable(error))
+  ) {
+    return classifiedOrOriginal(error, adapterType, undefined, 'commit');
+  }
   if (
     !hasUnknownCommitResult(error) &&
     (kind === 'duplicate' ||

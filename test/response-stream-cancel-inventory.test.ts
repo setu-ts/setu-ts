@@ -321,7 +321,7 @@ const HAND_OFFS: readonly Row[] = [
     count: 1,
     cancelSettles: 'as-its-source',
     kind: 'own-construction',
-    evidence: /const observed = observe\(snapshot\.body, listeners\);/,
+    evidence: /const observed = observe\(snapshot\.body, state\);/,
   },
   {
     file: 'packages/agent-runs-plugin/src/log/respond.ts',

@@ -35,13 +35,19 @@ const COMMAND_RIGHT = /^setu add [a-z-]+$/;
 const HEADERS: readonly {
   readonly id: string;
   readonly prelude: string;
+  /** What a right that is a member of an options object stands in. */
+  readonly around?: readonly [before: string, after: string];
   readonly misspelling: readonly [from: string, to: string];
 }[] = [
   {
     id: 'rate-limit',
     prelude:
-      "import { rateLimitMiddleware } from '@setu-ts/auth-plugin';\n" +
-      "import type { PagePolicy } from '@setu-ts/react-router-plugin';",
+      "import { defaultRateLimitKey, rateLimitMiddleware } from '@setu-ts/auth-plugin';\n" +
+      "import type { ReactRouterPluginOptions } from '@setu-ts/react-router-plugin';",
+    around: [
+      "const options: { reactRouter: Pick<ReactRouterPluginOptions, 'pagePolicies'> } = { ",
+      ' };',
+    ],
     misspelling: ['windowMs', 'windowMss'],
   },
   {
@@ -65,7 +71,11 @@ const HEADERS: readonly {
     id: 'upload',
     prelude:
       "import { createUploadMiddleware } from '@setu-ts/storage-plugin';\n" +
-      "import type { PagePolicy } from '@setu-ts/react-router-plugin';",
+      "import type { ReactRouterPluginOptions } from '@setu-ts/react-router-plugin';",
+    around: [
+      "const options: { reactRouter: Pick<ReactRouterPluginOptions, 'pagePolicies'> } = { ",
+      ' };',
+    ],
     misspelling: ['maxSize', 'maxSizee'],
   },
   {
@@ -113,6 +123,7 @@ const FIXTURES = [
       'common',
       'runtime',
       'react-router-plugin',
+      'session-plugin',
       'auth-plugin',
       'storage-plugin',
       'cache-plugin',
@@ -146,13 +157,15 @@ describe('brief correction compiler', () => {
         skipped++;
         continue;
       }
+      const [before, after] = header.around ?? ['', ''];
+      const codeOf = (right: string): string => `${header.prelude}\n${before}${right}${after}`;
       const fence: Fence = {
         guide: 'brief-corrections',
         index,
         line: 1,
         heading: '## Corrections',
         lang: 'ts',
-        code: `${header.prelude}\n${entry.right}`,
+        code: codeOf(entry.right),
       };
       const classified = classify(fence);
       expect(['compile-complete', 'compile-fragment'], entry.id).toContain(classified.kind);
@@ -165,7 +178,7 @@ describe('brief correction compiler', () => {
       const [from, to] = header.misspelling;
       const broken = entry.right.replace(from, to);
       expect(broken, entry.id).not.toBe(entry.right);
-      const brokenFence: Fence = { ...fence, code: `${header.prelude}\n${broken}` };
+      const brokenFence: Fence = { ...fence, code: codeOf(broken) };
       const brokenFile = `${SCRATCH}/${entry.id}-${index}-broken.ts`;
       await writeFile(brokenFile, assembleSource(brokenFence, classify(brokenFence)));
       const negative = await compileFence(brokenFile, compiler);

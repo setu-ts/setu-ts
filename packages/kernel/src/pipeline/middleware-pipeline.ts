@@ -13,6 +13,7 @@ import type {
 import { optionChecks } from '@setu-ts/common';
 
 import { executeChain } from './execute-chain.ts';
+import type { LostErrorReporter } from './execute-chain.ts';
 import type { ChainObserver } from './execute-chain.ts';
 
 const checks = optionChecks('kernel');
@@ -134,6 +135,7 @@ export class MiddlewarePipeline implements IMiddlewareApi {
    * @param observer - Optional diagnostics observer, forwarded to the shared
    * chain executor; absent performs no additional work
    * @param checkResponseShape - Whether any route can leave a failed response shape check
+   * @param onLost - Told about an error of a `next()` nobody awaited
    * @throws {Error} If next() is called multiple times in a single middleware
    */
   execute(
@@ -141,10 +143,19 @@ export class MiddlewarePipeline implements IMiddlewareApi {
     terminal: () => Promise<void>,
     observer?: ChainObserver,
     checkResponseShape = false,
+    onLost?: LostErrorReporter,
   ): Promise<void> {
     // Returns the chain's own promise: an `async` wrapper here would add a
     // promise and a tick to every request for nothing.
     const chain = this.#compiled ?? this.compile();
-    return executeChain(chain, ctx, terminal, this.compiledNames(), observer, checkResponseShape);
+    return executeChain(
+      chain,
+      ctx,
+      terminal,
+      this.compiledNames(),
+      observer,
+      checkResponseShape,
+      onLost,
+    );
   }
 }

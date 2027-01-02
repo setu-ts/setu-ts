@@ -57,6 +57,10 @@ const VALUES: readonly (readonly [label: string, value: unknown, shown: boolean]
   ['no value', undefined, false],
   ['a function', { a: () => 1 }, false],
   ['a symbol', { a: Symbol('s') }, false],
+  ['text with U+0000', { a: 'mal\0lory' }, false],
+  ['a key with U+0000', { 'to\0': 'mallory' }, false],
+  ['half of a surrogate pair', { a: 'x\ud83d' }, false],
+  ['an emoji', { '👍': '👍' }, true],
   ['a symbol key', { [Symbol('s')]: 1 }, false],
   ['a hidden property', Object.defineProperty({}, 'a', { value: 1 }), false],
   ['a getter', { get a(): number { return 1; } }, false], // prettier-ignore

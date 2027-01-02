@@ -551,6 +551,32 @@ describe('Bulkhead slot hand-over', () => {
     expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
   });
 
+  it.each(['synchronous', 'asynchronous'] as const)(
+    'does not admit extra calls while queued callers and %s failures share a slot',
+    async (mode) => {
+      const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 2 }, undefined, onWorkers);
+      const gate = deferred<void>();
+      const running = bulkhead.run(() => gate.promise);
+      const waiting = [
+        bulkhead.run(() => Promise.resolve()),
+        bulkhead.run(() => Promise.resolve()),
+      ];
+      const failure = new Error('job failed');
+      const failedCall = (): Promise<void> => {
+        if (mode === 'synchronous') throw failure;
+        return Promise.reject(failure);
+      };
+      const arriving = gate.promise.then(() =>
+        Promise.all(Array.from({ length: 100 }, () => expectReject(bulkhead.run(failedCall)))),
+      );
+      gate.resolve();
+      const failures = await arriving;
+      await Promise.all([running, ...waiting]);
+      expect(failures.filter((error) => error === failure)).toHaveLength(1);
+      expect(failures.filter((error) => error instanceof BulkheadFullError)).toHaveLength(99);
+    },
+  );
+
   describe('on Workers, calls told of a free slot', () => {
     /** One slot and one place: A runs, B waits, and `told` runs once B is told. */
     function toldCall(told: (bulkhead: Bulkhead) => void, signal?: AbortSignal) {

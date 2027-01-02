@@ -69,9 +69,9 @@ export function withStoreFaults(store: ISessionStore): ISessionStore {
         throw storeFault(error, STORE_SOURCE);
       }
     },
-    async write(id, data, ttlMs) {
+    async write(id, data, ttlMs, options) {
       try {
-        await store.write(id, data, ttlMs);
+        await store.write(id, data, ttlMs, ...(options === undefined ? [] : [options]));
       } catch (error) {
         throw storeFault(error, STORE_SOURCE);
       }

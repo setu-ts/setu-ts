@@ -189,7 +189,10 @@ describe('generated Workers test server', () => {
     // Anchored to the file, never the working directory (M119h audit F2).
     expect(server).toContain("configPath: new URL('../../wrangler.toml', import.meta.url)");
     expect(server).not.toContain("configPath: './wrangler.toml'");
-    expect(server).toContain('const { url } = await harness.listen();');
+    expect(server).toContain('({ url } = await harness.listen());');
+    // A Worker that fails to start shows its log before the failure propagates;
+    // a started Worker never prints it.
+    expect(server).toContain('harness.debug();');
     expect(server).toContain('baseUrl: url.origin');
     expect(server).toContain('await harness.close();');
     expect(server).not.toContain("from 'node:net'");

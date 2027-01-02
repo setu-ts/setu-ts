@@ -17,7 +17,7 @@ import type {
   ITelemetryService,
 } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY, guardLogger } from '@setu-ts/common';
-import { GrpcService } from '../services/grpc-service.ts';
+import { GrpcService, startGrpcService } from '../services/grpc-service.ts';
 import type { GrpcPluginOptions } from '../interfaces/index.ts';
 import { resolveOptions } from './resolve-options.ts';
 import { loadConnectModule } from '../transports/connect-loader.ts';
@@ -129,6 +129,10 @@ export function GrpcPlugin(options: GrpcPluginOptions = {}): IPlugin {
           },
         }),
       );
+
+      ctx.lifecycle.onBootstrap(() => {
+        startGrpcService(grpcService);
+      });
 
       ctx.lifecycle.onClose(() => {
         grpcService.close();

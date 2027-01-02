@@ -363,6 +363,18 @@ interface DistributedLockSettings {
 export type DistributedLockOptions = DistributedLockSettings &
   (
     | {
+        /** Custom lock takes priority over Redis unless locking is disabled. @since 0.15.0 */
+        lock: IDistributedLock;
+        /** Optional Redis selection overridden by the custom lock. @since 0.15.0 */
+        storage?: 'redis';
+      }
+    | {
+        /** The in-process lock is used. @since 0.15.0 */
+        lock?: never;
+        /** No shared storage is configured. @since 0.15.0 */
+        storage?: never;
+      }
+    | {
         /** Selects the built-in Redis lock. @since 0.15.0 */
         storage: 'redis';
         /** The built-in Redis lock is used. @since 0.15.0 */
@@ -370,20 +382,6 @@ export type DistributedLockOptions = DistributedLockSettings &
         /** Prefix shared by replicas of one application. @since 0.15.0 */
         keyPrefix: string;
       }
-    | (
-        | {
-            /** Custom lock takes priority over Redis unless locking is disabled. @since 0.15.0 */
-            lock: IDistributedLock;
-            /** Optional Redis selection overridden by the custom lock. @since 0.15.0 */
-            storage?: 'redis';
-          }
-        | {
-            /** The in-process lock is used. @since 0.15.0 */
-            lock?: never;
-            /** No shared storage is configured. @since 0.15.0 */
-            storage?: never;
-          }
-      )
   );
 
 /**

@@ -144,8 +144,8 @@ end-to-end test pins it. This example runs on Node through `check:apps`.
 ## Session secret
 
 `setu.config.ts` falls back to a development secret so the example runs with no environment at all.
-A real deployment uses `config.getOrThrow<string>('SESSION_SECRET')` and refuses to boot without one
-— which is what the CLI scaffolds.
+A real deployment sets `SESSION_SECRET` and passes no `secret` option, as the CLI scaffolds;
+`SessionPlugin` then refuses to start without it.
 
 Read the [example deep dive](../../docs/examples.md#full-stack) for the concept and source
 walkthrough.

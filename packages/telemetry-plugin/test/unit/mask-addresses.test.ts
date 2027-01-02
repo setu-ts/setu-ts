@@ -67,6 +67,35 @@ describe('addresses in traces', () => {
     await host.shutdown();
   });
 
+  it('records the error name as exception.type for a numeric code, and the text code as control', async () => {
+    const sdk = await import('@opentelemetry/sdk-trace');
+    const resources = await import('@opentelemetry/resources');
+    const exporter = new InMemorySpanExporter();
+    const host = buildTracerHost({
+      sdkMod: sdk as unknown as OtelSdkModule,
+      resourcesMod: resources as never,
+      pluginOptions: { exporter: 'console' },
+      consoleExporterCtor: class {
+        constructor() {
+          return exporter;
+        }
+      } as never,
+    });
+    const service = new TelemetryService(host);
+    // A gRPC error carries a numeric code; the SDK would record it as `5`.
+    const grpc = Object.assign(new Error('unavailable'), { name: 'ConnectError', code: 5 });
+    await expect(
+      service.withSpan('query', () => Promise.reject(grpc), { attributes: { start: ADDRESS } }),
+    ).rejects.toBe(grpc);
+    const text = Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' });
+    await expect(service.withSpan('retry', () => Promise.reject(text))).rejects.toBe(text);
+    const spans = exporter.getFinishedSpans();
+    expect(spans).toHaveLength(2);
+    expect(spans[0]!.events[0]!.attributes?.['exception.type']).toBe('ConnectError');
+    expect(spans[1]!.events[0]!.attributes?.['exception.type']).toBe('ECONNREFUSED');
+    await host.shutdown();
+  });
+
   it("hides it from an application's own tracer host too", async () => {
     const host = createFakeTracerHost();
     await expect(
@@ -81,6 +110,22 @@ describe('addresses in traces', () => {
   it('records an error with nothing to hide as it is', () => {
     const plain = new Error('no answer');
     expect(maskException(plain)).toBe(plain);
+  });
+
+  it('drops a numeric code, so the error name is what the event records', () => {
+    const grpc = Object.assign(new Error('unavailable'), { name: 'ConnectError', code: 5 });
+    const recorded = maskException(grpc);
+    expect(recorded).not.toBe(grpc);
+    expect(recorded).not.toHaveProperty('code');
+    expect(recorded.name).toBe('ConnectError');
+    // Nothing was hidden: only the code is gone.
+    expect(recorded.message).toBe('unavailable');
+    expect(recorded.stack).toBe(grpc.stack);
+  });
+
+  it('keeps an error with a text code as it is', () => {
+    const refused = Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' });
+    expect(maskException(refused)).toBe(refused);
   });
 
   it('copies the name, and leaves out a stack the error does not have', () => {

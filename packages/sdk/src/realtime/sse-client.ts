@@ -10,6 +10,7 @@ import {
 } from '../http/client-checks.ts';
 import type { IClientTiming } from '../http/contracts.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
+import { markFetchFailure } from '../http/transport-status.ts';
 import { HttpClientError } from '../errors.ts';
 import { jitteredReconnectDelay } from './reconnect-jitter.ts';
 import { MAX_EVENT_CHARS, OVERSIZED, SseFrameParser } from './sse-frame-parser.ts';
@@ -151,10 +152,17 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
     if (this.#lastEventId !== undefined && this.#lastEventId !== '') {
       headers.set('Last-Event-ID', this.#lastEventId);
     }
-    const response = await (this.#options.fetch ?? defaultFetch)(this.#options.url, {
-      headers,
-      signal: this.#controller.signal,
-    });
+    const signal = this.#controller.signal;
+    let response: Response;
+    try {
+      response = await (this.#options.fetch ?? defaultFetch)(this.#options.url, {
+        headers,
+        signal,
+      });
+    } catch (error) {
+      markFetchFailure(error, signal);
+      throw error;
+    }
     const status = response.status;
     if (isRefusedStatus(status)) {
       // A refusal repeats identically, so the client stops for good instead
@@ -201,7 +209,10 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
     this.#controller.signal.addEventListener('abort', cancelReader, { once: true });
     try {
       while (!this.#isClosed()) {
-        const result = await reader.read();
+        const result = await reader.read().catch((error: unknown) => {
+          markFetchFailure(error, signal);
+          throw error;
+        });
         if (result.done) break;
         for (const frame of parser.push(decoder.decode(result.value, { stream: true }))) {
           await this.#deliver(frame);

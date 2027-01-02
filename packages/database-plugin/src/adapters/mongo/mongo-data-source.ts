@@ -12,12 +12,13 @@
  * @module
  */
 
-import { checkedSource } from '../../query/query-input.ts';
+import { checkedSource, isPlainObject } from '../../query/query-input.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import {
   assertPrimaryKeyUnchanged,
   InvalidCursorError,
   EntityNotFoundError,
+  InvalidFieldValueError,
 } from '@setu-ts/common';
 
 import { unwrapExactText } from '../../tenancy/exact-text.ts';
@@ -89,6 +90,33 @@ interface MongoCollectionOptions {
  * @since 0.2.0
  */
 type MongoEntityMapping = import('./mongo-mapping.ts').MongoEntityMapping;
+
+/**
+ * Refuses a write payload that carries an invalid `Date`, which the driver
+ * would store as 1 January 1970, also inside an object or an array.
+ *
+ * @param entity - The addressed entity, for the error's message
+ * @param payload - The document or `$set` patch about to be written
+ * @throws {InvalidFieldValueError} When a field value is an invalid `Date`
+ */
+function refuseInvalidDateValues(entity: string, payload: Record<string, unknown>): void {
+  const open: unknown[] = Object.values(payload);
+  const seen = new Set<unknown>();
+  while (open.length > 0) {
+    const value = open.pop();
+    if (Array.isArray(value) || isPlainObject(value)) {
+      // The driver names a value that contains itself; this walk only ends on one.
+      if (!seen.has(value)) for (const nested of Object.values(value)) open.push(nested);
+      seen.add(value);
+    } else if (value instanceof Date && !Number.isFinite(value.getTime())) {
+      throw new InvalidFieldValueError(entity, {
+        cause: new Error(
+          'MongoDB stores a Date whose time is not a finite number as 1 January 1970.',
+        ),
+      });
+    }
+  }
+}
 
 /**
  * Builds an `IDataSource` over an entity's collection, resolving the entity
@@ -241,6 +269,7 @@ export function createMongoDataSource(
 
     create: async (data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> => {
       const document = toDriverDocument(data, target, objectIdCtor);
+      refuseInvalidDateValues(entity, document);
       const result = await collection.insertOne(document, options());
       // Compose the returned document from what we inserted plus the generated
       // `_id`, rather than re-reading: the driver always returns
@@ -271,7 +300,9 @@ export function createMongoDataSource(
       // may have carried over from a raw document. `toDriverDocument` used to
       // collapse the two by renaming, so dropping only the mapped name would
       // let a stray `_id` reach `$set` and be refused by the server.
-      const patch = { ...data };
+      const patch = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      );
       for (const col of target.primaryKey) {
         delete patch[col];
       }
@@ -292,6 +323,7 @@ export function createMongoDataSource(
         if (existing === null || existing === undefined) throw missing();
         return fromDriverDocument(existing, target);
       }
+      refuseInvalidDateValues(entity, patch);
 
       const result = await collection.findOneAndUpdate(
         filter,
@@ -328,9 +360,12 @@ export function createMongoDataSource(
       );
       const idFilter = await buildIdFilter(id, 'update');
       const filter = { $and: [idFilter, whereFilter] };
-      const patch = { ...data };
+      const patch = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      );
       for (const column of target.primaryKey) delete patch[column];
       delete patch._id;
+      refuseInvalidDateValues(entity, patch);
       const result =
         Object.keys(patch).length === 0
           ? await collection.findOne(filter, options())

@@ -6,7 +6,6 @@
  */
 import type {
   ILogger,
-  IErrorResponder,
   IRequestContext,
   IRuntimeServices,
   MiddlewareFunction,
@@ -16,11 +15,10 @@ import type {
 import {
   CAPABILITIES,
   createPathMatcher,
-  ERROR_RESPONDER_STATE_KEY,
-  fallbackErrorStatus,
   onResponseEnd,
   optionChecks,
   requestTraceFields,
+  servedStatusOf,
   upgradeIntentOf,
   guardLogger,
 } from '@setu-ts/common';
@@ -48,10 +46,6 @@ export interface RequestLoggerOptions {
 
 /** Default slow-request threshold in milliseconds. */
 const DEFAULT_SLOW_THRESHOLD = 5000;
-/** Logged for an accepted WebSocket upgrade, which the adapter answers after this middleware. */
-const SWITCHING_PROTOCOLS = 101;
-/** Logged when the client left before the response: the access-log "client closed request" code. */
-const CLIENT_CLOSED_REQUEST = 499;
 
 /**
  * Creates middleware that logs completion at info and arrival at debug.
@@ -100,40 +94,35 @@ export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): M
     }
 
     const start = ctx.startTime;
-    let errored = false;
-    let errorStatus: number | undefined;
+    let thrown: { readonly error: unknown } | undefined;
     try {
       await next();
-    } catch (err) {
-      errored = true;
-      const responder = ctx.state.get(ERROR_RESPONDER_STATE_KEY) as IErrorResponder | undefined;
-      // Without a responder the kernel's fallback serves the response (M131b).
-      errorStatus = responder?.statusFor?.(err) ?? fallbackErrorStatus(err);
-      throw err;
+    } catch (error) {
+      thrown = { error };
+      throw error;
     } finally {
       const answeredAfter = runtime.hrtime() - start;
-      // On a throw, errorHandler serves only after this finally has unwound.
-      // Its pure rule predicts that response while the snapshot is still 200.
-      // An accepted upgrade is answered 101 on the wire after this middleware
-      // returns. This line is written before the adapter sends anything, so a
-      // signal already aborted here is a client that left before the response:
-      // it received nothing, whatever the handler produced, and is logged 499
-      // (the access-log code for "client closed request"). A stream cut off
-      // after this line keeps its real status. `ctx.request.signal`, not
-      // `ctx.signal`: the getter allocates a controller for a request whose
-      // adapter supplied none. On Deno the first read prints the runtime's
-      // legacy-abort notice once per process (`--unstable-no-legacy-abort`).
+      // The status is the one shared rule (`servedStatusOf`): what the client
+      // gets, whatever the handler produced. This line is written before the
+      // adapter sends anything, so a signal already aborted here is a client
+      // that left before the response. `ctx.request.signal`, not `ctx.signal`:
+      // the getter allocates a controller for a request whose adapter supplied
+      // none. On Deno the first read prints the runtime's legacy-abort notice
+      // once per process (`--unstable-no-legacy-abort`).
       const upgraded = upgradeIntentOf(ctx.request) !== undefined;
-      const served = errorStatus ?? readStatus(ctx);
+      const status = servedStatusOf(ctx, thrown);
       const aborted = !upgraded && ctx.request.signal?.aborted === true;
-      const status = upgraded ? SWITCHING_PROTOCOLS : aborted ? CLIENT_CLOSED_REQUEST : served;
       const complete = (duration: number, end?: ResponseEnd): void => {
         requestLogger.info('request completed', {
           method: ctx.request.method,
           path,
           status,
           duration,
-          ...(aborted || end === 'cancelled' ? { aborted: true } : {}),
+          // A stream the server drops for a HEAD request also ends
+          // 'cancelled', without the client leaving: only its signal marks it.
+          ...(aborted || (end === 'cancelled' && ctx.request.method !== 'HEAD')
+            ? { aborted: true }
+            : {}),
           ...(end === 'failed' ? { failed: true } : {}),
           ...(end === undefined ? {} : requestTraceFields(ctx)),
         });
@@ -141,13 +130,13 @@ export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): M
       // A streamed answer is complete when its body ends. The status stays
       // the one that was sent, so a body that broke is marked instead.
       const streamed =
-        !errored &&
+        !thrown &&
         !upgraded &&
         onResponseEnd(ctx.response, (end) => complete(runtime.hrtime() - start, end));
       if (!streamed) complete(answeredAfter);
       // Slow is the time until the answer started: a stream may stay open for
       // hours on purpose.
-      if (!errored && answeredAfter > threshold) {
+      if (!thrown && answeredAfter > threshold) {
         requestLogger.warn('slow request', {
           method: ctx.request.method,
           path,
@@ -191,20 +180,4 @@ function resolveLogger(ctx: IRequestContext): ILogger {
  */
 function resolveRuntime(ctx: IRequestContext): IRuntimeServices {
   return ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-}
-
-/**
- * Reads the response status from the response builder.
- *
- * `IResponse.snapshot()` (added in M11, widened in M42) exposes the status, so
- * this is the real value. It previously read a `'responseStatus'` state slot
- * that nothing in the framework ever set — the comment claimed `IResponse` was
- * write-only, which stopped being true once `snapshot()` landed — so every
- * "request completed" entry logged `status: 0`.
- *
- * @param ctx - The request context
- * @returns The response status code
- */
-function readStatus(ctx: IRequestContext): number {
-  return ctx.response.snapshot().status;
 }

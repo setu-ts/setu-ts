@@ -33,6 +33,7 @@
 import { observeCallback } from '@setu-ts/common/checks';
 import { requestChecks } from '../http/client-checks.ts';
 import type { IClientTiming } from '../http/contracts.ts';
+import { markTransportError } from '../http/transport-status.ts';
 import { RealtimeAckError, RealtimeAckTimeoutError, RealtimeDisconnectedError } from '../errors.ts';
 
 /** Deadline applied to a request that names none, in milliseconds. */
@@ -177,7 +178,7 @@ export class RealtimeRequests {
       this.#pending.set(id, { event, resolve, reject, controller });
       void this.#timing.sleep(timeoutMs, controller.signal).then(
         () => {
-          this.#settle(id, new RealtimeAckTimeoutError(event, timeoutMs));
+          this.#settle(id, markTransportError(new RealtimeAckTimeoutError(event, timeoutMs), 504));
         },
         () => {
           // The sleep was aborted because the request settled some other way;
@@ -305,12 +306,13 @@ export class RealtimeRequests {
    * than a deadline later. Listeners survive, because a rejoin is the point of
    * reconnecting.
    */
-  disconnect(): void {
+  disconnect(callerClosed = false): void {
     if (this.#pending.size === 0) return;
     for (const [id, pending] of [...this.#pending]) {
       this.#pending.delete(id);
       pending.controller.abort();
-      pending.reject(new RealtimeDisconnectedError());
+      const error = new RealtimeDisconnectedError();
+      pending.reject(callerClosed ? error : markTransportError(error, 504));
     }
   }
 

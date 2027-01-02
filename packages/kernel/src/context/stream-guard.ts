@@ -50,34 +50,40 @@ export function guardEmptyChunks(
     new Promise<void>((resolve) => {
       runtime.setTimeout(resolve, 0);
     });
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    for (;;) {
+      const chunk = await reader.read().catch(() => undefined);
+      if (chunk === undefined) return;
+      if (chunk.done) {
+        controller.close();
+        return;
+      }
+      if (!isEmptyChunk(chunk.value)) {
+        controller.enqueue(chunk.value);
+        return;
+      }
+      // Yield a whole turn of the event loop, not a microtask: only a timer
+      // lets I/O, other requests and timeouts run between empty chunks.
+      await nextTurn();
+    }
+  };
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller): Promise<void> {
-        for (;;) {
-          let chunk: ReadableStreamReadResult<Uint8Array>;
+      start(controller) {
+        void reader.closed.catch(async (error: unknown) => {
+          // A read that already received bytes hands them on first. It rejects
+          // when the reader has left by then.
+          await reading.catch(() => undefined);
           try {
-            chunk = await reader.read();
-          } catch (error) {
-            try {
-              onError?.(error);
-            } catch {
-              // A broken reporter must not replace the source's error.
-            }
-            throw error;
+            onError?.(error);
+          } catch {
+            // A broken reporter must not replace the source's error.
           }
-          if (chunk.done) {
-            controller.close();
-            return;
-          }
-          if (!isEmptyChunk(chunk.value)) {
-            controller.enqueue(chunk.value);
-            return;
-          }
-          // Yield a whole turn of the event loop, not a microtask: only a timer
-          // lets I/O, other requests and timeouts run between empty chunks.
-          await nextTurn();
-        }
+          controller.error(error);
+        });
       },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason: unknown): Promise<void> {
         return reader.cancel(reason);
       },

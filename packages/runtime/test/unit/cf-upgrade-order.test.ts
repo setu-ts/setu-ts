@@ -71,6 +71,20 @@ function fakeWsHost(): CloudflareWebSocketHost {
 }
 
 describe('CloudflareWorkersHttpAdapter upgrade order (M70a)', () => {
+  it('refuses a POST handshake before running the handler', async () => {
+    const adapter = new CloudflareWorkersHttpAdapter(fakeWsHost());
+    adapter.setUpgradeRouter({} as WebSocketUpgradeRouter);
+    let handled = false;
+    adapter.setHandler(() => {
+      handled = true;
+      throw new Error('unexpected handler');
+    });
+    expect((await adapter.fetch(new Request(upgradeRequest(), { method: 'POST' }))).status).toBe(
+      400,
+    );
+    expect(handled).toBe(false);
+  });
+
   it('framework handler invoked before the handshake', async () => {
     const handlerOrder: string[] = [];
     let frameworkHandlerCalls = 0;

@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ConsulProvider } from '../../src/providers/consul-provider.ts';
 import { DiscoveryUnavailableError } from '../../src/errors.ts';
@@ -173,6 +173,20 @@ describe('ConsulProvider — self registration', () => {
     check: { httpPath: '/health', intervalSeconds: 10, deregisterAfterSeconds: 60 },
   };
 
+  it('still delivers service watch updates from the health endpoint', async () => {
+    const http = createFakeHttp([{ text: JSON.stringify([entry]) }]);
+    const { provider } = setup({}, http);
+    const listener = vi.fn();
+    const unsubscribe = await provider.watch('billing', listener);
+
+    try {
+      expect(listener).toHaveBeenCalledWith([expect.objectContaining({ id: 'billing-1' })]);
+      expect(http.calls[0].url).toContain('/v1/health/service/billing');
+    } finally {
+      await unsubscribe();
+    }
+  });
+
   it('PUTs the registration with the check built from the defaults', async () => {
     const http = createFakeHttp([{ text: '' }]);
     const { provider } = setup({}, http);
@@ -251,6 +265,28 @@ describe('ConsulProvider — self registration', () => {
     const { provider: p2 } = setup({}, http2);
     await expect(p2.deregisterSelf(registration)).rejects.toThrow('HTTP 500');
   });
+
+  it.each(['registerSelf', 'deregisterSelf'] as const)(
+    'bounds an unanswered %s and cancels its HTTP request',
+    async (operation) => {
+      const runtime = createFakeRuntime();
+      const http = createFakeHttp();
+      const request = vi.spyOn(http, 'request').mockImplementation(() => new Promise(() => {}));
+      const provider = new ConsulProvider(
+        { address: 'http://consul:8500', waitSeconds: 30 },
+        http,
+        runtime,
+      );
+      const result = provider[operation](registration).catch((error: unknown) => error);
+      await Promise.resolve();
+      expect(runtime.timeouts.map(({ ms }) => ms)).toEqual([2000]);
+      const signal = request.mock.calls[0]?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      runtime.runTimeouts();
+      expect(await result).toMatchObject({ message: expect.stringContaining('within 2000 ms') });
+      expect(signal?.aborted).toBe(true);
+    },
+  );
 
   it('reports the backend id', () => {
     expect(setup().provider.kind).toBe('consul');

@@ -22,17 +22,19 @@ import type {
   HealthIndicatorFn,
   IGrpcService,
   IHealthService,
+  ILogger,
   IPluginContext,
 } from '@setu-ts/common';
 
 const HEALTH = 'grpc.health.v1.Health';
 const REFLECTION = 'grpc.reflection.v1.ServerReflection';
 
-function runtimeWith(): FakeConnectRuntime {
+function runtimeWith(extra: ReturnType<typeof fakeService>[] = []): FakeConnectRuntime {
   return createFakeConnectRuntime({
     services: [
       fakeService(HEALTH, ['Check'], fakeFile('grpc/health/v1/health.proto')),
       fakeService(REFLECTION, ['ServerReflectionInfo'], fakeFile('grpc/reflection/v1/r.proto')),
+      ...extra,
     ],
   });
 }
@@ -43,6 +45,7 @@ interface Harness {
   registered: Map<string, unknown>;
   indicators: Map<string, HealthIndicatorFn>;
   closeHooks: Array<() => void | Promise<void>>;
+  bootstrapHooks: Array<() => void | Promise<void>>;
   warnings: string[];
 }
 
@@ -52,10 +55,13 @@ function createHarness(
   const registered = new Map<string, unknown>();
   const indicators = new Map<string, HealthIndicatorFn>();
   const closeHooks: Array<() => void | Promise<void>> = [];
+  const bootstrapHooks: Array<() => void | Promise<void>> = [];
   const warnings: string[] = [];
 
   const ctx = {
     services: {
+      has: (token: string) =>
+        token === CAPABILITIES.HEALTH ? options.healthService !== undefined : registered.has(token),
       get(token: string) {
         if (token === CAPABILITIES.HEALTH) {
           if (options.healthService === undefined) {
@@ -80,6 +86,9 @@ function createHarness(
       onClose(hook: () => void | Promise<void>) {
         closeHooks.push(hook);
       },
+      onBootstrap(hook: () => void | Promise<void>) {
+        bootstrapHooks.push(hook);
+      },
     },
     logger:
       options.logger === false
@@ -92,7 +101,7 @@ function createHarness(
           },
   } as unknown as IPluginContext;
 
-  return { ctx, registered, indicators, closeHooks, warnings };
+  return { ctx, registered, indicators, closeHooks, bootstrapHooks, warnings };
 }
 
 describe('GrpcPlugin — descriptor', () => {
@@ -200,6 +209,36 @@ describe('GrpcPlugin — lifecycle', () => {
     await GrpcPlugin({ connectModule: runtimeWith() }).register?.(harness.ctx);
     expect(harness.closeHooks).toHaveLength(1);
   });
+
+  it('runs the startup check when the application bootstraps, once', async () => {
+    const harness = createHarness();
+    const lines: string[] = [];
+    const logger: ILogger = {
+      level: 'warn',
+      fatal: () => {},
+      error: () => {},
+      warn: (message: string) => lines.push(message),
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+      child: () => logger,
+    };
+    harness.ctx.services.register(CAPABILITIES.LOGGER, logger);
+    const two = fakeService('example.Two', ['Read', 'Write'], fakeFile('two.proto'));
+    await GrpcPlugin({ connectModule: runtimeWith([two]) }).register?.(harness.ctx);
+    const service = harness.registered.get(CAPABILITIES.GRPC) as IGrpcService;
+    service.addService(two as never, { read: () => ({}) });
+    expect(lines).toEqual([]);
+    // The kernel invokes the hook once, after every plugin is registered.
+    await harness.bootstrapHooks[0]!();
+    expect(lines).toEqual([
+      'gRPC service has methods without a handler; they answer Unimplemented',
+    ]);
+    await harness.bootstrapHooks[0]!();
+    expect(lines).toEqual([
+      'gRPC service has methods without a handler; they answer Unimplemented',
+    ]);
+  });
 });
 
 describe('GrpcPlugin — no logger capability', () => {
@@ -287,7 +326,10 @@ describe('GrpcPlugin — calling side (M139b §3.12)', () => {
         register: (token: string, service: unknown) => registered.set(token, service),
       },
       health: { register: () => {} },
-      lifecycle: { onClose: (hook: () => void) => closeHooks.push(hook) },
+      lifecycle: {
+        onClose: (hook: () => void) => closeHooks.push(hook),
+        onBootstrap: () => {},
+      },
     } as unknown as IPluginContext;
     await GrpcPlugin({ connectModule: runtimeWith(), serve: false }).register?.(ctx);
     const service = registered.get(CAPABILITIES.GRPC) as IGrpcService;
@@ -318,7 +360,7 @@ describe('GrpcPlugin — calling side (M139b §3.12)', () => {
         register: (token: string, service: unknown) => registered.set(token, service),
       },
       health: { register: () => {} },
-      lifecycle: { onClose: () => {} },
+      lifecycle: { onClose: () => {}, onBootstrap: () => {} },
     } as unknown as IPluginContext;
     await GrpcPlugin({ connectModule: runtimeWith(), serve: false }).register?.(ctx);
     const service = registered.get(CAPABILITIES.GRPC) as IGrpcService;

@@ -118,7 +118,7 @@ describe('curated guide source-derived contracts', () => {
       'runStopping()',
       'this.#stopping = true',
       'await this.#drainRequests(',
-      'adapter.close(handle, { graceMs }).then(',
+      '.close(handle, {',
       'runShutdown()',
       'runClose()',
       'await closePromise',

@@ -243,7 +243,7 @@ describe('a request that ends without an answer', () => {
     }
   });
 
-  it('names an unmatched route when the pipeline stopped before dispatch', async () => {
+  it('names the request path when the pipeline stopped before dispatch', async () => {
     const seen: string[] = [];
     const app = createApplication({
       plugins: [runtimePlugin(), hooksPlugin({ onError: (error) => seen.push(error.message) })],
@@ -253,9 +253,7 @@ describe('a request that ends without an answer', () => {
     try {
       const response = await app.inject({ method: 'GET', url: '/anywhere' });
       expect(response.statusCode).toBe(500);
-      expect(seen).toEqual([
-        expect.stringContaining('GET unmatched route ended without an answer'),
-      ]);
+      expect(seen).toEqual([expect.stringContaining('GET /anywhere ended without an answer')]);
     } finally {
       await app.stop();
     }

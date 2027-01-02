@@ -13,7 +13,7 @@ describe('sse schematic', () => {
     ]);
     expect(files[0]?.contents).toContain('services.get<ISseService>(CAPABILITIES.SSE)');
     expect(files[1]?.contents).toContain('registerScoresRoutes,');
-    expect(files[1]?.contents).toContain('register(router, services);');
+    expect(files[1]?.contents).toContain('register(router, services as IServiceRegistry);');
   });
 
   it('emits the React hook only when the app has React Router and the SDK', () => {

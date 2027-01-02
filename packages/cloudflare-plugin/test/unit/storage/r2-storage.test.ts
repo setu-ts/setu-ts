@@ -30,6 +30,26 @@ describe('R2Storage', () => {
     expect(await storage.get('a.bin')).toEqual(BYTES);
   });
 
+  it.each([' leading', 'trailing ', 'café', 'text/plain\n'])(
+    'refuses content type %j before writing to R2',
+    async (contentType) => {
+      const bucket = new FakeR2();
+      const storage = new R2Storage(bucket);
+      const body = new Response(BYTES).body!;
+      for (const run of [
+        () => storage.put('a.bin', BYTES, { contentType }),
+        () => storage.putStream('a.bin', body, { contentType }),
+        () => storage.getSignedUploadUrl('a.bin', { contentType, expiresIn: 30 }),
+      ]) {
+        const error: unknown = await run().catch((caught: unknown) => caught);
+        expect(httpStatusHintOf(error)?.status).toBe(400);
+        expect((error as Error).message).not.toContain(contentType);
+      }
+      expect(body.locked).toBe(false);
+      expect(bucket.objects.size).toBe(0);
+    },
+  );
+
   it('throws the portable not-found error for a missing object, served as 404', async () => {
     const storage = new R2Storage(new FakeR2());
     // IStorage.get is contracted as Promise<Uint8Array> with no null arm. The

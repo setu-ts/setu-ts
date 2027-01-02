@@ -214,6 +214,61 @@ it('keeps a registrar body apart from the module and compares directives', async
   });
 });
 
+it('names only the handler line a rewrite adds or drops inside a generated function', async () => {
+  const barrel = `import type { IPlugin } from '@setu-ts/common';
+
+export function messageHandlers(): IPlugin {
+  return {
+    name: 'message-handlers',
+    register(ctx: IPluginContext): void {
+      ctx.lifecycle.onInit(async () => {
+        await firstHandler(broker, ctx.services);
+      });
+    },
+  };
+}
+`;
+  const added = barrel.replace(
+    '        await firstHandler(broker, ctx.services);\n',
+    '        await firstHandler(broker, ctx.services);\n        await secondHandler(broker, ctx.services);\n',
+  );
+  const withAdded = await compareManagedFiles(added, barrel, budget());
+  expect(withAdded).toMatchObject({
+    kind: 'edited',
+    removed: ['await secondHandler(broker, ctx.services);'],
+  });
+  expect(withAdded.kind === 'edited' ? withAdded.statements : []).toEqual([
+    { side: 'disk', line: 'await secondHandler(broker, ctx.services);' },
+  ]);
+  const withDropped = await compareManagedFiles(barrel, added, budget());
+  expect(withDropped).toMatchObject({
+    kind: 'edited',
+    removed: [],
+  });
+  expect(withDropped.kind === 'edited' ? withDropped.statements : []).toEqual([
+    { side: 'render', line: 'await secondHandler(broker, ctx.services);' },
+  ]);
+});
+
+it.each([
+  ['the expression of an arrow function', 'export const f = () => one();', 'two()'],
+  ['a default value of a parameter', 'export function f(a = () => { one(); }): void {}', 'two()'],
+  [
+    'a line in a nested function',
+    'export const f = { g() { return () => { one(); }; } };',
+    'two()',
+  ],
+  [
+    'a parameter of a method',
+    'export const f = { g(one()) {} };'.replace('one()', 'a = one()'),
+    'two()',
+  ],
+])('sees a change in %s', async (_name, source, change) => {
+  const edited = source.replace('one()', change);
+  expect(await compareManagedFiles(edited, source, budget())).toMatchObject({ kind: 'edited' });
+  expect(await compareManagedFiles(source, source, budget())).toMatchObject({ kind: 'same' });
+});
+
 it('charges the budget for both inputs together or not at all', async () => {
   const small: ConfigParseBudget = { usedBytes: 0, limitBytes: RENDER.length + 10 };
   expect(await compareManagedFiles(RENDER, RENDER, small)).toEqual({
@@ -221,4 +276,24 @@ it('charges the budget for both inputs together or not at all', async () => {
     reason: 'too-large',
   });
   expect(small.usedBytes).toBe(0);
+});
+
+it('sees lines swapped between a getter and its setter', async () => {
+  const expected = `export const box = {
+  get value() {
+    one();
+  },
+  set value(next) {
+    two();
+  },
+};
+`;
+  const actual = expected.replace('one()', 'x()').replace('two()', 'one()').replace('x()', 'two()');
+  expect((await compareManagedFiles(actual, expected, budget())).kind).not.toBe('same');
+});
+
+it('sees a line moved between methods of one name in nested objects', async () => {
+  const expected = 'export const o = { a: { run() { one(); } }, b: { run() {} } };\n';
+  const actual = 'export const o = { a: { run() {} }, b: { run() { one(); } } };\n';
+  expect((await compareManagedFiles(actual, expected, budget())).kind).not.toBe('same');
 });

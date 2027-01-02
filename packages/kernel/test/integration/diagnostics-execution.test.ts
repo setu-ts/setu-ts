@@ -55,6 +55,26 @@ describe('diagnostics execution integration', () => {
     await app.stop();
   });
 
+  it.each([false, true])(
+    'records the status a cleanup gave the unsent answer (async cleanup: %s)',
+    async (asynchronous) => {
+      const app = createApplication({ plugins: [runtimePlugin()], diagnostics: {} });
+      app.router.get('/made', (ctx) => {
+        ctx.defer!(() => {
+          if (!asynchronous) return void ctx.response.status(201);
+          return Promise.resolve().then(() => void ctx.response.status(201));
+        });
+        return ctx.response.json({});
+      });
+      await app.start();
+      const response = await app.inject({ method: 'GET', url: '/made' });
+      const request = app.diagnostics!.read(0).events.find((event) => event.stage === 'request');
+      expect(response.statusCode).toBe(201);
+      expect(request?.statusCode).toBe(201);
+      await app.stop();
+    },
+  );
+
   it('a short-circuit records short-circuit and no handler record', async () => {
     const app = createApplication({
       plugins: [

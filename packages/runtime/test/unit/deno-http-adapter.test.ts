@@ -388,6 +388,27 @@ describe('Deno failed response stream (V13-256)', () => {
     expect(wrappedError).toBeInstanceOf(Error);
     expect(isMarkedSourceError(wrappedError)).toBe(true);
   });
+
+  it('ends a response whose source fails before the writer reads again', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    let ended = false;
+    const response = markSourceErrors(body, () => {
+      ended = true;
+    });
+    const reader = response.getReader();
+    source.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    source.error(new Error('SSE closed for a client that reads too slowly'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ended).toBe(true);
+    const error = await reader.closed.catch((e: unknown) => e);
+    expect(isMarkedSourceError(error)).toBe(true);
+  });
 });
 
 describe('Deno adapter: M143i', () => {

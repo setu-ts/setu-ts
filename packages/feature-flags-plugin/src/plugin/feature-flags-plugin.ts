@@ -29,8 +29,9 @@ const PLUGIN_NAME = 'feature-flags-plugin';
  * @param options - Plugin options (discriminated union).
  * @param ctx - Plugin context (for `runtime` / `logger`).
  * @returns A configured `FlagProvider`.
- * @throws {TypeError} When `provider` is `'config'`, or an options object
- *   carries a key other than its provider's own
+ * @throws {TypeError} When `provider` is `'config'`, an options object
+ *   carries a key other than its provider's own, or the `'custom'` instance
+ *   is absent or lacks a provider method
  * @throws If the provider discriminant is unrecognized.
  */
 export function createProvider(
@@ -73,7 +74,7 @@ export function createProvider(
 
     case 'custom': {
       // Narrowed by switch discriminant — no cast needed.
-      return checks.required.object('options', options.options).instance;
+      return customProviderOf(checks.required.object('options', options.options).instance);
     }
 
     default:
@@ -83,6 +84,38 @@ export function createProvider(
           `${describeValueKind((options as { readonly provider: unknown }).provider)}.`,
       );
   }
+}
+
+/** Methods a `'custom'` instance must expose as functions. */
+const CUSTOM_REQUIRED_METHODS = ['isEnabled', 'start', 'stop'] as const;
+
+/**
+ * Checks the `'custom'` arm's instance, refusing an absent or incomplete one
+ * with a message naming `options.instance`, before the service calls it.
+ *
+ * @param instance - The candidate `options.instance`
+ * @returns The instance, as a {@linkcode FlagProvider}
+ * @throws {TypeError} When the instance is absent, not an object, or lacks
+ *   one of the required methods
+ */
+function customProviderOf(instance: unknown): FlagProvider {
+  if (instance === null || (typeof instance !== 'object' && typeof instance !== 'function')) {
+    throw new TypeError(
+      "feature-flags-plugin: provider 'custom' requires options.instance: a FlagProvider with isEnabled, start and stop methods.",
+    );
+  }
+  const candidate = instance as Record<string, unknown>;
+  const missing = CUSTOM_REQUIRED_METHODS.filter(
+    (method) => typeof candidate[method] !== 'function',
+  );
+  if (missing.length > 0) {
+    throw new TypeError(
+      `feature-flags-plugin: provider 'custom' options.instance is missing required method(s): ${missing
+        .map((method) => `'${method}'`)
+        .join(', ')}.`,
+    );
+  }
+  return instance as FlagProvider;
 }
 
 /**

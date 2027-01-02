@@ -381,6 +381,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
     async register(ctx) {
       let service: ITelemetryService;
       let tracerHost: TracerHost | undefined;
+      const openStreams = new Set<() => Promise<void>>();
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
       logger = () => ctx.logger;
       // An empty environment value names nothing, as an unset variable does.
@@ -504,7 +505,8 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           );
         }
 
-        // Register shutdown hook: disable instrumentations first, then shut down the provider.
+        // Register shutdown hook: disable instrumentations first, then end the
+        // spans of open streams, then shut down the provider.
         // Provider shutdown also shuts down the M98g diagnostic processor,
         // which closes the trace collector AFTER the connector session's
         // own onStopping revocation has run.
@@ -512,6 +514,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           if (instrumentationHandle) {
             await instrumentationHandle.shutdown();
           }
+          // An event stream closes only after this hook. Its span ends here, or
+          // the provider would be gone.
+          await Promise.allSettled([...openStreams].map((end) => end()));
           // The application itself stopped: a collector that is down costs the
           // last traces, not a clean exit.
           try {
@@ -567,6 +572,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           redaction,
           baggage?.allowlist,
           copyBaggageToSpans && redaction !== undefined,
+          openStreams,
         );
         const traced: MiddlewareFunction = (request, next) =>
           isExcluded(request.request.path) ? next() : middleware(request, next);

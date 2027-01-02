@@ -63,6 +63,7 @@ export function assertUploadSigningOptions(
   if (!Number.isInteger(expiresIn) || expiresIn < 1 || expiresIn > maxExpiry) {
     throw new RangeError(`${expiryRule(maxExpiry)}; received ${describeValueKind(expiresIn)}`);
   }
+  assertStorableContentType(contentType);
   if (contentType !== undefined && typeof contentType !== 'string') {
     throw new TypeError(`contentType must be a string; received ${describeValueKind(contentType)}`);
   }
@@ -73,6 +74,22 @@ export function assertStreamOptions(options: PutObjectOptions | undefined): void
   if (options === null || options?.contentType === null || options?.metadata === null) {
     throw new TypeError('putStream options and attributes cannot be null');
   }
+  assertStorableContentType(options?.contentType);
+}
+
+/** Refuses content type text that cannot be carried as an HTTP header. */
+export function assertStorableContentType(contentType: string | undefined): void {
+  // The existing option checks own the handling of values of other types.
+  if (typeof contentType !== 'string' || isPrintableHeaderValue(contentType)) return;
+  throw withHttpStatusHint(new Error('storage-plugin: contentType is not storable'), {
+    status: 400,
+    title: 'Bad Request',
+    detail: 'Content type may contain only printable ASCII and cannot start or end with a space.',
+  });
+}
+
+function isPrintableHeaderValue(value: string): boolean {
+  return !/[^\u0020-\u007E]/u.test(value) && !value.startsWith(' ') && !value.endsWith(' ');
 }
 
 /** The metadata names every header-carried backend accepts. */
@@ -80,9 +97,6 @@ const METADATA_NAME = /^[A-Za-z0-9_-]+$/;
 
 /** The metadata names Azure accepts: a C# identifier in ASCII. */
 const AZURE_METADATA_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** The bytes a metadata value may carry: printable ASCII. */
-const METADATA_VALUE = /^[\u0020-\u007E]*$/;
 
 /** The caller-facing sentence for a refused value. */
 const VALUE_DETAIL =
@@ -126,12 +140,7 @@ export function assertStorableMetadata(
           : "A metadata name may contain only ASCII letters, digits, '-' and '_'.",
       });
     }
-    if (
-      typeof value !== 'string' ||
-      !METADATA_VALUE.test(value) ||
-      value.startsWith(' ') ||
-      value.endsWith(' ')
-    ) {
+    if (typeof value !== 'string' || !isPrintableHeaderValue(value)) {
       throw withHttpStatusHint(
         new Error(`storage-plugin: the value of metadata '${name}' is not storable`),
         {

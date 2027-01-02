@@ -862,3 +862,77 @@ it.each([
   expect((error as Error).cause).toBeInstanceOf(TypeError);
   expect(pulls).toBe(1);
 });
+
+describe('a served signal whose host aborts with plain text', () => {
+  /** Maps a request the way the Node adapter serves it. */
+  function served(raw: Request): IRequest {
+    return mapWebRequestToFrameworkRequest(raw, undefined, undefined, {
+      scheme: 'http',
+      rebindAbortReason: true,
+    });
+  }
+
+  /** The signal of a mapped request, which a real web Request always carries. */
+  function signalOf(request: IRequest): AbortSignal {
+    const signal = request.signal;
+    if (signal === undefined) throw new Error('the mapped request carries no signal');
+    return signal;
+  }
+
+  it('raises a client that left as the platform AbortError', () => {
+    const controller = new AbortController();
+    const raw = new Request('http://localhost/left', { signal: controller.signal });
+    const request = served(raw);
+    controller.abort('Error: aborted');
+    const signal = signalOf(request);
+    expect(signal.aborted).toBe(true);
+    const reason = signal.reason as { name?: string } | undefined;
+    expect(reason?.name).toBe('AbortError');
+    let thrown: unknown;
+    try {
+      signal.throwIfAborted();
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as { name?: string }).name).toBe('AbortError');
+  });
+
+  it('keeps a reason of its own unchanged', () => {
+    const controller = new AbortController();
+    const raw = new Request('http://localhost/left', { signal: controller.signal });
+    const request = served(raw);
+    const mine = new Error('stopping on purpose');
+    controller.abort(mine);
+    expect(signalOf(request).reason).toBe(mine);
+  });
+
+  it('reports the AbortError when the raw signal had already aborted at first read', () => {
+    const controller = new AbortController();
+    const raw = new Request('http://localhost/left', { signal: controller.signal });
+    controller.abort('Error: aborted');
+    const signal = signalOf(served(raw));
+    expect(signal.aborted).toBe(true);
+    expect((signal.reason as { name?: string }).name).toBe('AbortError');
+  });
+
+  it('hands one bridged signal out however often it is read', () => {
+    const raw = new Request('http://localhost/live');
+    const request = served(raw);
+    const signal = signalOf(request);
+    expect(signalOf(request)).toBe(signal);
+    expect(signal.aborted).toBe(false);
+  });
+
+  it('leaves an in-process request its own signal and reason', () => {
+    const controller = new AbortController();
+    const raw = new Request('http://localhost/left', { signal: controller.signal });
+    const request = mapWebRequestToFrameworkRequest(raw);
+    const mine = new Error('stopping on purpose');
+    controller.abort(mine);
+    // undici hands its own signal wrapper out; what the request must keep is
+    // the caller's reason, unchanged.
+    const signal = signalOf(request);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toBe(mine);
+  });
+});

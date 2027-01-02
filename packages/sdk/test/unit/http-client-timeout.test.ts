@@ -62,6 +62,38 @@ describe('ClientRequest.timeoutMs', () => {
     });
   });
 
+  it('rejects with TimeoutError when the supplied fetch rejects with its own error', async () => {
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      timeoutMs: 25,
+      fetch: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('my own abort', 'AbortError')),
+          );
+        }),
+    });
+    await expect(client.request({ method: 'GET', path: 'x' })).rejects.toMatchObject({
+      name: 'TimeoutError',
+      message: 'No answer within 25 ms.',
+    });
+  });
+
+  it("rejects with the caller's reason when the supplied fetch rejects with its own error", async () => {
+    const caller = new AbortController();
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      fetch: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('my own abort')));
+        }),
+    });
+    const pending = client.request({ method: 'GET', path: 'x', signal: caller.signal });
+    const reason = new Error('the caller left');
+    caller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+  });
+
   it('rejects with TimeoutError even when the supplied fetch ignores its signal', async () => {
     let resolveFetch: ((response: Response) => void) | undefined;
     const client = createClient({

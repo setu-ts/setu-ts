@@ -78,7 +78,7 @@ const BRANDED: readonly {
     status: 501,
     title: 'Not Implemented',
     detail:
-      "Transaction isolation 'read-committed' is not supported by the 'memory' database adapter.",
+      "The requested transaction isolation is not supported by the 'memory' database adapter.",
   },
   {
     name: 'UnsupportedQueryFeatureError',
@@ -147,6 +147,17 @@ describe('database error status hints', () => {
       expect(hint?.title, name).toBe(title);
       expect(hint?.detail, name).toBe(detail);
     }
+  });
+
+  it('shows an isolation level on one short line, and not in the HTTP detail', () => {
+    const level = `first line\nsecond line ${'x'.repeat(100)}`;
+    const error = new UnsupportedIsolationLevelError('memory', level);
+
+    expect(error.message).toBe(
+      `The 'memory' database adapter does not support "first line\\nsecond line ${'x'.repeat(41)}"… transaction isolation.`,
+    );
+    expect(httpStatusHintOf(error)?.detail).not.toContain('first line');
+    expect(error.level).toBe(level);
   });
 
   it('composes the detail from framework-chosen fields, never the message', () => {

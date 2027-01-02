@@ -82,15 +82,14 @@ write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB c
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
 applies nothing when it refuses. Since 0.15.0 a memory or D1 commit whose conditional write no
 longer matches is the same error. Commit also maps serialization and lock conflicts, foreign-key
-violations, NOT NULL violations and CHECK violations: each is a server refusal. An
-`UnknownTransactionCommitResult` label passes through, as do unavailable and timeout failures,
-because their outcome can be unknown. Since 0.15.0 there are two exceptions: a MongoDB commit that
-failed its write concern (`MongoWriteConcernError`) or was interrupted (`11601`), with or without
-the label, and a commit that answered an outcome-unknown signal — a PostgreSQL class `08` code
-except `08001`/`08003`/`08004`, or a Bigtable acknowledgement lost over gRPC `14` without a
-nothing-sent detail — are `DatabaseTimeoutError` (`504`) with reason `unconfirmed`. The transaction
-may be committed. A statement the database cancelled at the commit itself (`57014`, `3024`) stays
-unclassified for the same reason.
+violations, NOT NULL violations and CHECK violations: each is a server refusal. A commit whose
+outcome is unconfirmed answers `DatabaseTimeoutError` (`504`, reason `unconfirmed`) for a MongoDB
+write concern failure (`MongoWriteConcernError`) or interruption (`11601`), a PostgreSQL class `08`
+code except `08001`, `08003` and `08004`, a Bigtable gRPC `14` without a nothing-sent detail, or
+`EHOSTUNREACH` or `ENETUNREACH` during a socket read or write. The transaction may be committed. A
+failure to reach the host or network before sending with either socket code answers 503. Other
+unavailable and timeout failures, including a statement cancelled at commit (`57014`, `3024`), pass
+through. A bare `UnknownTransactionCommitResult` label also passes through.
 
 <!-- version:history -->
 
@@ -252,8 +251,9 @@ write condition: a number, bigint or boolean is sent as text to a text column, a
 refuses a `Date` and text that is not a number (a whole number for an integer column) with
 `InvalidFieldValueError` (400), before the statement runs. A `timestamp` or `datetime` column takes
 a `Date`, or text when it is declared with `mode: 'string'`. Without that mode, Drizzle refuses any
-other value with a `TypeError`, a masked 500. A page cursor that holds a value of the wrong type for
-its column is refused with `InvalidCursorError` (400).
+other value with a `TypeError`, a masked 500. That holds on PostgreSQL and MySQL, for ISO text too.
+A page cursor that holds a value of the wrong type for its column is refused with
+`InvalidCursorError` (400).
 
 On Drizzle and D1, `select`, `orderBy`, `where` and `filter` take the columns of the table; another
 name is refused with `UnknownPayloadFieldError` (400), and so is one in a write condition on D1. The

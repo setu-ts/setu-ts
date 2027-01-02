@@ -4,8 +4,8 @@ import { productsService } from './products.service.ts';
 import { PRODUCTS } from './products.token.ts';
 import { registerProductsRoutes } from './products.controller.ts';
 
-/** A generated registrar may predate the service-registry parameter. */
-type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;
+/** setu.config.ts passes the service registry, so a registrar may require it. */
+type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;
 
 const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [registerProductsRoutes];
 
@@ -18,6 +18,6 @@ export function registerProductsModule(router: IRouterApi, services?: IServiceRe
   }
   services.register(PRODUCTS, requestService(productsService));
   for (const register of GENERATED_ROUTE_REGISTRARS) {
-    register(router, services);
+    register(router, services as IServiceRegistry);
   }
 }

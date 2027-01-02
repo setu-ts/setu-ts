@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OutboundRequestRefusedError } from '@setu-ts/common';
 import { runWithRetry, validateRetryPolicy } from '../../src/retry/retry-strategy.ts';
 import { HttpClientError } from '../../src/errors.ts';
-import type { IClientTiming } from '../../src/http/contracts.ts';
+import type { ClientRetryPolicy, IClientTiming } from '../../src/http/contracts.ts';
+import { HttpClient } from '../../src/http/http-client.ts';
 import { createClient } from '../../src/sdk.ts';
 
 const TIMER_MAX = 2_147_483_647;
@@ -761,5 +762,60 @@ describe('validateRetryPolicy — jitter, maxDelayMs and the overflow refusals',
     expect(() => validateRetryPolicy({ limit: 1025, delayMs: 1, backoff: 'exponential' })).toThrow(
       /exponential backoff must remain finite/,
     );
+  });
+});
+
+describe('validateRetryPolicy — inherited retry policy fields', () => {
+  class GetterPolicy {
+    get limit(): number {
+      return 3;
+    }
+    get delayMs(): number {
+      return 10;
+    }
+    get backoff(): 'fixed' {
+      return 'fixed';
+    }
+  }
+
+  async function count503Attempts(policy: ClientRetryPolicy): Promise<number> {
+    const { timing } = createTiming();
+    let attempts = 0;
+    const client = new HttpClient({
+      baseUrl: 'https://api.example.com',
+      timing,
+      fetch: () => {
+        attempts++;
+        return Promise.resolve(
+          new Response('', { status: 503, statusText: 'Service Unavailable' }),
+        );
+      },
+      retry: policy,
+    });
+    await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow('503');
+    return attempts;
+  }
+
+  it('keeps fields behind getters and retries a 503 three times', async () => {
+    const policy: ClientRetryPolicy = new GetterPolicy();
+    expect(validateRetryPolicy(policy)).toEqual({ limit: 3, delayMs: 10, backoff: 'fixed' });
+    expect(Object.isFrozen(validateRetryPolicy(policy))).toBe(true);
+    expect(await count503Attempts(policy)).toEqual(3);
+  });
+
+  it('keeps fields inherited through Object.create and retries a 503 three times', async () => {
+    const policy: ClientRetryPolicy = Object.create({
+      limit: 3,
+      delayMs: 10,
+      backoff: 'fixed',
+    }) as ClientRetryPolicy;
+    expect(validateRetryPolicy(policy)).toEqual({ limit: 3, delayMs: 10, backoff: 'fixed' });
+    expect(await count503Attempts(policy)).toEqual(3);
+  });
+
+  it('keeps fields of a plain object and retries a 503 three times', async () => {
+    const policy: ClientRetryPolicy = { limit: 3, delayMs: 10, backoff: 'fixed' };
+    expect(validateRetryPolicy(policy)).toEqual({ limit: 3, delayMs: 10, backoff: 'fixed' });
+    expect(await count503Attempts(policy)).toEqual(3);
   });
 });

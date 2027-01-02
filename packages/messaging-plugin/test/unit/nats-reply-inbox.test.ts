@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
 import { REPLY_INBOX_TRANSIENT } from '../../src/brokers/inbox.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
@@ -6,6 +7,7 @@ import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { FakeHeaders, FakeJetStream } from '../fixtures/fake-jetstream.ts';
 import { FakeNatsConnection } from '../fixtures/fake-nats-client.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { natsErrors } from '../fixtures/nats-errors.ts';
 
 async function setup(transient = true, logger = { error: vi.fn() }) {
   const client = new FakeNatsConnection();
@@ -21,6 +23,39 @@ async function setup(transient = true, logger = { error: vi.fn() }) {
 }
 
 describe('NATS ephemeral reply inbox', () => {
+  it('reports a client timeout opening the inbox as service unavailable without publishing', async () => {
+    const client = new FakeNatsConnection();
+    const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    const publish = vi.spyOn(client.fakeJetstream(), 'publish');
+    const open = vi.spyOn(client, 'fakeJetstreamManager');
+    const timeout = natsErrors.timeout();
+    try {
+      open.mockRejectedValueOnce(timeout);
+      const failure = await broker
+        .request('price', {}, { timeoutMs: 45_000 })
+        .catch((error: unknown) => error);
+      expect(failure).toMatchObject({ name: 'ReplyInboxUnavailableError', cause: timeout });
+      expect(httpStatusHintOf(failure)?.status).toBe(503);
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      await broker.disconnect();
+    }
+  });
+
+  it('preserves a non-timeout error opening an inbox', async () => {
+    const client = new FakeNatsConnection();
+    const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), { client });
+    await broker.connect();
+    const refused = natsErrors.permission();
+    try {
+      vi.spyOn(client, 'fakeJetstreamManager').mockRejectedValueOnce(refused);
+      await expect(broker.request('price', {}, { timeoutMs: 45_000 })).rejects.toBe(refused);
+    } finally {
+      await broker.disconnect();
+    }
+  });
+
   it('uses the marker to create an ephemeral inbox and deletes it on close', async () => {
     const { broker, jsm, js, sub } = await setup();
     expect(jsm.calls.find((c) => c.method === 'consumers.add')!.args[1]).toEqual({
@@ -134,6 +169,35 @@ describe('NATS ephemeral reply inbox', () => {
     expect(js.handedOutConsumers[1]!.isStopped()).toBe(true);
     expect(jsm.calls.filter((c) => c.method === 'consumers.delete')).toHaveLength(2);
     await broker.disconnect();
+  });
+});
+
+describe('NATS subscription subject coverage', () => {
+  it.each([
+    ['app.place-order.v1', true],
+    ['apps.place-order.v1', false],
+    ['apps', true],
+    ['*.place-order.*', false],
+  ] as const)('warns only when no stream subject overlaps %s', async (topic, shouldWarn) => {
+    const client = new FakeNatsConnection({
+      existingStreamConfigs: [{ name: 'MESSAGING', subjects: ['apps.>'] }],
+    });
+    const warn = vi.fn();
+    const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), {
+      client,
+      logger: { error: vi.fn(), warn },
+      consumerRetry: false,
+    });
+    await broker.connect();
+    try {
+      const sub = await broker.subscribe(topic, () => {});
+      if (shouldWarn) {
+        await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(topic)));
+      } else expect(warn).not.toHaveBeenCalled();
+      await sub.unsubscribe();
+    } finally {
+      await broker.disconnect();
+    }
   });
 });
 

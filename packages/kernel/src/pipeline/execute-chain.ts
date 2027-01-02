@@ -75,6 +75,8 @@ export interface ChainObserver {
  * `downstream-skipped` outcome records a stage that called `next()` after the
  * response had already ended.
  * @param checkResponseShape - Whether a stage can leave a failed response shape check
+ * @param onLost - Told about an error of `next()` that a stage can no longer pass on, because it
+ * finished without awaiting it
  * @returns A promise settling when the chain completes; a stage or terminal
  * that throws synchronously rejects it rather than throwing to the caller
  * @throws {Error} If `next()` is called multiple times within a single middleware
@@ -87,10 +89,46 @@ export function executeChain(
   names?: readonly string[],
   observer?: ChainObserver,
   checkResponseShape = false,
+  onLost?: LostErrorReporter,
 ): Promise<void> {
   return observer === undefined
-    ? executeUnobserved(chain, ctx, terminal, names, checkResponseShape)
-    : executeObserved(chain, ctx, terminal, names, observer, checkResponseShape);
+    ? executeUnobserved(chain, ctx, terminal, names, checkResponseShape, onLost)
+    : executeObserved(chain, ctx, terminal, names, observer, checkResponseShape, onLost);
+}
+
+/** Gets an error that no stage and no caller will see. @internal */
+export type LostErrorReporter = (ctx: IRequestContext, error: unknown) => void;
+
+/**
+ * Keeps a rejected `next()` that nobody awaited within its request, and reports its error when the
+ * stage that called it has already finished. The caller still gets the original promise, so an
+ * awaiting stage gets the error.
+ *
+ * @param promise - What `next()` returns
+ * @param stage - What the stage returned, or `undefined` while it runs or when it threw
+ */
+function guardNext(
+  promise: Promise<void>,
+  stage: () => { readonly result: unknown } | undefined,
+  ctx: IRequestContext,
+  onLost: LostErrorReporter | undefined,
+): void {
+  promise.catch((error: unknown) => {
+    const returned = stage();
+    if (onLost === undefined || returned === undefined || returned.result === promise) return;
+    // A stage that had finished runs its reaction before the check queued after it. One that this
+    // very rejection wakes up finishes later, and handles the error itself.
+    let finished = false;
+    Promise.resolve(returned.result).then(
+      () => {
+        finished = true;
+      },
+      () => undefined,
+    );
+    queueMicrotask(() => {
+      if (finished) onLost(ctx, error);
+    });
+  });
 }
 
 const SETTLED: Promise<void> = Promise.resolve();
@@ -131,6 +169,7 @@ function executeUnobserved(
   terminal: () => Promise<void>,
   names: readonly string[] | undefined,
   checkResponseShape: boolean,
+  onLost: LostErrorReporter | undefined,
 ): Promise<void> {
   let index = 0;
   const response = ctx.response as Partial<ResponseBuilder> | undefined;
@@ -152,13 +191,17 @@ function executeUnobserved(
     const position = index;
     index++;
     let nextCalled = false;
+    let stage: { readonly result: unknown } | undefined;
     const next = (): Promise<void> => {
       if (nextCalled) throw doubleNextError(names, position, fn);
       nextCalled = true;
-      return dispatch();
+      const promise = dispatch();
+      guardNext(promise, () => stage, ctx, onLost);
+      return promise;
     };
     try {
       const result = fn(ctx, next);
+      stage = { result };
       if (verifyResponse === undefined) return Promise.resolve(result) as Promise<void>;
       if (isPromiseLike(result)) {
         return Promise.resolve(result).then((value) => {
@@ -183,6 +226,7 @@ async function executeObserved(
   names: readonly string[] | undefined,
   observer: ChainObserver,
   checkResponseShape: boolean,
+  onLost: LostErrorReporter | undefined,
 ): Promise<void> {
   let index = 0;
 
@@ -208,6 +252,7 @@ async function executeObserved(
     index++;
     let nextCalled = false;
     let downstreamSkipped = false;
+    let stage: { readonly result: unknown } | undefined;
     const next: () => Promise<void> = () => {
       if (nextCalled) throw doubleNextError(names, position, fn);
       nextCalled = true;
@@ -217,11 +262,15 @@ async function executeObserved(
         // caller's completion record — the outcome, not a new behavior.
         downstreamSkipped = true;
       }
-      return run();
+      const promise = run();
+      guardNext(promise, () => stage, ctx, onLost);
+      return promise;
     };
     const startedAtMs = observer.clock();
     try {
-      await fn(ctx, next);
+      const result = fn(ctx, next);
+      stage = { result };
+      await result;
       if (checkResponseShape) {
         (ctx.response as Partial<ResponseBuilder> | undefined)?.assertResponseShape?.();
       }

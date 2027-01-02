@@ -32,6 +32,7 @@ import {
   abortSilentlyOnSourceError,
   BunHttpAdapter,
 } from '../../src/adapters/bun/bun-http-adapter.ts';
+import { markSourceErrors } from '../../src/adapters/deno/deno-http-adapter.ts';
 import type { BunServeHost, BunServer } from '../../src/adapters/bun/bun-http-adapter.ts';
 import { createBunWebSocketHandlers } from '../../src/adapters/bun/bun-ws-upgrader.ts';
 import {
@@ -292,6 +293,65 @@ describe('failed response stream (V13-256)', () => {
     expect((await reader.read()).value).toEqual(new Uint8Array([97]));
     expect((await reader.read()).done).toBe(true);
     expect(destroyed).toBe(1);
+  });
+
+  it('ends a response whose source fails before the writer reads again', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    let ended = false;
+    const response = destroyOnSourceError(body, () => {
+      ended = true;
+    });
+    const reader = response.getReader();
+    source.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    source.error(new Error('SSE closed for a client that reads too slowly'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ended).toBe(true);
+  });
+
+  it('Bun: ends a response whose source fails before the writer reads again', async () => {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+      },
+    });
+    let ended = false;
+    const response = abortSilentlyOnSourceError(body, () => {
+      ended = true;
+    });
+    const reader = response.getReader();
+    source.enqueue(new Uint8Array([1]));
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    source.error(new Error('SSE closed for a client that reads too slowly'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(ended).toBe(true);
+  });
+
+  it('every wrapper hands on each chunk that came before the failure', async () => {
+    for (const wrap of [
+      (body: ReadableStream<Uint8Array>) => destroyOnSourceError(body, () => {}),
+      abortSilentlyOnSourceError,
+      markSourceErrors,
+    ]) {
+      let part = 0;
+      const reader = wrap(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            part++;
+            if (part < 3) controller.enqueue(new Uint8Array([part]));
+            else controller.error(new Error('source broke'));
+          },
+        }),
+      ).getReader();
+      expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+      expect((await reader.read()).value).toEqual(new Uint8Array([2]));
+    }
   });
 
   it('Bun: errors the body with undefined, which Bun does not print', async () => {

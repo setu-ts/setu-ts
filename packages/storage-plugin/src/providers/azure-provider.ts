@@ -41,6 +41,7 @@ import { assertDownloadName, contentDispositionHeader } from '../services/downlo
 import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
 import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import {
+  assertStorableContentType,
   assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
@@ -700,6 +701,7 @@ export class AzureBlobProvider implements StorageProvider {
     // is a C# identifier map. A Promise-typed method rejects rather than
     // throws synchronously, so a caller using `.catch()` reaches the refusal.
     try {
+      assertStorableContentType(options?.contentType);
       assertStorableMetadata(options?.metadata, true);
     } catch (error) {
       return Promise.reject(error);
@@ -1202,6 +1204,7 @@ export class AzureBlobProvider implements StorageProvider {
   async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
     const refusal = signedUploadKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    assertStorableContentType(options.contentType);
     if (options.contentType !== undefined) {
       throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl contentType');
     }

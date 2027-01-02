@@ -40,9 +40,9 @@ export function readPlatform(value: RuntimePlatform | undefined): RuntimePlatfor
  * @since 0.15.0
  */
 export function readWorkerEnv(
-  value: Readonly<Record<string, unknown>> | undefined,
+  value: object | undefined,
 ): Readonly<Record<string, unknown>> | undefined {
-  return checks.object('env', value);
+  return checks.object('env', value) as Readonly<Record<string, unknown>> | undefined;
 }
 
 /**

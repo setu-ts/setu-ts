@@ -14,6 +14,11 @@
  * @internal
  */
 
+/** Whether the method can open a WebSocket connection. */
+export function isWebSocketHandshakeMethod(method: string): boolean {
+  return method === 'GET';
+}
+
 /** A 16-byte nonce in base64: 22 characters and the `==` padding. */
 const KEY_PATTERN = /^[+/0-9A-Za-z]{22}==$/;
 

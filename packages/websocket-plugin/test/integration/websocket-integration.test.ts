@@ -10,7 +10,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import type { ILogger, IPlugin, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES, type IWebSocketService, PLUGIN_PRIORITY } from '@setu-ts/common';
 import { WebSocketPlugin } from '../../src/index.ts';
-import { createFakeLogger, requestFailingOnSecondHeaderRead } from '../fixtures/fake-runtime.ts';
+import { createFakeLogger, requestWithClosableHeaders } from '../fixtures/fake-runtime.ts';
 
 /** A minimal plugin that publishes a capturing logger under the logger token. */
 function FakeLoggerPlugin(logger: ILogger): IPlugin {
@@ -45,11 +45,15 @@ describe('WebSocketPlugin integration', () => {
     const app = createApplication({
       plugins: [RuntimePlugin(), FakeLoggerPlugin(logger), WebSocketPlugin()],
     });
+    const { request, closeHeaders } = requestWithClosableHeaders('http://localhost/ws');
+    app.middleware.add((_ctx, next) => {
+      closeHeaders();
+      return next();
+    });
     await app.start();
     const ws = app.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
     ws.route('/ws', {});
-
-    const response = await app.fetch(requestFailingOnSecondHeaderRead('http://localhost/ws'));
+    const response = await app.fetch(request);
 
     expect(response.status).toBe(500);
     // Two entries, in order: the startup scaling notice (no backplane is

@@ -11,6 +11,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
 import {
   freezeAuditRecord,
+  isUnreadableEntry,
   matchAuditQuery,
   orderAndLimit,
   unreadableEntry,
@@ -92,7 +93,10 @@ export class FileAuditStorage implements IAuditStorage {
    * Serializes in-process appends through the file write queue.
    */
   async append(entry: StoredAuditEntry): Promise<void> {
-    const entryCopy = structuredClone(entry);
+    // A field a read does not know would make the line unreadable, so it is not written.
+    const entryCopy = Object.fromEntries(
+      Object.entries(structuredClone(entry)).filter(([name]) => RECORD_FIELDS.has(name)),
+    ) as unknown as StoredAuditEntry;
     const next = this.file.tail.then(() => this.writeEntry(entryCopy));
     // The chain always resets to fulfilled so a single failure never bricks future writes,
     // and records the outcome on the way through so `isHealthy` can report it:
@@ -168,7 +172,11 @@ export class FileAuditStorage implements IAuditStorage {
       entries.push(readLine(line) ?? unreadableEntry(entries.at(-1)?.timestamp ?? 0));
     }
 
-    const filtered = entries.filter((e) => !criteria || matchAuditQuery(e, criteria));
+    // A damaged line is an entry of the answer: skipping it would hide that a
+    // record was lost, also from `verifyAuditEntries`. So no filter drops it.
+    const filtered = entries.filter(
+      (e) => isUnreadableEntry(e) || !criteria || matchAuditQuery(e, criteria),
+    );
     return orderAndLimit(filtered, criteria?.limit);
   }
 
@@ -228,11 +236,39 @@ export class FileAuditStorage implements IAuditStorage {
   }
 }
 
+/** The fields a stored record has. */
+const RECORD_FIELDS: ReadonlySet<string> = new Set([
+  'action',
+  'resource',
+  'resourceId',
+  'userId',
+  'result',
+  'before',
+  'after',
+  'metadata',
+  'integrity',
+  'id',
+  'timestamp',
+]);
+
+/** The fields whose value is a body object. */
+const BODY_FIELDS = ['before', 'after', 'metadata'] as const;
+
 /** The entry a line holds, or `undefined` when the line is damaged. */
 function readLine(line: string): StoredAuditEntry | undefined {
   try {
     const parsed: unknown = JSON.parse(line);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    // Parsing keeps only the last of two fields with one name, so a line that
+    // repeats a field is not the same text when it is written again.
+    if (JSON.stringify(parsed) !== line.trim()) return undefined;
+    const record = parsed as Record<string, unknown>;
+    if (Object.keys(record).some((name) => !RECORD_FIELDS.has(name))) return undefined;
+    for (const field of BODY_FIELDS) {
+      if (!Object.hasOwn(record, field)) continue;
+      const body = record[field];
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
+    }
     return freezeAuditRecord(parsed as StoredAuditEntry);
   } catch {
     return undefined;

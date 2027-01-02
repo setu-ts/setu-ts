@@ -186,6 +186,43 @@ describe('SessionPlugin registration', () => {
     expect(() => SessionPlugin({ secret: SECRET, maxAge: 0 })).toThrow(TypeError);
   });
 
+  it('refuses a store whose close is not a function when the plugin is constructed', () => {
+    // TypeScript refuses this shape; JavaScript accepts it. Without the check
+    // the plugin starts and app.stop() rejects inside close.call(store).
+    const store = {
+      read: () => Promise.resolve(null),
+      write: () => Promise.resolve(),
+      destroy: () => Promise.resolve(false),
+      close: 5,
+    } as unknown as ISessionStore;
+    expect(() => SessionPlugin({ secret: SECRET, store })).toThrow(TypeError);
+    expect(() => SessionPlugin({ secret: SECRET, store })).toThrow("'store.close'");
+  });
+
+  it('refuses a store whose isHealthy is not a function when the plugin is constructed', () => {
+    const store = {
+      read: () => Promise.resolve(null),
+      write: () => Promise.resolve(),
+      destroy: () => Promise.resolve(false),
+      isHealthy: 'yes',
+    } as unknown as ISessionStore;
+    expect(() => SessionPlugin({ secret: SECRET, store })).toThrow(TypeError);
+    expect(() => SessionPlugin({ secret: SECRET, store })).toThrow("'store.isHealthy'");
+  });
+
+  it('reads a null close and isHealthy as absent', () => {
+    // A store written in JavaScript may set them to null; the fault wrapper
+    // treats null as left out, so the option check must too.
+    const store = {
+      read: () => Promise.resolve(null),
+      write: () => Promise.resolve(),
+      destroy: () => Promise.resolve(false),
+      close: null,
+      isHealthy: null,
+    } as unknown as ISessionStore;
+    expect(() => SessionPlugin({ secret: SECRET, store })).not.toThrow();
+  });
+
   it('declares its capability contract', () => {
     const plugin = SessionPlugin({ secret: SECRET });
     expect(plugin.name).toBe('session-plugin');

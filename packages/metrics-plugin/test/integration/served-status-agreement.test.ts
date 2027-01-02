@@ -12,8 +12,14 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { CAPABILITIES, withHttpStatusHint } from '@setu-ts/common';
-import type { IResponseSchemaService } from '@setu-ts/common';
+import { CAPABILITIES, isWebSocketUpgradeRequest, withHttpStatusHint } from '@setu-ts/common';
+import type {
+  IResponseSchemaService,
+  IWebSocketService,
+  RouteHandler,
+  WebSocketEventSink,
+  WebSocketUpgradeDecision,
+} from '@setu-ts/common';
 import { errorHandler, notFound } from '@setu-ts/exceptions';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -36,6 +42,17 @@ const THROWS = {
   '/missing': () => notFound('missing'),
   '/fault': () => new Error('fault'),
 } as const;
+
+/** A handler that returns without answering, which its type does not allow. */
+const unanswered = (() => Promise.resolve()) as unknown as RouteHandler;
+
+/** The sink of an accepted upgrade, which no test reads. */
+const WS_SINK: WebSocketEventSink = {
+  onOpen: () => {},
+  onMessage: () => {},
+  onClose: () => {},
+  onError: () => {},
+};
 
 describe('metrics label the served status for a thrown error (M131b)', () => {
   it('records the response schema failure as the same 500 the client receives', async () => {
@@ -112,4 +129,100 @@ describe('metrics label the served status for a thrown error (M131b)', () => {
       }
     });
   }
+
+  describe('unanswered, client-left and upgrade requests', () => {
+    it('counts the 500 of a handler that answers nothing as an error', async () => {
+      const app = createApplication({ plugins: [RuntimePlugin(), MetricsPlugin()] });
+      app.middleware.add(errorHandler(), { priority: 0 });
+      app.router.get('/unanswered', unanswered);
+      await app.start();
+      try {
+        const res = await app.inject({ method: 'GET', url: '/unanswered' });
+        expect(res.statusCode).toBe(500);
+        const scrape = (await app.inject({ method: 'GET', url: '/metrics' })).body;
+        expect(scrape).toMatch(/http_requests_total\{[^}]*status="500"[^}]*\} 1\b/);
+        expect(scrape).toMatch(/http_request_errors_total\{[^}]*status="500"[^}]*\} 1\b/);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('labels 499 and raises no error for a client that left before the throw was answered', async () => {
+      const app = createApplication({ plugins: [RuntimePlugin(), MetricsPlugin()] });
+      app.middleware.add(errorHandler(), { priority: 0 });
+      const client = new AbortController();
+      app.router.get('/left', (ctx) => {
+        client.abort(new Error('gone'));
+        throw ctx.signal.reason;
+      });
+      await app.start();
+      try {
+        await app.inject({ method: 'GET', url: '/left', signal: client.signal });
+        const scrape = (await app.inject({ method: 'GET', url: '/metrics' })).body;
+        expect(scrape).toMatch(/http_requests_total\{[^}]*status="499"[^}]*\} 1\b/);
+        // The client's own abort is no error of the service: no error series
+        // was recorded at all.
+        expect(scrape).not.toMatch(/http_request_errors_total\{/);
+        expect(scrape).not.toMatch(/http_request_errors_total\{[^}]*status="499"/);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('labels an accepted WebSocket upgrade 101', async () => {
+      const app = createApplication({ plugins: [RuntimePlugin(), MetricsPlugin()] });
+      app.register({
+        name: 'accepting-websocket',
+        version: '1.0.0',
+        provides: [CAPABILITIES.WEBSOCKET],
+        register: (ctx) => {
+          const service = {
+            available: true,
+            connectionCount: 0,
+            roomCount: 0,
+            routeUpgrade(request: Request): Promise<WebSocketUpgradeDecision | null> {
+              // A plain GET (the /metrics scrape) is not an upgrade.
+              return isWebSocketUpgradeRequest(request.headers)
+                ? Promise.resolve({ accept: true, sink: WS_SINK })
+                : Promise.resolve(null);
+            },
+          } as unknown as IWebSocketService;
+          ctx.services.register<IWebSocketService>(CAPABILITIES.WEBSOCKET, service);
+        },
+      });
+      await app.start();
+      try {
+        // `inject()` performs no handshake (the adapters answer 101 on the
+        // wire); the collector still sees the accepted upgrade.
+        await app.inject({
+          method: 'GET',
+          url: '/ws',
+          headers: { upgrade: 'websocket', connection: 'Upgrade' },
+        });
+        const scrape = (await app.inject({ method: 'GET', url: '/metrics' })).body;
+        expect(scrape).toMatch(/http_requests_total\{[^}]*status="101"[^}]*\} 1\b/);
+        expect(scrape).not.toMatch(/http_request_errors_total\{[^}]*status="101"/);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('labels an ordinary thrown error 500 (control)', async () => {
+      const app = createApplication({ plugins: [RuntimePlugin(), MetricsPlugin()] });
+      app.middleware.add(errorHandler(), { priority: 0 });
+      app.router.get('/fault', () => {
+        throw new Error('fault');
+      });
+      await app.start();
+      try {
+        const res = await app.inject({ method: 'GET', url: '/fault' });
+        expect(res.statusCode).toBe(500);
+        const scrape = (await app.inject({ method: 'GET', url: '/metrics' })).body;
+        expect(scrape).toMatch(/http_requests_total\{[^}]*status="500"[^}]*\} 1\b/);
+        expect(scrape).toMatch(/http_request_errors_total\{[^}]*status="500"[^}]*\} 1\b/);
+      } finally {
+        await app.stop();
+      }
+    });
+  });
 });

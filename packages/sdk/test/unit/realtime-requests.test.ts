@@ -1,3 +1,4 @@
+import { httpStatusHintOf } from '@setu-ts/common';
 /**
  * The realtime client's request/acknowledgement correlation.
  *
@@ -148,6 +149,7 @@ describe('RealtimeRequests.request', () => {
     const error = await rejection(pending);
 
     expect(error).toBeInstanceOf(RealtimeAckTimeoutError);
+    expect(httpStatusHintOf(error)?.status).toBe(504);
     expect(error.message).toBe("No acknowledgement for 'chat.send' arrived within 25 ms.");
     expect((error as RealtimeAckTimeoutError).event).toBe('chat.send');
     expect((error as RealtimeAckTimeoutError).timeoutMs).toBe(25);
@@ -524,7 +526,9 @@ describe('realtime client request wiring', () => {
       // Before the socket opens there is nowhere to write: emit throws, and a
       // request rejects through its promise rather than out of the call.
       expect(() => client.emit('x')).toThrow(RealtimeDisconnectedError);
-      await expect(client.request('x')).rejects.toBeInstanceOf(RealtimeDisconnectedError);
+      const disconnected: unknown = await client.request('x').catch((error: unknown) => error);
+      expect(disconnected).toBeInstanceOf(RealtimeDisconnectedError);
+      expect(httpStatusHintOf(disconnected)?.status).toBe(503);
 
       socket.open();
       client.emit('chat.send', { text: 'hi' });
@@ -584,7 +588,9 @@ describe('realtime client request wiring', () => {
     const pending = client.request('room.get');
     client.close();
 
-    await expect(pending).rejects.toBeInstanceOf(RealtimeDisconnectedError);
+    const error: unknown = await pending.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RealtimeDisconnectedError);
+    expect(httpStatusHintOf(error)).toBeUndefined();
   });
 
   it('rejects at once with the 404 a server answers for an event nothing handles', async () => {

@@ -942,6 +942,14 @@ describe('M139d add request and backend contracts', () => {
     expect(h.read('/app/setu.config.ts')).toContain('TelemetryPlugin');
   });
 
+  it('says the telemetry registration records nothing without an exporter', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': FUNCTIONAL_CONFIG });
+    expect(await h.run(['telemetry']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      "It records nothing until you pass an exporter, for example exporter: 'otlp' with the OpenTelemetry SDK packages.",
+    );
+  });
+
   // An import of the symbol from another module binds it too: merging it into
   // the transport clause would declare `queueOptions` twice and the config would
   // not compile, so the edit refuses and the run prints the guidance.
@@ -5854,7 +5862,7 @@ describe('M140b Workers additions', () => {
       }
     },
   );
-  it('adds cloudflare through package.json and prints the shared accessor guidance', async () => {
+  it('registers CloudflarePlugin when the Worker already depends on its package', async () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--runtime', 'cloudflare-workers']), {
@@ -5867,8 +5875,12 @@ describe('M140b Workers additions', () => {
       }),
     ).toBe(0);
     expect(h.fs.has('/app/shop/deno.json')).toBe(false);
+    const manifest = h.read('/app/shop/package.json');
+    const entry = h.read('/app/shop/src/index.ts');
+    expect(manifest).toContain('@setu-ts/cloudflare-plugin');
     expect(await h.run(['cloudflare', '--dir', '/app/shop'])).toBe(0);
-    expect(h.read('/app/shop/package.json')).toContain('@setu-ts/cloudflare-plugin');
+    expect(h.read('/app/shop/package.json')).toBe(manifest);
+    expect(h.read('/app/shop/src/index.ts')).toBe(entry);
     expect(h.fs.has('/app/shop/deno.json')).toBe(false);
     expect(h.out.join('\n')).toContain('through withApplication — wrangler.toml shows both.');
     // The generated config is edited, so neither step is left to the developer.
@@ -5880,6 +5892,35 @@ describe('M140b Workers additions', () => {
     expect(h.out.join('\n')).toContain('  Registered CloudflarePlugin in setu.config.ts.');
     expect(h.out.join('\n')).not.toContain('rename the');
     expect(h.out.join('\n')).not.toContain('Register CloudflarePlugin(');
+  });
+
+  it('prints registration guidance for a full-stack Worker with the package already installed', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(
+        parseArgs(['shop', '--template', 'full-stack', '--runtime', 'cloudflare-workers']),
+        {
+          warnAboutAncestorManifest: () => {},
+          fs: h.fs,
+          secret: generateSecret,
+          cwd: '/app',
+          log: (line) => h.out.push(line),
+          error: (line) => h.err.push(line),
+        },
+      ),
+    ).toBe(0);
+    const manifest = h.read('/app/shop/package.json');
+    const config = h.read('/app/shop/setu.config.ts');
+    const entry = h.read('/app/shop/src/index.ts');
+    expect(manifest).toContain('@setu-ts/cloudflare-plugin');
+    h.out.length = 0;
+
+    expect(await h.run(['cloudflare', '--dir', '/app/shop'])).toBe(0);
+    expect(h.out.join('\n')).toContain('app.register(CloudflarePlugin({ env }));');
+    expect(h.out.join('\n')).toContain('through withApplication');
+    expect(h.read('/app/shop/package.json')).toBe(manifest);
+    expect(h.read('/app/shop/setu.config.ts')).toBe(config);
+    expect(h.read('/app/shop/src/index.ts')).toBe(entry);
   });
 
   it('prints no alternative registration when the config already calls CloudflarePlugin', async () => {
@@ -6146,6 +6187,11 @@ describe('the complete registrations are written', () => {
       "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
     );
     expect(h.out.join('\n')).toContain(`  setu.config.ts now registers ${TRANSACTIONAL_CALL}.`);
+    // The run names the table that the store still needs.
+    expect(h.out.join('\n')).toContain('create the table of its `Idempotency` entity');
+    expect(h.out.join('\n')).toContain(
+      'https://setu-ts.dev/docs/database-stores/#tier-c-idempotency-store',
+    );
   });
 
   it('merges the store import into an existing database-plugin import', async () => {

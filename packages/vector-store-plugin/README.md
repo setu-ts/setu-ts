@@ -44,7 +44,9 @@ pass it in. The memory adapter needs nothing beyond the package.
 
 Collections are required and are validated when the plugin is created. The adapter creates or
 verifies them during registration, so an unreachable backend or a mismatched index fails application
-startup rather than the first request.
+startup rather than the first request. A field's type is fixed by its declaration: a record that
+writes another type is refused with `VectorRecordError`, and changing a declared field's type later
+is unsupported — declare a new collection instead.
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
@@ -234,7 +236,9 @@ adapter is called. A record without the field never matches a comparison on it.
 `replaceSource(collection, scope, sourceId, records)` writes the source's new records, then deletes
 that source's other records in the scope. Every record must carry `sourceId`. A re-run with the same
 ids therefore leaves one copy, and a shorter document leaves no stale chunk. A record id already
-used by another source in the same scope is reassigned to this source.
+used by another source in the same scope is reassigned to this source. An empty `records` list
+writes nothing and deletes every record of the source in the scope, so it is how one document is
+deleted.
 
 One call replaces the WHOLE source and takes at most 5,000 records, so write a document in one call:
 a second call for the same source deletes every record the first one wrote. On pgvector the call is
@@ -428,6 +432,10 @@ checks once with `versionInfo()`: the upsert's `update_filter` keeps points a ne
 `count` afterwards finds a newer version that landed first, and the stale-delete never removes a
 newer point. Concurrent versioned writes settle on the highest version, though a reader can briefly
 see chunks of both.
+
+A query is one `query` call with the scope and filter in its filter and `topK` as the limit; there
+is no second call. Which of the equal-score records make that limit is the server's choice; the
+adapter orders the points it returned by score descending, then id ascending.
 
 ### Cloudflare Vectorize
 

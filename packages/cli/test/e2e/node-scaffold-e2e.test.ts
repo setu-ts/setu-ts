@@ -67,7 +67,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  root = await tempDir({ prefix: 'setu-node-scaffold-' });
+  root = await tempDir({ dir: '.tmp', prefix: 'setu-node-scaffold-' });
 });
 
 afterEach(async () => {
@@ -165,6 +165,41 @@ async function scaffoldAndInstall(args: readonly string[]): Promise<string> {
 }
 
 describe('a scaffolded npm project runs its own scripts', () => {
+  it(
+    'expands preloaded dotenv references and dollar escapes through npm start',
+    { timeout: INSTALL_TIMEOUT_MS },
+    async () => {
+      const project = await scaffoldAndInstall(['--template', 'rest']);
+      await nodeFs.appendFile(
+        `${project}/.env`,
+        '\nDB_HOST=db.local\nDB_URL=postgres://${DB_HOST}/app # database\nDB_PRICE="a\\$b"\n',
+      );
+      const path = `${project}/setu.config.ts`;
+      const source = await nodeFs.readFile(path, 'utf8');
+      expect(source).toContain('  return app;');
+      await nodeFs.writeFile(
+        path,
+        source
+          .replace(
+            '  return app;',
+            `  app.router.get('/config-values', (ctx) => {
+    const config = ctx.services.get<IConfig>(CAPABILITIES.CONFIG);
+    return ctx.response.json({ url: config.get('DB_URL'), price: config.get('DB_PRICE') });
+  });
+  return app;`,
+          )
+          .replace(/^/, "import { CAPABILITIES, type IConfig } from '@setu-ts/common';\n"),
+      );
+      const built = await npmRun(project, 'build');
+      expect(built.code, built.output).toBe(0);
+      const { result, output } = await withNodeServer(project, (origin) =>
+        fetchServed(origin, '/config-values'),
+      );
+      expect(result.status, output).toBe(200);
+      expect(JSON.parse(result.body)).toEqual({ url: 'postgres://db.local/app', price: 'a$b' });
+    },
+  );
+
   it(
     'builds a broken DI graph, then rejects it when npm test boots the application',
     { timeout: INSTALL_TIMEOUT_MS },

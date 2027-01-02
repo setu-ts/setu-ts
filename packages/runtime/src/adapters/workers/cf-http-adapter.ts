@@ -28,7 +28,11 @@ import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { finishUpgradeRequest, trackWebSocketUpgrade } from '../shared/websocket-upgrade.ts';
 import { WebSocketCeilingReport } from '../shared/websocket-ceiling.ts';
-import { refuseHandshakeHeaders, WORKERD_VERSION_RULE } from '../shared/handshake-headers.ts';
+import {
+  isWebSocketHandshakeMethod,
+  refuseHandshakeHeaders,
+  WORKERD_VERSION_RULE,
+} from '../shared/handshake-headers.ts';
 import type { CloudflareWebSocketHost } from './cf-ws-upgrader.ts';
 import {
   bindCloudflareSocketToSink,
@@ -118,10 +122,15 @@ export class CloudflareWorkersServerHandle {
    */
   createFetchHandler(): (request: Request) => Response | Promise<Response> {
     return (request: Request): Response | Promise<Response> => {
-      const frameworkRequest = mapWebRequestToFrameworkRequest(
-        asWorkerToWorkerUpgrade(request),
-        this.#maxBodyBytes,
-      );
+      const routed = asWorkerToWorkerUpgrade(request);
+      if (
+        this.#upgrades.hasRouter &&
+        !isWebSocketHandshakeMethod(routed.method) &&
+        isWebSocketUpgradeRequest(routed.headers)
+      ) {
+        return new Response(null, { status: 400 });
+      }
+      const frameworkRequest = mapWebRequestToFrameworkRequest(routed, this.#maxBodyBytes);
 
       if (!this.#handler) {
         return new Response('Handler not set', { status: 500 });

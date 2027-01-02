@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IPlugin, IPluginContext } from '@setu-ts/common';
+import type { IPlugin, IPluginContext, IQueue } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
@@ -133,7 +133,7 @@ function synchronousQueuePlugin(): IPlugin {
         removeRecurring: () => Promise.resolve(false),
         listRecurring: () => Promise.resolve([]),
         getJob: (): Promise<null> => Promise.resolve(null),
-      });
+      } satisfies IQueue);
     },
   };
 }

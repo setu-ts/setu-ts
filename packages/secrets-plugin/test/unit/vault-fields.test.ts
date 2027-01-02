@@ -323,13 +323,15 @@ describe('Vault set keeps the other fields', () => {
     expect(data).toMatchObject({ value: 'old', other: 'keep' });
   });
 
-  it('names the secret and says the value field must be text when it is missing, listing nothing else', async () => {
+  it("names the missing value field and the '#field' form when the item has no value field, listing nothing else", async () => {
     const provider = providerWith(
       recordingHttp(() => versionedResponse({ other: 'hidden-value' }, 1), []),
     );
     await provider.connect();
     const error = await provider.get('db/main').catch((error: unknown) => error);
-    expect((error as Error).message).toBe('Vault read for db/main: field value must be text');
+    expect((error as Error).message).toBe(
+      "Vault read for db/main: item has no field value; name the one to read with '#<field>'",
+    );
     expect((error as Error).message).not.toContain('other');
     expect((error as Error).message).not.toContain('hidden-value');
   });
@@ -517,7 +519,7 @@ describe('Vault one field of a secret', () => {
     );
     await provider.connect();
     await expect(provider.get('db/main')).rejects.toThrow(
-      'Vault read for db/main: field value must be text',
+      "Vault read for db/main: item has no field value; name the one to read with '#<field>'",
     );
   });
 

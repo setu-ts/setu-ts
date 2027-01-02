@@ -3,6 +3,7 @@ import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { runCli } from '../../src/cli.ts';
 import {
   classifyWiring,
+  installedProviderPackages,
   strictlyCalledOutsideImports,
   duplicatePluginFindings,
   unregisteredPluginFindings,
@@ -58,6 +59,23 @@ it('V12-59 reports installed uncalled providers once and respects starter owners
     await unregistered('// QueuePlugin();\nconst text = "McpPlugin()";', installed),
   ).toHaveLength(2);
   expect(await unregistered('', new Set())).toEqual([]);
+});
+
+it('accepts a Cloudflare helper dependency without requiring registration', async () => {
+  const installed = ['cloudflare-plugin', 'mcp-plugin'];
+  const source = 'export function createApp(env = {}, waitUntil?: () => void) {}';
+  expect(await unregistered(source, installed)).toEqual([
+    { kind: 'plugin-unregistered', pkg: 'mcp-plugin', symbol: 'McpPlugin' },
+  ]);
+  expect(installedProviderPackages(new Set(installed))).toEqual(['@setu-ts/mcp-plugin']);
+});
+
+it('still reports a discarded CloudflarePlugin call', async () => {
+  const source =
+    "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\nCloudflarePlugin({ env: {} });";
+  expect(await unregistered(source, ['cloudflare-plugin'])).toMatchObject([
+    { kind: 'plugin-unregistered', pkg: 'cloudflare-plugin', symbol: 'CloudflarePlugin' },
+  ]);
 });
 
 it('reports an installed logger nothing registers, but not under a starter that registers it', async () => {
@@ -607,4 +625,14 @@ describe('no W006 after each written registration', () => {
       expect(await unregistered(await addedOnWorkers(argv), [pkg])).toEqual([]);
     });
   }
+});
+
+it('reports cloudflare-plugin without a call only when the config imports CloudflarePlugin', async () => {
+  const app =
+    "import { createApplication } from '@setu-ts/kernel';\nexport const createApp = () => createApplication({ plugins: [] });\n";
+  const imported = "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" + app;
+  expect(await unregistered(app, ['cloudflare-plugin'])).toEqual([]);
+  expect(await unregistered(imported, ['cloudflare-plugin'])).toMatchObject([
+    { kind: 'plugin-unregistered', symbol: 'CloudflarePlugin' },
+  ]);
 });

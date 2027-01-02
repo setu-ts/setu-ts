@@ -237,7 +237,9 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   that connection. If no reply comes within 3 s, the connection is closed and the next call opens a
   new one. The next PING waits until a call has been answered, because servers close a connection
   that is pinged often. A connection with only quiet streams on it has no such call: set
-  `pingIntervalMs` (1000 or more) to send a PING at that interval.
+  `pingIntervalMs` (1000 or more) to send a PING at that interval. Those pings run on connect-node's
+  own ping timeout of 15 s, not the 3 s one above, so a dead connection is noticed only after the
+  interval plus 15 s — about 16 s with `pingIntervalMs: 1000`.
 - **TLS.** An `https://` target is checked against the authorities the runtime trusts. For your own
   authority, a client certificate, or a server reached by its address, set `tls`: `ca`, `cert` and
   `key` (PEM text or bytes) and `serverName` (the name in the server's certificate). A service name
@@ -278,11 +280,14 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   clients, the least recently used dropped first, so a target built from request data cannot grow
   the cache without bound.
 - **Failures** reject with Connect's `ConnectError`: `Unavailable` when discovery knows no instance
-  (`no instance of "billing" is available`) or the discovery backend fails
-  (`could not resolve "billing"`, the backend's error as `cause`), when the connection fails, and
-  after the application stops (`the gRPC client is closed`); `DeadlineExceeded` past the deadline;
-  otherwise the server's code. A missing `@connectrpc/connect-node` rejects the call with
-  `GrpcRuntimeLoadError`.
+  (`no instance of "billing" is available`), when the discovery backend fails
+  (`could not resolve "billing"`, the backend's error as `cause`), when the connection itself fails
+  — a refused connection, or one that stopped answering, whose open calls get
+  `the connection stopped answering` — and after the application stops
+  (`the gRPC client is closed`); `DeadlineExceeded` past the deadline; otherwise the server's code.
+  A failure during a call that the server took part in is that server's code, not `Unavailable`: a
+  service lost mid-call (`Canceled`) and a failed TLS handshake (`Internal`) reach a route as 500,
+  not 503. A missing `@connectrpc/connect-node` rejects the call with `GrpcRuntimeLoadError`.
 
   Each `ConnectError` a call rejects with says whether it may be repeated (`withRetryHint` from
   `@setu-ts/common`; `ResiliencePlugin`'s `retry` reads it). Only `Unavailable` may: every other

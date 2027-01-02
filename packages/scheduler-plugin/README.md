@@ -12,6 +12,11 @@ for hours.
 
 ## Installation
 
+```bash
+npm install @setu-ts/scheduler-plugin
+# Deno: deno add npm:@setu-ts/scheduler-plugin
+```
+
 ```typescript
 import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 ```

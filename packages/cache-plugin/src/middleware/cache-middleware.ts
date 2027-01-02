@@ -203,12 +203,14 @@ async function answerFromCache(
   if (found.unavailable === true && transaction !== undefined && transaction.committed !== true) {
     at = undefined;
   }
+  let ownRun: Promise<Shareable | undefined> | undefined;
   // Only requests that carry nothing personal share a run, and only with an equal one.
   while (credential === 'none' && at !== undefined) {
     const known = variants;
-    const outcome = await responses.share(at, (ticket) =>
-      runHandler(exchange, known, found.unavailable, ticket),
-    );
+    const outcome = await responses.share(key, at, (ticket) => {
+      ownRun = runHandler(exchange, known, found.unavailable, ticket);
+      return ownRun;
+    });
     // The handler's own request came back to the same route.
     if (outcome.ok === 'recursive') break;
     if (!outcome.joined) {
@@ -217,6 +219,8 @@ async function answerFromCache(
     }
     // Another request's failure, or a response that is not for everyone, is never passed on.
     if (!outcome.ok || outcome.value === undefined) break;
+    // A handler that has started answers its own request.
+    if (ownRun !== undefined) break;
     const { response, placed } = outcome.value;
     if (found.unavailable === true) {
       if (placed.variants !== undefined || varyNames(response.payload.vary).length !== 0) break;
@@ -229,7 +233,8 @@ async function answerFromCache(
     variants = placed.variants;
     at = mine;
   }
-  await runHandler(exchange, variants, found.unavailable);
+  if (ownRun === undefined) await runHandler(exchange, variants, found.unavailable);
+  else await ownRun;
   return undefined;
 }
 
@@ -249,7 +254,7 @@ async function runHandler(
   shared?: WriteTicket,
 ): Promise<Shareable | undefined> {
   const { ctx, next, settings, responses, transaction, key, before, scope } = exchange;
-  return await responses.withTicket(key, async (own) => {
+  const run = async (ticket: WriteTicket): Promise<Shareable | undefined> => {
     await next();
     const snapshot = ctx.response.snapshot();
     // Judged as varying on `Cookie` when a component said so; the live response is not changed.
@@ -295,12 +300,13 @@ async function runHandler(
       localeInKey: scope.locale !== undefined,
       freshSeconds,
       headers: ctx.request.headers,
-      tickets: shared === undefined ? [own] : [own, shared],
+      ticket,
       transaction,
       ...(unavailable === true ? { unavailable } : {}),
     });
     return placed && { response: { payload, body: snapshot.body }, placed };
-  });
+  };
+  return shared === undefined ? await responses.withTicket(key, run) : await run(shared);
 }
 
 /** Answers a request with a stored response. */

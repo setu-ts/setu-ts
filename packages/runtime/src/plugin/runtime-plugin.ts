@@ -91,7 +91,7 @@ export interface RuntimeOptions {
    * ```
    * @since 0.2.0
    */
-  env?: Readonly<Record<string, unknown>>;
+  env?: object;
   /**
    * The platform's `waitUntil` on Cloudflare Workers: pass the module import
    * (`import { waitUntil } from 'cloudflare:workers'`), never one request's

@@ -719,9 +719,9 @@ once. At `maxConcurrentCalls: 1` a failing message holds its subscription for th
 throughput, allowing later messages (including realtime frames) to run first. `subscribe` and
 `subscribeBatch` each read `maxDeliveryCount` through the admin connection before opening the
 receiver, and wait at most 5 s for it. When the read fails or times out, the configured budget is
-kept with one warning. A refused read costs no wait, but an administration endpoint that never
-answers costs every such call the full 5 s. `adminConnectionString` falls back to
-`connectionString`, which the emulator does not serve management calls on. Set
+kept with one warning. A 401, 403 or 404 response ends the read without retrying, but an unreachable
+administration endpoint or a 5xx response can cost up to 5 s per subscribe. `adminConnectionString`
+falls back to `connectionString`, which the emulator does not serve management calls on. Set
 `adminConnectionString` to a reachable administration endpoint, or `consumerRetry: false`, to avoid
 the wait.
 
@@ -1138,6 +1138,8 @@ When an opening reaches its limit, the waiting requests fail with `ReplyInboxUna
 before, and the next request opens a new inbox. When the stop reaches its limit, `disconnect()` logs
 one line and continues. An inbox that opens later is closed; on Pub/Sub its subscription can stay on
 the service, which removes it after a day.
+
+Every other `ReplyInboxUnavailableError` also answers `503`.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

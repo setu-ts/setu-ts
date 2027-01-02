@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -159,7 +159,7 @@ describe('registered logger reads', () => {
   // It resolves types across every package's source, which took more than 60 s in CI.
   it('guards every executable registry read except the declared exceptions', () => {
     const files = readdirSync('packages', { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== 'starters')
+      .filter((entry) => entry.name !== 'starters' && existsSync(`packages/${entry.name}/src`))
       .flatMap((entry) => filesIn(`packages/${entry.name}/src`));
     files.push(...filesIn('packages/starters').filter((path) => path.includes('/src/')));
     const program = ts.createProgram(files, options());

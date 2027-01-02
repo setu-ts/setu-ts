@@ -2,14 +2,14 @@
 import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
 import { registerInboxRoutes } from './inbox.controller.ts';
 
-/** A generated registrar may predate the service-registry parameter. */
-type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;
+/** setu.config.ts passes the service registry, so a registrar may require it. */
+type GeneratedRouteRegistrar = (router: IRouterApi, services: IServiceRegistry) => void;
 
 const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [registerInboxRoutes];
 
 /** Registers the feature routes. */
 export function registerInboxModule(router: IRouterApi, services?: IServiceRegistry): void {
   for (const register of GENERATED_ROUTE_REGISTRARS) {
-    register(router, services);
+    register(router, services as IServiceRegistry);
   }
 }

@@ -563,6 +563,32 @@ it('applies the only Redis queue choice without asking', async () => {
   expect(JSON.parse(fs.read('/app/package.json')).dependencies).toHaveProperty('redis');
 });
 
+it('asks the vector length on a terminal and wires the memory store with it', async () => {
+  const fs = createFakeFs({ '/app/package.json': '{}' });
+  const prompt = recorder(({ question, values }) =>
+    question.includes('vector length')
+      ? { kind: 'answer', value: '768' }
+      : { kind: 'answer', value: values[0]! },
+  );
+  const run = deps(fs, prompt.ask);
+  expect(await runCli(['add', 'vector-store'], run.deps), run.err.join('\n')).toBe(0);
+  expect(prompt.asked).toContainEqual({
+    question: "Choose the vector length for vector-store-plugin (your embedding model's length)",
+    values: ['skip', '384', '768', '1536'],
+  });
+  expect(run.out.join('\n')).toContain('dimensions: 768');
+});
+
+it('does not ask the vector length beside a non-memory adapter', async () => {
+  const fs = createFakeFs({ '/app/package.json': '{}' });
+  const prompt = recorder(({ values }) => ({ kind: 'answer', value: values.at(-1)! }));
+  const run = deps(fs, prompt.ask);
+  expect(await runCli(['add', 'vector-store'], run.deps), run.err.join('\n')).toBe(0);
+  expect(prompt.asked.map((asked) => asked.question)).not.toContain(
+    "Choose the vector length for vector-store-plugin (your embedding model's length)",
+  );
+});
+
 it('names the escaped write target when ENOSPC supplies no path', async () => {
   const path = '/app\u202e/package.json';
   const base = createFakeFs({ [path]: '{}' });

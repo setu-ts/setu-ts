@@ -39,6 +39,24 @@ import {
   trailersOnlyUnimplemented,
 } from '../transports/grpc-binary-refusal.ts';
 
+/**
+ * The one-time startup check of each service, installed by the constructor and
+ * run by the plugin's bootstrap hook. Module-private: the capability interface
+ * carries no startup member, and `isolatedDeclarations` refuses a symbol-keyed
+ * class member.
+ */
+const STARTERS = new WeakMap<GrpcService, () => void>();
+
+/**
+ * Runs the one-time startup check for a {@linkcode GrpcService}. The plugin
+ * calls this from its `onBootstrap` hook; a second call does nothing.
+ *
+ * @param service - The service to check
+ */
+export function startGrpcService(service: GrpcService): void {
+  STARTERS.get(service)?.();
+}
+
 /** Constructor inputs for {@linkcode GrpcService}. */
 export interface GrpcServiceOptions {
   readonly connectRuntime: ConnectRuntime;
@@ -92,6 +110,7 @@ export class GrpcService implements IGrpcService {
   #dispatchMap: Map<string, DispatchEntry> | null = null;
   /** The services {@linkcode GrpcService.#warnMissingMethods} has looked at. */
   readonly #checked = new Set<string>();
+  #started = false;
   #closed = false;
   /**
    * Procedure paths the router served before shutdown. Retained so a drained
@@ -131,6 +150,13 @@ export class GrpcService implements IGrpcService {
         entry.middleware === undefined ? undefined : { middleware: entry.middleware },
       );
     }
+    // Idempotent: the plugin calls it once from its bootstrap hook, and a
+    // second call must not repeat the check.
+    STARTERS.set(this, () => {
+      if (this.#started) return;
+      this.#started = true;
+      this.#warnMissingMethods();
+    });
   }
 
   /** Number of application services registered. Read by the health indicator. */
@@ -157,6 +183,7 @@ export class GrpcService implements IGrpcService {
     });
     // Invalidate the built router so the new service is picked up.
     this.#dispatchMap = null;
+    if (this.#started) this.#warnMissingMethods();
   }
 
   /**
@@ -398,7 +425,6 @@ export class GrpcService implements IGrpcService {
       interceptors: this.#options.interceptors,
       readMaxBytes: this.#options.readMaxBytes ?? DEFAULT_READ_MAX_BYTES,
     }).dispatchMap;
-    this.#warnMissingMethods();
     return this.#dispatchMap;
   }
 

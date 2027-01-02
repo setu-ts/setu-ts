@@ -31,7 +31,7 @@ const JSON_CONTENT_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/i;
 
 /** Why a response was recorded without its body/headers. */
 export type RecordOmissionReason =
-  'response-mode' | 'stream' | 'size' | 'store-limit' | 'redaction';
+  'response-mode' | 'stream' | 'size' | 'store-limit' | 'redaction' | 'redaction-failed';
 
 /** The result of {@linkcode encodeHttpRecord}. */
 export interface EncodedHttpRecord {
@@ -133,11 +133,14 @@ export function encodeHttpRecord(
     return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'size' };
   }
   if (resolved.redaction !== undefined) {
-    const redacted = redactJsonBody(
-      bytes,
-      snapshot.headers.get('content-type'),
-      resolved.redaction,
-    );
+    let redacted: Uint8Array | undefined;
+    try {
+      redacted = redactJsonBody(bytes, snapshot.headers.get('content-type'), resolved.redaction);
+    } catch {
+      // A route redactor is application code: one that throws must not fail
+      // the request whose work already finished, so the body is left out.
+      return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'redaction-failed' };
+    }
     if (redacted === undefined) {
       return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'redaction' };
     }

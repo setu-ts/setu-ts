@@ -20,6 +20,11 @@ services.
 
 ## Installation
 
+```bash
+npm install @setu-ts/react-router-plugin
+# Deno: deno add npm:@setu-ts/react-router-plugin
+```
+
 ```typescript
 import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 ```

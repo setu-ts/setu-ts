@@ -221,7 +221,9 @@ throws `TypeError` when `formJson` is called. A route that parses the string by 
 ## Headers
 
 `validateHeaders` compares header names without regard to case: a schema key such as `X-Trace` gets
-the value of `x-trace`, under the name you wrote.
+the value of `x-trace`, under the name you wrote. In a union of strict header objects, the members
+must spell a header name the same way: the value is given under every spelling the members use, and
+a strict member refuses the spelling that belongs to another member.
 
 ## Options
 

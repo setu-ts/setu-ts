@@ -12,11 +12,11 @@ describe('parseEnv', () => {
     expect(parseEnv('EMPTY=\nVALUE=a=b=c   ')).toEqual({ EMPTY: '', VALUE: 'a=b=c' });
   });
 
-  it('strips whitespace-delimited inline comments but preserves embedded hashes', () => {
+  it('cuts an unquoted value at the first hash, as Node does', () => {
     expect(parseEnv('A=value # comment\nB=value\t# comment\nC=abc#def')).toEqual({
       A: 'value',
       B: 'value',
-      C: 'abc#def',
+      C: 'abc',
     });
   });
 
@@ -24,6 +24,13 @@ describe('parseEnv', () => {
     expect(parseEnv("VALUE='hello\\n # world' # comment")).toEqual({
       VALUE: 'hello\\n # world',
     });
+  });
+
+  it('keeps a value in backticks as written, as Node does', () => {
+    expect(parseEnv('VALUE=`a#b \'c\' "d" \\n` # comment')).toEqual({ VALUE: 'a#b \'c\' "d" \\n' });
+    expect(() => parseEnv('VALUE=`secret')).toThrow(
+      'Unterminated backtick-quoted value at line 1.',
+    );
   });
 
   it('parses supported and unknown double-quoted escapes', () => {

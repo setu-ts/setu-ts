@@ -170,7 +170,7 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.HIGH,
 
     register(ctx: IPluginContext): void {
-      const { vars, bindings } = splitWorkerEnv(env);
+      const { vars, bindings } = splitWorkerEnv(env as Readonly<Record<string, unknown>>);
       const available = Object.keys(bindings).sort();
 
       // `Object.hasOwn`, not `in`: `in` walks the prototype chain, so

@@ -13,6 +13,7 @@ import { unusedPort as nodeUnusedPort } from '../../../../test/node-helpers.ts';
  */
 import { describe, expect, it } from 'vitest';
 
+import { connect as netConnect, type Socket } from 'node:net';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { ISseService, RouteHandler } from '@setu-ts/common';
@@ -23,6 +24,56 @@ import { SsePlugin } from '../../src/index.ts';
 /** A free port, claimed for this test process by the shared helper. */
 function findFreePort(): Promise<number> {
   return nodeUnusedPort();
+}
+
+/** Opens a TCP connection to the listening server. */
+function connect(port: number): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = netConnect(port, '127.0.0.1', () => resolve(socket));
+    socket.once('error', reject);
+  });
+}
+
+/** Reads until the socket ends; fails when it stays open past the bound. */
+function readUntilEnd(socket: Socket, boundMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`socket stayed open past ${boundMs}ms`));
+    }, boundMs);
+    socket.on('data', (chunk: Buffer) => void chunks.push(chunk));
+    socket.once('close', () => {
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    socket.once('error', (error: Error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
+
+/** Reads until the given text arrives; fails when it does not within the bound. */
+function readUntilText(socket: Socket, needle: string, boundMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error(`'${needle}' did not arrive within ${boundMs}ms`));
+    }, boundMs);
+    socket.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf8');
+      if (text.includes(needle)) {
+        clearTimeout(timer);
+        resolve(text);
+      }
+    });
+    socket.once('error', (error: Error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
 }
 
 /** Consume all chunks from a `ReadableStream<Uint8Array>` body until done. */
@@ -112,6 +163,95 @@ describe('SSE Integration (real plugin end-to-end)', () => {
       const frames = decodeSseFrames(chunks);
       expect(frames.length).toBeGreaterThanOrEqual(1);
       expect(frames[0].data.trim()).toBe('hello');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('ends the socket and removes a client that reads too slowly', async () => {
+    const port = await findFreePort();
+    const app = createApplication({
+      plugins: [RuntimePlugin({ platform: 'node' }), SsePlugin({ heartbeatMs: 0 })],
+    });
+    app.router.get('/events', (ctx) => {
+      const sse = ctx.services.get<ISseService>(CAPABILITIES.SSE);
+      const conn = sse.open(ctx);
+      sse.channel('events').add(conn);
+      conn.send({ data: 'ready' });
+      return conn.result;
+    });
+    await app.start({ port });
+    try {
+      const sse = app.services.get<ISseService>(CAPABILITIES.SSE);
+      const channel = sse.channel('events');
+      const response = await fetch(`http://127.0.0.1:${port}/events`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('data: ready');
+      expect(sse.connectionCount).toBe(1);
+      expect(channel.size).toBe(1);
+
+      const data = 'x'.repeat(100_000);
+      for (let index = 0; index < 15; index++) channel.publish({ data });
+
+      expect(sse.connectionCount).toBe(0);
+      expect(channel.size).toBe(0);
+      await expect(reader.closed).rejects.toThrow('terminated');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('answers close and ends the socket when the client asked to close', async () => {
+    const port = await findFreePort();
+    const app = createApplication({
+      plugins: [RuntimePlugin({ platform: 'node' }), SsePlugin({ heartbeatMs: 0 })],
+    });
+    app.router.get('/events', (ctx) => {
+      const sse = ctx.services.get<ISseService>(CAPABILITIES.SSE);
+      const conn = sse.open(ctx);
+      conn.send({ data: 'ready' });
+      setTimeout(() => conn.close(), 50);
+      return conn.result;
+    });
+    await app.start({ port });
+    try {
+      const socket = await connect(port);
+      socket.write('GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+      const wire = await readUntilEnd(socket, 2_000);
+      expect(wire.toLowerCase()).toContain('connection: close');
+      expect(wire).toContain('data: ready');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('keeps the socket open for a client that did not ask to close', async () => {
+    const port = await findFreePort();
+    const app = createApplication({
+      plugins: [RuntimePlugin({ platform: 'node' }), SsePlugin({ heartbeatMs: 0 })],
+    });
+    app.router.get('/events', (ctx) => {
+      const sse = ctx.services.get<ISseService>(CAPABILITIES.SSE);
+      const conn = sse.open(ctx);
+      conn.send({ data: 'ready' });
+      setTimeout(() => conn.close(), 50);
+      return conn.result;
+    });
+    await app.start({ port });
+    try {
+      const socket = await connect(port);
+      socket.write('GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      // `0` is the last chunk: the first answer is complete.
+      const wire = await readUntilText(socket, '\r\n0\r\n\r\n', 2_000);
+      expect(wire.toLowerCase()).toContain('connection: keep-alive');
+      expect(wire).toContain('data: ready');
+
+      // The same socket serves a second request.
+      socket.write('GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      expect(await readUntilText(socket, 'data: ready', 2_000)).toContain('200');
+      socket.destroy();
     } finally {
       await app.stop();
     }

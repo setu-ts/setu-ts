@@ -244,8 +244,8 @@ export interface TemplateManifest {
   /**
    * Variables this template's own generated source reads.
    *
-   * Declared rather than inferred: a template that emits
-   * `config.getOrThrow('SESSION_SECRET')` and a dotenv file naming nothing
+   * Declared rather than inferred: a template whose plugins need
+   * `SESSION_SECRET` and a dotenv file naming nothing
    * produces a project that cannot start, and the emitted example is then a
    * blank file rather than an answer to where configuration goes.
    */
@@ -531,8 +531,8 @@ export interface TemplateHost {
  *
  * Cloudflare invokes a queue consumer through a **module-level export**, not
  * through `fetch`, so a template whose capabilities include consuming a queue
- * has to contribute one. The rendered export reuses the entry's memoised
- * `boot(env)`: a second application would mean a second broker with its own
+ * has to contribute one. The rendered export reuses the entry's
+ * `withApplication`: a second application would mean a second broker with its own
  * dispatch table, and the subscriptions registered on one would be invisible to
  * the other.
  *

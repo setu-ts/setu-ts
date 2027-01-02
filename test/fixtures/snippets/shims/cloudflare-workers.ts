@@ -14,13 +14,26 @@
  * @module
  */
 import type {
+  ID1Database,
   IDurableObjectNamespace,
+  IKvNamespace,
   IDurableObjectState,
   IIdempotencyObjectState,
 } from '@setu-ts/cloudflare-plugin';
 
+// The ambient `Cloudflare` namespace interface is what a README's `Cloudflare.Env`
+// names, so the shim declares it the same way the Workers types do.
+// eslint-disable-next-line @typescript-eslint/no-namespace -- mirrors the ambient namespace the platform's types declare
+declare namespace Cloudflare {
+  interface Env {
+    readonly DB: ID1Database;
+    readonly SESSIONS: IKvNamespace & IDurableObjectNamespace;
+    readonly SESSION_SECRET: string;
+  }
+}
+
 /** The Worker's bindings and variables. */
-export declare const env: Readonly<Record<string, unknown>>;
+export declare const env: Cloudflare.Env;
 /** Extends the invocation's lifetime until the promise settles. */
 export declare function waitUntil(promise: Promise<unknown>): void;
 

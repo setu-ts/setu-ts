@@ -73,6 +73,7 @@ import {
   isRequestEnvelope,
 } from './message-envelope.ts';
 import { deliverReply } from './reply-delivery.ts';
+import type { ReplyInbox } from './reply-inbox.ts';
 import { openReplyInbox } from './reply-inbox.ts';
 import { createRequestCorrelation, DEFAULT_REQUEST_TIMEOUT_MS } from './request-correlation.ts';
 import { SubscriptionTable } from './subscription-table.ts';
@@ -520,7 +521,7 @@ export class WorkersBroker implements IMessageBroker {
    * @typeParam TRes - The reply payload type
    * @param topic - Destination topic a responder is listening on
    * @param message - The request payload
-   * @param options - Reply timeout behavior
+   * @param options - Timeout for opening the inbox, publishing and receiving a reply
    * @returns The reply payload
    * @throws {CloudflareUnsupportedError} When the `messaging.rpc` arm is absent
    * @throws {CloudflareRequestTimeoutError} When no reply arrives in time
@@ -536,7 +537,12 @@ export class WorkersBroker implements IMessageBroker {
     const generation = this.#generation;
     const correlationId = this.#runtime.uuid();
     const correlation = createRequestCorrelation<TRes>(correlationId);
-    const inbox = await openReplyInbox({
+    const timeoutMs = givenTimeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const timer = this.#runtime.setTimeout(
+      () => correlation.reject(new CloudflareRequestTimeoutError(topic, timeoutMs)),
+      timeoutMs,
+    );
+    const opening = openReplyInbox({
       namespace: inboxBinding.namespace,
       binding: inboxBinding.binding,
       uuid: () => this.#runtime.uuid(),
@@ -544,38 +550,36 @@ export class WorkersBroker implements IMessageBroker {
       onClosed: () => correlation.reject(new Error(INBOX_CLOSED)),
     });
 
+    let inbox: ReplyInbox | undefined;
     try {
+      const opened = await Promise.race([opening, correlation.reply.then(() => opening)]);
+      inbox = opened;
       if (generation !== this.#generation) throw new Error(DISCONNECTED);
 
-      const timeoutMs =
-        givenTimeoutMs ?? inboxBinding.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
       this.#waiting.add(correlation.reject);
-      const timer = this.#runtime.setTimeout(
-        () => correlation.reject(new CloudflareRequestTimeoutError(topic, timeoutMs)),
-        timeoutMs,
-      );
-
-      try {
-        void this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
-          await this.#send(
-            encodeRequestEnvelope(
-              topic,
-              this.#runtime.uuid(),
-              correlationId,
-              inbox.address,
-              message,
-              propagation?.trace,
-              propagation?.baggage,
-            ),
-          );
-        }).catch(correlation.reject);
-        return await correlation.reply;
-      } finally {
-        this.#runtime.clearTimeout(timer);
-      }
+      void this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
+        await this.#send(
+          encodeRequestEnvelope(
+            topic,
+            this.#runtime.uuid(),
+            correlationId,
+            opened.address,
+            message,
+            propagation?.trace,
+            propagation?.baggage,
+          ),
+        );
+      }).catch(correlation.reject);
+      return await correlation.reply;
     } finally {
+      this.#runtime.clearTimeout(timer);
       this.#waiting.delete(correlation.reject);
-      await inbox.close();
+      if (inbox === undefined) {
+        // An upgrade that finishes after the deadline still needs to close.
+        void opening.then((lateInbox) => lateInbox.close()).catch(() => undefined);
+      } else {
+        await inbox.close();
+      }
     }
   }
 

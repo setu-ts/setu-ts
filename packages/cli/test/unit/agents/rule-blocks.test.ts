@@ -211,6 +211,19 @@ describe('composition-specific rule blocks', () => {
       ).toEqual([]);
     }
   });
+  it('keys the page rate limit by a route id and the signed-in email', () => {
+    // The template's sign-in sets no user, so the default key is the client address.
+    const page = CORRECTIONS.find(
+      (entry) => entry.id === 'rate-limit' && entry.right.includes('pagePolicies'),
+    )!;
+    expect(page.right).toContain("'routes/_app/invite._index'");
+    expect(page.right).toContain("get<string>('userEmail')");
+    expect(page.right).toContain('defaultRateLimitKey(ctx)');
+    const upload = CORRECTIONS.find(
+      (entry) => entry.id === 'upload' && entry.right.includes('pagePolicies'),
+    )!;
+    expect(upload.right).toContain("'routes/_app/upload._index'");
+  });
   it('tells a functional project to read the validated value from the same validator instance', () => {
     // Each validateBody(S) call makes a new instance whose value(ctx) throws unless
     // that instance ran; "read validateBody(S).value(ctx)" invites a second call.

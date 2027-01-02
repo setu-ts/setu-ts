@@ -377,6 +377,9 @@ the global `setTimeout` keep the real time. After each timer, `advance` waits on
 loop. Work that waits for a network answer may need longer, so wait for its result yourself. The
 time limits of `stop()` use this clock too, so they do not pass on their own.
 
+Each turn takes about a millisecond. A queue polls every second by default, which makes three hours
+take about 20 seconds: set a longer `pollIntervalMs`, such as `60_000`, on the queue in such a test.
+
 ### createMockPlugin
 
 Creates an `IPlugin` that registers a mock service under a capability token.
@@ -421,6 +424,37 @@ beforeEach(async () => {
 });
 
 afterEach(() => fixtures.reset());
+```
+
+## Test a WebSocket route
+
+`app.inject()` tests HTTP requests, not a live socket upgrade. Start the application with a web
+server on a port reserved for the test, then connect a real `WebSocket` client. For an echo route:
+
+```typescript
+import { CAPABILITIES, type IWebSocketService } from '@setu-ts/common';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { WebSocketPlugin } from '@setu-ts/websocket-plugin';
+
+/** `port` must be free. */
+export async function echoOnce(port: number): Promise<string> {
+  const app = createApplication({ plugins: [RuntimePlugin(), WebSocketPlugin()] });
+  await app.start({ port });
+  const ws = app.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
+  ws.route('/ws/echo', { onMessage: (connection, data) => connection.send(String(data)) });
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws/echo`);
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      socket.addEventListener('error', reject, { once: true });
+      socket.addEventListener('message', (event) => resolve(String(event.data)), { once: true });
+      socket.addEventListener('open', () => socket.send('hello'), { once: true });
+    });
+  } finally {
+    socket.close();
+    await app.stop();
+  }
+}
 ```
 
 ## Configuration Options

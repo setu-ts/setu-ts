@@ -72,8 +72,9 @@ export interface AwsSecretsManagerProviderOptions {
   endpoint?: string | undefined;
   /**
    * Bound on each Secrets Manager call, in milliseconds, including the SDK's
-   * own retries. A call that fails on the network, gets a `5xx`, or does not
-   * answer in time rejects with `SecretProviderUnavailableError` (`503`). `0`
+   * own retries. A call that fails on the network, gets a `5xx`, is put off
+   * with `429` or `ThrottlingException`, or does not answer in time rejects
+   * with `SecretProviderUnavailableError` (`503`). `0`
    * disables the bound; anything outside `0`–`2147483647` throws `RangeError`
    * at construction.
    *

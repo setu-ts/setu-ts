@@ -25,6 +25,7 @@ import {
 import type { AuditIntegrityOptions, StoredAuditEntry } from '../../src/index.ts';
 import type { IAuditStorage } from '../../src/interfaces/index.ts';
 import { canonicalAuditJson, signAuditEntry } from '../../src/integrity/integrity.ts';
+import { freezeAuditRecord } from '../../src/storage/audit-record.ts';
 import { FakeAuditDbClient } from '../fixtures/fake-audit-db-client.ts';
 
 const SECRET = 'integrity-secret-that-is-at-least-32-bytes';
@@ -522,6 +523,35 @@ describe('integrity round trips — every storage persists and returns the stamp
     // The stamp is in the line itself, not reconstructed on read.
     const raw = await nodeFs.readFile(path, 'utf8');
     expect(JSON.parse(raw).integrity).toEqual(entries[0]?.integrity);
+  });
+
+  it('a file line written by the released version, with optional fields left out, verifies', async () => {
+    const entry: StoredAuditEntry = {
+      action: 'pay',
+      resource: 'order',
+      result: 'success',
+      id: 'old-1',
+      timestamp: 1700000000000,
+    };
+    const stamp = await signAuditEntry(entry, 'k1', SECRET, subtle);
+    const line = JSON.stringify(freezeAuditRecord({ ...entry, integrity: stamp }));
+    expect(Object.keys(JSON.parse(line) as Record<string, unknown>)).toEqual([
+      'action',
+      'resource',
+      'result',
+      'integrity',
+      'id',
+      'timestamp',
+    ]);
+    const dir = await tempDir({ prefix: 'audit-released-' });
+    const path = `${dir}/audit.log`;
+    await nodeFs.writeFile(path, `${line}\n`);
+    const storage = new FileAuditStorage({ fs: nodeFsAdapter, path });
+    const entries = await storage.query();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.id).toBe('old-1');
+    expect(entries[0]?.integrity).toEqual(stamp);
+    expect(await verifyAuditEntries(entries, KEYS)).toEqual({ valid: true, failures: [] });
   });
 
   it('log: the recorded record carries the stamp and verifies', async () => {

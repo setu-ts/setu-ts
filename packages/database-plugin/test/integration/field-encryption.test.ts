@@ -100,6 +100,33 @@ describe('DatabasePlugin field encryption', () => {
     }
   });
 
+  it('keeps the ciphertext and index for an undefined update and clears both with null', async () => {
+    const adapter = new MemoryAdapter();
+    const { app, db } = await makeApp(adapter, keyring());
+    try {
+      const repo = db.getRepository<Record<string, unknown>>('identityDocuments');
+      const raw = rawView(adapter).getRepository<Record<string, unknown>>('identityDocuments');
+      await repo.create({
+        id: 'd3',
+        tenantId: 't1',
+        documentNumber: 'Doc Number',
+        fullName: undefined,
+      });
+      const stored = await raw.findById('d3');
+      expect(stored).toHaveProperty('fullName', undefined);
+      await repo.update('d3', { documentNumber: undefined });
+      expect(await raw.findById('d3')).toEqual(stored);
+      expect(await repo.findById('d3')).toMatchObject({ documentNumber: 'Doc Number' });
+      await repo.update('d3', { documentNumber: null });
+      expect(await raw.findById('d3')).toMatchObject({
+        documentNumber: null,
+        documentNumberIndex: null,
+      });
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('should encrypt inside a unit of work and through a versioned write', async () => {
     const adapter = new MemoryAdapter();
     const { app, db } = await makeApp(adapter, keyring());

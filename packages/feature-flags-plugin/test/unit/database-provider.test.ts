@@ -24,6 +24,22 @@ describe('DatabaseProvider', () => {
     });
   });
 
+  describe('the store option', () => {
+    it('refuses options without a store, naming the option', () => {
+      const runtime = new FakeRuntimeServices();
+      expect(() => new DatabaseProvider({} as never, runtime)).toThrow(
+        "feature-flags-plugin: 'database' requires options.store: an object with a loadFlags method.",
+      );
+    });
+
+    it('refuses a store without a loadFlags method, naming the method', () => {
+      const runtime = new FakeRuntimeServices();
+      expect(() => new DatabaseProvider({ store: {} } as never, runtime)).toThrow(
+        "feature-flags-plugin: 'database' options.store is missing the loadFlags method.",
+      );
+    });
+  });
+
   describe('start / initial load', () => {
     it('loads initial snapshot via store.loadFlags()', async () => {
       const flags: Record<string, FlagDefinition> = {

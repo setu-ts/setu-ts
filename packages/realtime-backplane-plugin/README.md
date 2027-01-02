@@ -164,7 +164,9 @@ const stop = backplane.onLinkChange?.(({ connected }) => {
 ```
 
 Only the `'redis'` transport reports its link. The member is missing on the others, the Durable
-Object backplane included, and on a custom transport that does not implement it.
+Object backplane included, and on a custom transport that does not implement it. Redis link
+notifications follow connection events, so a silent connection that remains open may drop frames
+without a notification while health reports reachability as `unknown`.
 
 ## Diagnostics
 

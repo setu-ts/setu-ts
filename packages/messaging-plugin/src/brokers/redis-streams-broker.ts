@@ -497,7 +497,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * ioredis auto-reconnects via its default retry strategy, so the broker
    * does not run a reconnect loop of its own; the truth is what `ping()`
    * reports right now. `true` when `ping()` resolves, `false` when it
-   * rejects (the server is down or the socket is mid-reconnect) or when a
+   * rejects, the client reports a disconnected status, or when a
    * subscription's own connection failed its last read or its consumer group
    * is gone, `undefined`
    * when the injected client exposes no `ping` (a minimal fake) — in which
@@ -513,6 +513,8 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       if (unreachable) return false;
     }
     const client = this.#client;
+    const status = (client as (IRedisStreamsClient & { status?: string }) | null)?.status;
+    if (status === 'reconnecting' || status === 'close' || status === 'end') return false;
     if (client === null || typeof client.ping !== 'function') {
       return undefined;
     }

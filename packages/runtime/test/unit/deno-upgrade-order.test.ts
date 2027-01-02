@@ -88,6 +88,93 @@ describe('DenoHttpAdapter upgrade order (M70a)', () => {
     expect(handlerOrder).toEqual(['framework-handler']);
   });
 
+  // A loop: the Deno lane's test shim has no `it.each`.
+  for (const row of [
+    { webSockets: true, status: 400, handled: false },
+    { webSockets: false, status: 200, handled: true },
+  ]) {
+    it(`answers a POST handshake with ${row.status} (WebSockets: ${row.webSockets})`, async () => {
+      const adapter = new DenoHttpAdapter({ serve: () => ({ shutdown: () => Promise.resolve() }) });
+      if (row.webSockets) adapter.setUpgradeRouter({} as WebSocketUpgradeRouter);
+      let handled = false;
+      adapter.setHandler(() => {
+        handled = true;
+        return {
+          snapshot: () => ({ status: 200, headers: new Headers(), body: null, streaming: false }),
+        } as IResponse;
+      });
+      const request = new Request(upgradeRequest(), { method: 'POST' });
+      expect((await adapter.fetch(request)).status).toBe(row.status);
+      expect(handled).toBe(row.handled);
+    });
+  }
+
+  it('reads the signal before the handler only for an upgrade', async () => {
+    for (const request of [upgradeRequest(), new Request('http://localhost/')]) {
+      const adapter = new DenoHttpAdapter({ serve: () => ({ shutdown: () => Promise.resolve() }) });
+      adapter.setUpgradeRouter({} as WebSocketUpgradeRouter);
+      let reads = 0;
+      const signal = request.signal;
+      Object.defineProperty(request, 'signal', {
+        get: () => {
+          reads++;
+          return signal;
+        },
+      });
+      adapter.setHandler(() => {
+        expect(reads).toBe(request.headers.has('upgrade') ? 1 : 0);
+        return {
+          snapshot: () => ({ status: 200, headers: new Headers(), body: null, streaming: false }),
+        } as IResponse;
+      });
+      expect((await adapter.fetch(request)).status).toBe(200);
+    }
+  });
+
+  for (const mode of ['aborted', 'unsupported', 'failed'] as const) {
+    it(`settles the reserved place when the handshake is ${mode}`, async () => {
+      const signal = new AbortController();
+      const ready = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let closed = 0;
+      let attempted = 0;
+      const host: DenoServeHost = {
+        serve: () => ({ shutdown: () => Promise.resolve() }),
+        ...(mode === 'unsupported'
+          ? {}
+          : {
+              upgradeWebSocket: () => {
+                attempted++;
+                throw new Error('handshake failed');
+              },
+            }),
+      };
+      const adapter = new DenoHttpAdapter(host);
+      adapter.setHandler(async (request) => {
+        (request as unknown as Record<symbol, { sink: WebSocketEventSink }>)[UPGRADE_INTENT] = {
+          sink: {
+            onOpen: () => {},
+            onMessage: () => {},
+            onClose: () => {
+              closed++;
+            },
+            onError: () => {},
+          },
+        };
+        ready.resolve();
+        await resume.promise;
+        return {} as IResponse;
+      });
+      const response = adapter.fetch(new Request(upgradeRequest(), { signal: signal.signal }));
+      await ready.promise;
+      if (mode === 'aborted') signal.abort();
+      resume.resolve();
+      expect((await response).status).toBe(mode === 'unsupported' ? 501 : 400);
+      expect(attempted).toBe(mode === 'failed' ? 1 : 0);
+      expect(closed).toBe(1);
+    });
+  }
+
   it('a 401 returns with no handshake attempted', async () => {
     let frameworkHandlerCalls = 0;
     const upgradeCalls: { request: Request }[] = [];

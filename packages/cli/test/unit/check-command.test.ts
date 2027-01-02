@@ -44,6 +44,20 @@ it('V12-59 renders W006, fails only in strict mode, and supports silencing', asy
   expect(silent.log.text()).toContain('1 silenced');
 });
 
+it.each(['rest', 'full-stack'])(
+  'checks a %s Worker that uses the runner without registering CloudflarePlugin',
+  async (template) => {
+    const h = harness();
+    expect(
+      await h.run(['new', 'worker', '--template', template, '--runtime', 'cloudflare-workers']),
+    ).toBe(0);
+    expect(h.fs.read('/app/worker/package.json')).toContain('@setu-ts/cloudflare-plugin');
+    expect(h.fs.read('/app/worker/setu.config.ts')).not.toContain('CloudflarePlugin');
+    expect(await h.run(['check', '--strict', '--dir', '/app/worker']), h.err.text()).toBe(0);
+    expect(h.err.text()).not.toContain('setu.W006');
+  },
+);
+
 it('ignores valid and invalid silence files with --no-silence and documents the flag', async () => {
   const seed = {
     '/app/package.json': JSON.stringify({ dependencies: { '@setu-ts/mcp-plugin': '^0.12.0' } }),

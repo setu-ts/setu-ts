@@ -221,6 +221,33 @@ describe.each(MODES)('executeChain %s', (_mode, observer) => {
       'next() called multiple times in middleware twice',
     );
   });
+
+  it('keeps a rejected next() that nobody awaited within its request', async () => {
+    const rejection = new Error('downstream failed');
+    const stage = ((_ctx: IRequestContext, next: NextFunction): void => {
+      void next();
+    }) as MiddlewareFunction;
+    const chain = run([stage], ctxWithResponse(), () => Promise.reject(rejection));
+    // The stage returned fulfilled, so the chain resolves; the rejection the
+    // terminal produced must have a handler of its own and never surface as
+    // an unhandled one.
+    await expect(chain).resolves.toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('gives an awaiting stage the same error object a rejected next() carries', async () => {
+    const rejection = new Error('downstream failed');
+    let seen: unknown;
+    const stage: MiddlewareFunction = async (_ctx, next) => {
+      try {
+        await next();
+      } catch (error) {
+        seen = error;
+      }
+    };
+    await run([stage], ctxWithResponse(), () => Promise.reject(rejection));
+    expect(seen).toBe(rejection);
+  });
 });
 
 describe.each(MODES)('executeChain shape checks %s', (_mode, observer) => {

@@ -3,7 +3,12 @@
  *
  * @module
  */
-import { breakerOutcomeOf, withHttpStatusHint } from '@setu-ts/common';
+import {
+  breakerOutcomeOf,
+  httpStatusHintOf,
+  toBackendFault,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type { IServiceDiscovery } from '@setu-ts/common';
 import { DiscoveryUnavailableError } from '../errors.ts';
 import { instanceUrl } from './instance-url.ts';
@@ -59,6 +64,29 @@ export async function discoveryFetch(
   } catch (error) {
     const outcome = breakerOutcomeOf(error, { signal: init?.signal ?? undefined });
     if (outcome === 'failure') discovery.report(instance, 'failure');
+    if (!init?.signal?.aborted && error instanceof Error && httpStatusHintOf(error) === undefined) {
+      const fault = toBackendFault(error, 'discoveryFetch');
+      if (fault !== undefined) {
+        try {
+          withHttpStatusHint(
+            error,
+            fault.name === 'BackendUnavailableError'
+              ? {
+                  status: 503,
+                  title: 'Service Unavailable',
+                  detail: 'The upstream service could not be reached.',
+                }
+              : {
+                  status: 504,
+                  title: 'Gateway Timeout',
+                  detail: 'The upstream service did not complete its answer.',
+                },
+          );
+        } catch {
+          // The original rejection still reaches the caller.
+        }
+      }
+    }
     throw error;
   }
   discovery.report(instance, response.status >= 500 ? 'failure' : 'success');

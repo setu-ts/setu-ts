@@ -8,6 +8,11 @@ alike.
 
 ## Installation
 
+```bash
+npm install @setu-ts/cqrs-plugin
+# Deno: deno add npm:@setu-ts/cqrs-plugin
+```
+
 ```typescript
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 ```
@@ -46,6 +51,21 @@ cqrs.queryBus.register('GetUser', {
 
 await cqrs.commandBus.execute({ type: 'CreateUser', data: { email: 'ada@example.com' } });
 const user = await cqrs.queryBus.execute<User>({ type: 'GetUser', data: { id: '123' } });
+```
+
+A query can read a view without running a command. Here the view already contains the row a
+dashboard needs:
+
+```typescript
+import type { CqrsQuery, ICqrsFacade } from '@setu-ts/common';
+
+export async function countOrders(cqrs: ICqrsFacade): Promise<number> {
+  const orderCounts = new Map([['user-123', 3]]);
+  cqrs.queryBus.register('OrderCount', {
+    handle: ({ data }: CqrsQuery<{ userId: string }>) => orderCounts.get(data.userId) ?? 0,
+  });
+  return await cqrs.queryBus.execute<number>({ type: 'OrderCount', data: { userId: 'user-123' } });
+}
 ```
 
 ## Options

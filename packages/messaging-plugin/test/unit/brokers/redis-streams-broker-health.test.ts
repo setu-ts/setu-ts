@@ -50,6 +50,29 @@ describe('RedisStreamsBroker health (M70c)', () => {
     expect(await broker.isHealthy()).toBe(true);
   });
 
+  it.each(['reconnecting', 'close', 'end'])(
+    'reports a publish-only client down on %s even after a successful ping',
+    async (disconnectedStatus) => {
+      const client = Object.assign(
+        makeRedisClient(() => Promise.resolve('PONG')),
+        {
+          status: 'ready',
+        },
+      );
+      const broker = makeBroker(client);
+      await broker.connect();
+      try {
+        expect(await broker.reachability()).toBe(true);
+        client.status = disconnectedStatus;
+        expect(await broker.reachability()).toBe(false);
+        client.status = 'ready';
+        expect(await broker.reachability()).toBe(true);
+      } finally {
+        await broker.disconnect();
+      }
+    },
+  );
+
   it('reports down when ping rejects', async () => {
     const broker = makeBroker(
       makeRedisClient(() => {

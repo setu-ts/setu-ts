@@ -11,7 +11,7 @@ import type {
   IAuditStorage,
   StoredAuditEntry,
 } from '../interfaces/index.ts';
-import { fromAuditRow, orderAndLimit, toAuditRow } from './audit-record.ts';
+import { fromAuditRow, isUnreadableEntry, orderAndLimit, toAuditRow } from './audit-record.ts';
 import type { IOutboxWriteScope } from '@setu-ts/common';
 
 /**
@@ -76,11 +76,15 @@ export class DatabaseAuditStorage implements IAuditStorage {
     const results: StoredAuditEntry[] = rows.map(fromAuditRow);
 
     // Apply from/to filter on mapped results (equality filters are delegated to
-    // the client's WHERE above); ordering/limit via the shared helper.
+    // the client's WHERE above, which cannot keep a damaged row); ordering and
+    // limit via the shared helper. A damaged row — the unreadable stamp — stays
+    // in the answer under the time filter too.
     const filtered: StoredAuditEntry[] = [];
     for (const r of results) {
-      if (criteria?.from !== undefined && r.timestamp < criteria.from) continue;
-      if (criteria?.to !== undefined && r.timestamp > criteria.to) continue;
+      if (!isUnreadableEntry(r)) {
+        if (criteria?.from !== undefined && r.timestamp < criteria.from) continue;
+        if (criteria?.to !== undefined && r.timestamp > criteria.to) continue;
+      }
       filtered.push(r);
     }
 

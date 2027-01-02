@@ -31,6 +31,7 @@ interface Case {
   readonly version?: string;
   /** Whether the handshake sends `Connection: Upgrade` (default: it does). */
   readonly connection?: false;
+  readonly method?: string;
 }
 
 /** The client-fault arm, the same on Node and Deno. */
@@ -44,6 +45,7 @@ const CASES: readonly Case[] = [
     connection: false,
     status: 404,
   },
+  { name: 'a POST handshake', headers: { key: KEY, version: '13' }, method: 'POST', status: 400 },
   { name: 'a valid handshake', headers: { key: KEY, version: '13' }, status: 101 },
   { name: 'version 8, which ws accepts', headers: { key: KEY, version: '8' }, status: 101 },
   { name: 'no key', headers: { version: '13' }, status: 400 },
@@ -78,9 +80,14 @@ function freePort(): Promise<number> {
 }
 
 /** Sends one raw handshake and resolves with the response head. */
-function handshake(port: number, headers: Case['headers'], connection = true): Promise<string> {
+function handshake(
+  port: number,
+  headers: Case['headers'],
+  connection = true,
+  method = 'GET',
+): Promise<string> {
   const lines = [
-    'GET /ws HTTP/1.1',
+    `${method} /ws HTTP/1.1`,
     'Host: 127.0.0.1',
     'Upgrade: websocket',
     ...(connection ? ['Connection: Upgrade'] : []),
@@ -148,7 +155,7 @@ describe('a malformed handshake is refused the same way on every runtime (V13-27
   for (const entry of CASES) {
     it(`${entry.name}: ${String(entry.status)}`, async () => {
       const { status, headers } = parse(
-        await handshake(port, entry.headers, entry.connection !== false),
+        await handshake(port, entry.headers, entry.connection !== false, entry.method),
       );
 
       expect(status).toBe(entry.status);
@@ -176,3 +183,100 @@ describe('a malformed handshake is refused the same way on every runtime (V13-27
     expect(parse(await handshake(port, { key: KEY, version: '13' })).status).toBe(101);
   });
 });
+
+if (process.versions['deno'] !== undefined) {
+  it('releases a reserved place when a Deno client closes during the handshake', async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const exited = Promise.withResolvers<void>();
+    let opens = 0;
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin({
+          maxConnections: 1,
+          routes: [
+            {
+              path: '/ws',
+              handlers: {
+                onOpen: () => {
+                  opens++;
+                },
+                onMessage: (connection, message) => {
+                  connection.send(message);
+                },
+              },
+            },
+          ],
+        }),
+      ],
+    });
+    app.router.get('/', (ctx) => ctx.response.text('ready'));
+    app.middleware.add(async (ctx, next) => {
+      await next();
+      if (ctx.request.headers.get('x-pause') === 'yes') {
+        entered.resolve();
+        await resume.promise;
+        exited.resolve();
+      }
+    });
+    const port = await freePort();
+    await app.start({ port, hostname: '127.0.0.1' });
+    const origin = `http://127.0.0.1:${port}`;
+    const socket = connect(port, '127.0.0.1', () => {
+      socket.write(
+        [
+          'GET /ws HTTP/1.1',
+          'Host: 127.0.0.1',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Key: ${KEY}`,
+          'Sec-WebSocket-Version: 13',
+          'X-Pause: yes',
+          '',
+          '',
+        ].join('\r\n'),
+      );
+    });
+    const closed = new Promise<void>((resolve) => {
+      socket.once('close', resolve);
+    });
+    try {
+      await entered.promise;
+      expect(parse(await handshake(port, { key: KEY, version: '13' })).status).toBe(503);
+      socket.destroy();
+      await closed;
+      expect(await (await fetch(origin)).text()).toBe('ready');
+      resume.resolve();
+      await exited.promise;
+      expect(await (await fetch(origin)).text()).toBe('ready');
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      try {
+        const message = await new Promise<unknown>((resolve, reject) => {
+          ws.addEventListener('open', () => ws.send('hello'), { once: true });
+          ws.addEventListener('message', (event) => resolve(event.data), { once: true });
+          ws.addEventListener('error', () => reject(new Error('WebSocket did not open')), {
+            once: true,
+          });
+        });
+        expect(message).toBe('hello');
+        expect(opens).toBe(1);
+        const done = new Promise<void>((resolve) =>
+          ws.addEventListener('close', () => resolve(), { once: true }),
+        );
+        ws.close();
+        await done;
+        const service = app.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
+        expect(service.connectionCount).toBe(0);
+        expect(parse(await handshake(port, { key: KEY, version: '13' })).status).toBe(101);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      socket.destroy();
+      resume.resolve();
+      await app.stop();
+    }
+  });
+}

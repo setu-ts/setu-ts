@@ -237,6 +237,10 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
   if (name === 'QdrantClientTimeoutError') return 'outcome-unknown';
   if (name === 'Error' && PG_OUTCOME_UNKNOWN_MESSAGES.has(message)) return 'outcome-unknown';
   if (name === 'Error' && DENO_REQUEST_LOST.test(message)) return 'outcome-unknown';
+  // Deno's `fetch`, when the connection closes before the whole body arrived.
+  if (name === 'TypeError' && message.startsWith('error reading a body from connection')) {
+    return 'outcome-unknown';
+  }
   if (
     name === 'Error' &&
     (message === 'Connection is closed.' ||

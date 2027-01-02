@@ -7,8 +7,8 @@
  * hand-rolling a second matcher would duplicate logic (§11.1). Variable data
  * travels in the query string, which `onOpen` receives.
  *
- * All parsing happens at registration time; matching is an O(1) map lookup per
- * upgrade (AI_GUIDELINES §14).
+ * Matching checks the exact pathname first, then compares the encoded spelling
+ * when the request path contains an escape or a caret.
  *
  * @module
  * @since 0.1.0
@@ -194,6 +194,13 @@ function asRequested(path: string): string {
   return path.replace(/[\u0080-\uffff]+/g, (text) => encodeURIComponent(text.toWellFormed()));
 }
 
+/** Compares the escaped spelling the HTTP router uses. */
+function asRouterPath(path: string): string {
+  return path.replace(/%[0-9a-f]{2}|[ "<>`{}^\u007f]/gi, (text) =>
+    text.startsWith('%') ? text.toUpperCase() : encodeURIComponent(text),
+  );
+}
+
 /**
  * The registered WebSocket routes.
  *
@@ -201,6 +208,8 @@ function asRequested(path: string): string {
  */
 export class WsRouteTable {
   readonly #routes = new Map<string, WsRoute>();
+  /** The same routes under the escaped spelling the HTTP router uses; the first one keeps it. */
+  readonly #encoded = new Map<string, WsRoute>();
 
   /** Number of registered routes. */
   get size(): number {
@@ -224,7 +233,7 @@ export class WsRouteTable {
       throw new Error(`A WebSocket route is already registered for path "${route.path}"`);
     }
     const events = handlers.events ?? {};
-    this.#routes.set(key, {
+    const added: WsRoute = {
       path: route.path,
       handlers,
       protocols: route.protocols,
@@ -240,7 +249,10 @@ export class WsRouteTable {
           handler.bind(events),
         ]),
       ),
-    });
+    };
+    this.#routes.set(key, added);
+    const encoded = asRouterPath(key);
+    if (!this.#encoded.has(encoded)) this.#encoded.set(encoded, added);
   }
 
   /**
@@ -252,7 +264,7 @@ export class WsRouteTable {
    */
   match(request: Request): WsRouteMatch | null {
     const { pathname } = new URL(request.url);
-    const route = this.#routes.get(pathname);
+    const route = this.#routes.get(pathname) ?? this.#matchEncodedPath(pathname);
     if (route === undefined) {
       return null;
     }
@@ -264,5 +276,11 @@ export class WsRouteTable {
     }
 
     return protocol === undefined ? { matched: true, route } : { matched: true, route, protocol };
+  }
+
+  #matchEncodedPath(pathname: string): WsRoute | undefined {
+    if (!pathname.includes('%') && !pathname.includes('^')) return undefined;
+    const encoded = asRouterPath(pathname);
+    return this.#routes.get(encoded) ?? this.#encoded.get(encoded);
   }
 }

@@ -115,7 +115,7 @@ export abstract class BaseRepository<
     if (!checked.ok) {
       throw new UnsupportedQueryFeatureError(
         'write-precondition',
-        'database-plugin',
+        this._adapterType ?? 'database-plugin',
         checked.problem,
       );
     }
@@ -146,7 +146,7 @@ export abstract class BaseRepository<
     if (!checked.ok) {
       throw new UnsupportedQueryFeatureError(
         'write-precondition',
-        'database-plugin',
+        this._adapterType ?? 'database-plugin',
         checked.problem,
       );
     }
@@ -204,7 +204,7 @@ export abstract class BaseRepository<
       return Promise.reject(
         new UnsupportedQueryFeatureError(
           'cursor-pagination',
-          'database-plugin',
+          this._adapterType ?? 'database-plugin',
           `The bound data source does not support cursor pagination (no findPage member). ` +
             `Use findAll with offset/limit instead.`,
         ),

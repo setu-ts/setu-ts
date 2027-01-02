@@ -15,11 +15,14 @@
  */
 
 import { JOBS_SEAM } from '../seams/jobs.ts';
+import type { TargetRuntime } from '../constants.ts';
 import type { ResolvedHost } from '../templates/project-files.ts';
+import { wrapProse } from '../utils/wrap-prose.ts';
 import { DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER } from './discovery-module.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
 import type { BrokerSpec } from './transport.ts';
 import { GRPC_CALLER_CLIENTS, GRPC_PLUGIN, type RpcSpec } from './rpc.ts';
+import { PROTO_OUT_DIR, PROTO_TASK } from './proto-toolchain.ts';
 import { withClientDependencies } from '../templates/client-dependencies.ts';
 import { brokerEnvVariables } from '../templates/broker.ts';
 import { NODE_REDIS_MODULE_PATH, nodeRedisModuleFile } from '../templates/node-redis.ts';
@@ -73,21 +76,90 @@ export function withWorkspaceMember(
   targets: readonly string[] = [],
   calls: boolean = targets.length > 0,
 ): ResolvedHost {
-  return withTransportModule(
-    withDiscoveryMap(host, calls),
-    {
-      broker,
-      rpc,
+  return withGrpcReadme(
+    withTransportModule(
+      withDiscoveryMap(host, calls),
+      {
+        broker,
+        rpc,
+        member,
+        grpcTargets: targets,
+        host: host.appFactory === undefined ? 'plugin-list' : 'app-factory',
+        profile,
+        messaging: host.plugins.some((wiring) => wiring.pkg === MESSAGING_PACKAGE),
+        queue: host.plugins.some((wiring) => wiring.pkg === QUEUE_PACKAGE),
+        ...(endpoint === undefined ? {} : { brokerUrl: endpoint }),
+      },
       member,
-      grpcTargets: targets,
-      host: host.appFactory === undefined ? 'plugin-list' : 'app-factory',
-      profile,
-      messaging: host.plugins.some((wiring) => wiring.pkg === MESSAGING_PACKAGE),
-      queue: host.plugins.some((wiring) => wiring.pkg === QUEUE_PACKAGE),
-      ...(endpoint === undefined ? {} : { brokerUrl: endpoint }),
-    },
+    ),
+    rpc,
     member,
+    profile.manifestKind === 'deno',
   );
+}
+
+/** Where the toolchain files a gRPC member's proto step reads live. */
+const PROTO_DIR_NAME = 'proto';
+
+/**
+ * The README section a gRPC member gains: that it serves gRPC, and the step
+ * from a `.proto` file to a caller.
+ *
+ * @param member - The member's kebab-case name, which is the target a caller names
+ * @param onDeno - Whether the member runs its tasks through Deno
+ * @returns The formatted section, ending in a newline
+ */
+function grpcReadmeSection(member: string, onDeno: boolean): string {
+  const run = `${onDeno ? 'deno task' : 'npm run'} ${PROTO_TASK}`;
+  return `${[
+    '## gRPC',
+    '',
+    wrapProse(
+      'This member also serves Connect/gRPC beside its HTTP routes, at the procedure paths of ' +
+        'the services its `grpc.addService` calls register.',
+    ),
+    '',
+    wrapProse(
+      `To serve one of your own: edit \`${PROTO_DIR_NAME}/\`, run \`${run}\`, and hand the ` +
+        `descriptor that lands in \`${PROTO_OUT_DIR}/\` to \`grpc.addService\` — ` +
+        `\`${PROTO_DIR_NAME}/README.md\` shows the call.`,
+    ),
+    '',
+    wrapProse(
+      `A caller reaches the service through discovery: \`grpcClient(services, YourService, ` +
+        `'${member}')\` from \`@setu-ts/grpc-plugin\`, on a member that depends on this one.`,
+    ),
+  ].join('\n')}\n`;
+}
+
+/**
+ * Appends the gRPC README section to a member that serves gRPC, keeping the
+ * section its template already contributes.
+ *
+ * @param host - The member's resolved host
+ * @param rpc - The member's RPC style
+ * @param member - The member's kebab-case name
+ * @param onDeno - Whether the member runs its tasks through Deno
+ * @returns The host with the section appended, or the input unchanged
+ */
+function withGrpcReadme(
+  host: ResolvedHost,
+  rpc: RpcSpec,
+  member: string,
+  onDeno: boolean,
+): ResolvedHost {
+  if (rpc.plugin === undefined) return host;
+  const section = grpcReadmeSection(member, onDeno);
+  const existing = host.manifest?.readmeSection;
+  if (existing === undefined) {
+    return { ...host, manifest: { ...host.manifest, readmeSection: section } };
+  }
+  const composed =
+    typeof existing === 'string'
+      ? `${existing}\n${section}`
+      : (invocation: string, runtime: TargetRuntime, isMember?: boolean, resolved?: ResolvedHost) =>
+          `${existing(invocation, runtime, isMember, resolved)}\n${section}`;
+  return { ...host, manifest: { ...host.manifest, readmeSection: composed } };
 }
 
 /**

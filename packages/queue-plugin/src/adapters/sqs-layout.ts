@@ -24,6 +24,13 @@ export function isFifo(target: string): boolean {
   return target.endsWith('.fifo');
 }
 
+function queueIdentity(url: string): string {
+  const address = withoutUserinfo(url);
+  if (!URL.canParse(address)) return address;
+  const parsed = new URL(address);
+  return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/u, '')}`;
+}
+
 /**
  * Checks the configured queues before anything is sent or received.
  *
@@ -47,8 +54,9 @@ export function assertSqsLayout(
     if (typeof url !== 'string' || url.trim() === '') {
       throw new TypeError(`SQS queues[${JSON.stringify(name)}] is not a queue URL`);
     }
-    refuseFifo('queues', name, url);
-    const owner = owners.get(url);
+    const identity = queueIdentity(url);
+    refuseFifo('queues', name, url, identity);
+    const owner = owners.get(identity);
     if (owner !== undefined) {
       throw new RangeError(
         `SQS queues: ${JSON.stringify(owner)} and ${JSON.stringify(name)} have the same queue ` +
@@ -56,7 +64,7 @@ export function assertSqsLayout(
           'give each name its own queue',
       );
     }
-    owners.set(url, name);
+    owners.set(identity, name);
   }
   for (const [name, url] of Object.entries(deadLetterQueues)) {
     if (url === undefined || url === false) continue;
@@ -65,12 +73,12 @@ export function assertSqsLayout(
         `SQS deadLetterQueues[${JSON.stringify(name)}] is not a queue URL or false`,
       );
     }
-    refuseFifo('deadLetterQueues', name, url);
+    refuseFifo('deadLetterQueues', name, url, queueIdentity(url));
   }
 }
 
-function refuseFifo(option: string, name: string, url: string): void {
-  if (!isFifo(url)) return;
+function refuseFifo(option: string, name: string, url: string, identity: string): void {
+  if (!isFifo(identity)) return;
   throw new RangeError(
     `SQS ${option}[${JSON.stringify(name)}] is a FIFO queue (${queuePath(url)}); only standard queues are ` +
       'supported, because FIFO queues refuse the per-message delays that delayed jobs and ' +

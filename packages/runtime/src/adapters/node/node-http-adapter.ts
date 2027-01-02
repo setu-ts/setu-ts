@@ -25,6 +25,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
+import { isWebSocketHandshakeMethod } from '../shared/handshake-headers.ts';
 import {
   isWebSocketUpgradeRequest,
   OptionalDependencyUnavailableError,
@@ -32,6 +33,7 @@ import {
   upgradeIntentOf,
 } from '@setu-ts/common';
 import {
+  bodyReceived,
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
@@ -528,20 +530,27 @@ export function destroyOnSourceError(
   destroy: () => void,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
+  let reading: Promise<void> = Promise.resolve();
+  const pump = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    const next = await reader.read().catch(() => undefined);
+    if (next === undefined) return;
+    if (next.done) controller.close();
+    else controller.enqueue(next.value);
+  };
   return new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
-        try {
-          next = await reader.read();
-        } catch {
-          destroy();
-          controller.close();
-          return;
-        }
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
+      start(controller) {
+        void reader.closed
+          .catch(async () => {
+            // A read that already received bytes hands them on first. It rejects
+            // when the reader has left by then.
+            await reading.catch(() => undefined);
+            destroy();
+            controller.close();
+          })
+          .catch(() => {});
       },
+      pull: (controller) => (reading = pump(controller)),
       cancel(reason) {
         return reader.cancel(reason);
       },
@@ -744,7 +753,7 @@ export class NodeHttpServerHandle {
     // A WebSocket handshake is a GET (RFC 6455 §4.1). Another protocol's
     // upgrade (h2c, say) also arrives here once a router is installed, and
     // keeps its method.
-    if (request.method !== 'GET' && isWebSocketUpgradeRequest(request.headers)) {
+    if (!isWebSocketHandshakeMethod(request.method) && isWebSocketUpgradeRequest(request.headers)) {
       rejectRawUpgrade(socket, 400);
       return;
     }
@@ -758,7 +767,7 @@ export class NodeHttpServerHandle {
       request,
       this.#maxBodyBytes,
       incoming.socket?.remoteAddress,
-      { scheme: this.#scheme },
+      { scheme: this.#scheme, rebindAbortReason: true },
     );
     await this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
   }
@@ -916,6 +925,10 @@ export class NodeHttpServerHandle {
                 // HTTP/1.1 request can claim `HTTP/2.0` and has no trailers.
                 responseTrailers:
                   isHttp2Stream(env.incoming) && typeof env.outgoing?.addTrailers === 'function',
+                // node-server aborts the served request with plain text; the
+                // bridge raises it again as the platform's AbortError. An
+                // in-process request owns its signal and is left alone.
+                rebindAbortReason: true,
               },
             );
 
@@ -960,8 +973,20 @@ export class NodeHttpServerHandle {
 
     const snapshot = frameworkResponse.snapshot();
     const outgoing = env?.outgoing;
-    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
     const incoming = env?.incoming;
+    if (
+      snapshot.status === 413 &&
+      incoming !== undefined &&
+      !isHttp2Stream(incoming) &&
+      request.bodyUsed &&
+      !bodyReceived(frameworkRequest)
+    ) {
+      const response = this.#writeResponse(frameworkRequest, snapshot, outgoing);
+      response.headers.set('connection', 'close');
+      return response;
+    }
+
+    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
     if (this.#draining && outgoing !== undefined && incoming !== undefined) {
       const closes = isHttp2Stream(incoming)
         ? false
@@ -1171,7 +1196,10 @@ export class NodeHttpAdapter implements IHttpAdapter {
   }
 
   /** Closes the listener, giving buffered responses their remaining grace. */
-  async close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void> {
+  async close(
+    handle: ServerHandle,
+    options?: { readonly graceMs?: number; readonly onCut?: () => void },
+  ): Promise<void> {
     if (!isNodeHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for NodeHttpAdapter');
     }
@@ -1180,15 +1208,23 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   async #closeHandle(
     handle: NodeHttpServerHandle,
-    options?: { readonly graceMs?: number },
+    options?: { readonly graceMs?: number; readonly onCut?: () => void },
   ): Promise<void> {
     handle.closeWebSocketServer();
     const server = handle.server;
     handle.server = null;
     if (server === null) return;
     // Before `server.close()`, which ends connections that Node counts as idle.
+    // Only buffered answers are counted (`#trackBufferedResponse` never sees a
+    // stream body), so a stream the README says does not hold the drain is
+    // never reported here.
     const sent = handle.responsesSent();
-    if (sent !== undefined && options?.graceMs) await settlesWithin(sent, options.graceMs);
+    if (sent !== undefined && options?.graceMs) {
+      if (!(await settlesWithin(sent, options.graceMs))) options.onCut?.();
+    } else if (sent !== undefined && options?.graceMs === 0) {
+      // No wait was owed, so answers still unsent are cut now.
+      options.onCut?.();
+    }
 
     let complete!: () => void;
     let fail!: (error: Error) => void;

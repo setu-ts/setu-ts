@@ -9,6 +9,7 @@ import {
   matchAuditQuery,
   orderAndLimit,
   toAuditRow,
+  unreadableEntry,
 } from '../../src/storage/audit-record.ts';
 import type { AuditQuery, StoredAuditEntry } from '../../src/interfaces/index.ts';
 
@@ -51,6 +52,11 @@ describe('orderAndLimit', () => {
   it('returns the newest `limit` records, still ascending', () => {
     const out = orderAndLimit([entry('a', 100), entry('b', 200), entry('c', 300)], 2);
     expect(out.map((e) => e.id)).toEqual(['b', 'c']);
+  });
+
+  it('keeps an unreadable entry that the limit would drop', () => {
+    const out = orderAndLimit([unreadableEntry(100), entry('b', 200), entry('c', 300)], 2);
+    expect(out.map((e) => e.id)).toEqual(['', 'b', 'c']);
   });
 });
 
@@ -419,5 +425,21 @@ describe('fromAuditRow — the integrity column', () => {
     const entry = fromAuditRow({ ...baseRow, metadata: '{not json' });
     expect(entry.metadata).toEqual({ unreadable: true });
     expect(JSON.stringify(entry)).not.toContain('{not json');
+  });
+
+  it('a JSON body column that is not an object is marked unreadable', () => {
+    for (const column of ['false', '0', 'null', '"text"', '[1]']) {
+      const entry = fromAuditRow({ ...baseRow, after: column });
+      expect(entry.after, column).toEqual({ unreadable: true });
+    }
+  });
+
+  it('a non-string body column is marked unreadable unless it is absent', () => {
+    for (const column of [false, 0, ['a']]) {
+      const entry = fromAuditRow({ ...baseRow, after: column });
+      expect(entry.after, String(column)).toEqual({ unreadable: true });
+    }
+    expect(fromAuditRow({ ...baseRow, after: null }).after).toBeUndefined();
+    expect(fromAuditRow({ ...baseRow }).after).toBeUndefined();
   });
 });

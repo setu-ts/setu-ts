@@ -10,6 +10,11 @@ import * as auth from '../../src/index.ts';
 
 const noop = (): undefined => undefined;
 const redis = { eval: noop, quit: noop } as never;
+// Method-shaped stand-ins: the constructors refuse an object without the
+// methods they call, and these tests exercise the RUNTIME checks, so the
+// collaborators must pass those checks.
+const jwtDummy = { sign: noop, verify: noop } as never;
+const storeDummy = { save: noop, get: noop, rotate: noop, revokeFamily: noop } as never;
 
 interface Case {
   readonly build: (runtime: IRuntimeServices) => unknown;
@@ -47,8 +52,8 @@ const CASES: Readonly<Record<string, Case>> = {
   RefreshTokenService: {
     build: (runtime) =>
       new auth.RefreshTokenService({
-        jwt: {} as never,
-        store: {} as never,
+        jwt: jwtDummy,
+        store: storeDummy,
         runtime,
         resolvePrincipal: (stored) => stored,
       }),
@@ -104,8 +109,8 @@ describe('the runtime an exported auth class keeps', () => {
   it('RefreshTokenService needs subtle.digest only with a session stamp', () => {
     const build = (sessionStamp?: () => string) => () =>
       new auth.RefreshTokenService({
-        jwt: {} as never,
-        store: {} as never,
+        jwt: jwtDummy,
+        store: storeDummy,
         runtime: { now: noop, uuid: noop, randomBytes: noop } as never,
         resolvePrincipal: (stored) => stored,
         ...(sessionStamp === undefined ? {} : { sessionStamp }),

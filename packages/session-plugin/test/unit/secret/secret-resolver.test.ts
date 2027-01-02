@@ -101,6 +101,26 @@ describe('resolveSecrets', () => {
     expect(secrets).toEqual([LONG]);
   });
 
+  it('reads the same ordered keys from managed, configured and environment text', async () => {
+    const value = ` ${LONG} , , ${OTHER} , `;
+    const configured = new FakeRegistry();
+    configured.register(CAPABILITIES.CONFIG, { get: () => value });
+    const managed = new FakeRegistry();
+    managed.register(CAPABILITIES.SECRETS, manager({ SESSION_SECRET: value }));
+    for (const deps of [
+      { services: new FakeRegistry(), env: { SESSION_SECRET: value } },
+      { services: configured, env: {} },
+      { services: managed, env: {} },
+    ]) {
+      await expect(resolveSecrets({}, deps)).resolves.toEqual([LONG, OTHER]);
+    }
+    await expect(
+      resolveSecrets({ secret: value }, { services: managed, env: {} }),
+    ).resolves.toEqual([value]);
+    managed.register(CAPABILITIES.SECRETS, manager({ SESSION_SECRET: `${LONG}, short` }));
+    await expect(resolveSecrets({}, { services: managed, env: {} })).rejects.toThrow('index 1');
+  });
+
   it('honours a custom secret name', async () => {
     const registry = new FakeRegistry();
     registry.register(CAPABILITIES.SECRETS, manager({ 'app/session': LONG }));
@@ -235,4 +255,17 @@ describe('resolveSecrets', () => {
     );
     expect(secrets.length).toBe(1);
   });
+});
+
+it('rejects a managed list with no keys and preserves validation of explicit entries', async () => {
+  const registry = new FakeRegistry();
+  registry.register(CAPABILITIES.SECRETS, manager({ SESSION_SECRET: ' , , ' }));
+  await expect(resolveSecrets({}, { services: registry, env: {} })).rejects.toThrow(
+    'empty secret list',
+  );
+  for (const secret of [42, [42]]) {
+    await expect(
+      resolveSecrets({ secret: secret as unknown as string }, { services: registry, env: {} }),
+    ).rejects.toThrow('must be a string');
+  }
 });

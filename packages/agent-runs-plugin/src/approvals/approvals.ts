@@ -78,11 +78,13 @@ function isBuiltIn(value: object): boolean {
 /**
  * Whether JSON shows this value completely: text, finite numbers, booleans,
  * `null`, valid dates, and lists and plain objects of these. A property may be
- * `undefined`, because JSON leaves it out. Anything JSON would hide is refused.
+ * `undefined`, because JSON leaves it out. Anything JSON or the stored copy would
+ * hide is refused.
  * @internal
  */
 export function isPlainInput(value: unknown, parents: readonly object[] = []): boolean {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'string') return isStorableText(value);
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || parents.includes(value)) return false;
   let keys = Reflect.ownKeys(value);
@@ -100,11 +102,16 @@ export function isPlainInput(value: unknown, parents: readonly object[] = []): b
   }
   return keys.every((key) => {
     const property = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key === 'symbol' || !property?.enumerable || !('value' in property)) return false;
+    if (typeof key === 'symbol' || !isStorableText(key)) return false;
+    if (!property?.enumerable || !('value' in property)) return false;
     return (
       (!list && property.value === undefined) || isPlainInput(property.value, [...parents, value])
     );
   });
+}
+/** Whether a store keeps this text unchanged: no U+0000 and no lone surrogate, as `json` removes. */
+function isStorableText(text: string): boolean {
+  return !text.includes('\0') && !/\p{Surrogate}/u.test(text);
 }
 /** Whether a person or a function decides about this tool's calls. */
 function needsDecision(definition: AgentRunDefinition, toolName: string): boolean {

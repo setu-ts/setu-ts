@@ -114,4 +114,20 @@ describe('chunk log', () => {
       await h.close();
     }
   });
+  it('stores a text delta containing U+0000 without the character', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row());
+      const lease = (await claim(h.store, h.runtime, row(), 'A', 30000, 0))!;
+      const log = new ChunkLog(lease, { flushChunks: 10, flushIntervalMs: 100, maxLogBytes: 1000 });
+      await log.emit({ type: 'text-delta', id: 't', delta: 'a\u0000b\uD800c' });
+      await log.flush();
+      const batches = await h.store.chunks(lease.row, 0);
+      const chunk = batches[0]?.chunks[0] as { delta?: string };
+      expect(chunk.delta).toBe('ab\uFFFDc');
+      lease.stop();
+    } finally {
+      await h.close();
+    }
+  });
 });

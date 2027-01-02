@@ -630,23 +630,27 @@ describe('real-backend CI wiring', () => {
     }
   });
 
-  it('keeps the M101a Vault and database-plugin live-Postgres cells local-only (§3.8, M107 C8)', async () => {
-    // CI runs no Vault, and does not set the BARE `POSTGRES_URL` the
-    // database-plugin live-Postgres cells guard on (they need a generated
-    // Prisma client). Asserting that here — rather than leaving it implicit —
-    // keeps a later reader from mistaking the skipped cells for an oversight,
-    // and pins the `skip:` guards so an unset variable is reported IGNORED,
-    // never passed by an early return.
-    //
-    // M107 C8: CI now runs PostgreSQL for the OUTBOX suites, on the distinct
-    // `OUTBOX_POSTGRES_URL`. The pin was a substring match, which that name
-    // also fails; the lookbehind refuses the bare name and admits the
-    // prefixed one.
+  it('runs no Vault in CI, and sets the bare POSTGRES_URL for one step only (§3.8, M107 C8)', async () => {
+    // CI runs no Vault. The live-Postgres cells guard on the BARE
+    // `POSTGRES_URL`, and some of them need a generated Prisma client, so CI
+    // sets it only for the step that names the suites without one. A job-wide
+    // value would start the Prisma suites too. The `skip:` guards are pinned so
+    // an unset variable is reported IGNORED, never passed by an early return.
+    // The lookbehind admits the prefixed `OUTBOX_POSTGRES_URL`.
+    const assigned = /(?<![A-Z_])POSTGRES_URL\s*[:=]/g;
     for (const workflow of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
       const text = await readFile(workflow, 'utf8');
       expect(text).not.toContain('VAULT_ADDR');
-      expect(text).not.toMatch(/(?<![A-Z_])POSTGRES_URL/);
+      expect(text.match(assigned) ?? []).toHaveLength(workflow.endsWith('ci.yml') ? 1 : 0);
     }
+    const ci = await readFile('.github/workflows/ci.yml', 'utf8');
+    const step = ci
+      .split('\n      - ')
+      .find((text) => text.startsWith('name: PostgreSQL suites of database-plugin'))!;
+    expect(step).toMatch(assigned);
+    expect(step).not.toContain('prisma');
+    for (const suite of ['real-drizzle-adapter', 'tenant-schema-postgres', 'auto-record-postgres'])
+      expect(step).toContain(suite);
     const vault = await readFile(
       'packages/secrets-plugin/test/integration/vault-outage-real.test.ts',
       'utf8',

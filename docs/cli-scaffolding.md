@@ -242,8 +242,8 @@ setu devtool enable                     # a standalone project that already exis
 - It adds a `main.dev.ts` development entry that production never imports, and a `dev` script (Node)
   or task (Deno) that runs it.
 - After a Node manifest changes, run `npm install`; the CLI prints this step and never runs it.
-- The devtool launcher starts the entry with `npm run dev` or `deno task dev`. Without the launcher,
-  use `start:dev` as usual.
+- The devtool launcher starts the entry with `npm run dev` or `deno task dev`. Without the devtool
+  launcher, use `start:dev` as usual.
 
 ## Details
 
@@ -423,7 +423,7 @@ setu devtool enable                     # a standalone project that already exis
 - The entry reads `SETU_DEVTOOL_SESSION_ID` and `SETU_DEVTOOL_SESSION_KEY` and refuses to start when
   either is absent or malformed. It never generates, writes or prints a pair. Older CLI-owned
   entries are upgraded when enabled again or reallocated.
-- In a workspace the launcher also names `SETU_DEVTOOL_MEMBER`. `scripts/dev.mjs` (Node) or
+- In a workspace the devtool launcher also names `SETU_DEVTOOL_MEMBER`. `scripts/dev.mjs` (Node) or
   `scripts/dev.ts` (Deno) forwards all three only to that member and blanks them for every sibling.
   On Node it runs the member's `dev` script and `start:dev` for the others. Deno's root `dev` task
   grants environment access to exactly those names. All three names are published CLI surface.

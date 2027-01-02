@@ -31,6 +31,7 @@ import { signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
 import {
+  assertStorableContentType,
   assertStorableMetadata,
   assertStreamOptions,
   readSignedExpiry,
@@ -208,6 +209,7 @@ export class StorageService implements IStorage {
    */
   async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
     assertStorageKey(path);
+    assertStorableContentType(options?.contentType);
     // Refused before anything reaches a provider, so a backend the metadata
     // would not fit is never sent a write it may half-apply.
     assertStorableMetadata(options?.metadata);
@@ -379,6 +381,7 @@ export class StorageService implements IStorage {
   async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
     const refusal = signedUploadKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    assertStorableContentType(options?.contentType);
     const signer = this.#provider.getSignedUploadUrl;
     if (signer === undefined) {
       throw new StorageOperationUnsupportedError(

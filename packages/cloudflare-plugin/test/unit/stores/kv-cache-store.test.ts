@@ -1,3 +1,4 @@
+import { httpStatusHintOf } from '@setu-ts/common';
 import { WorkersResponse } from '../../../../../test/node-helpers.ts';
 import { afterAll, beforeAll } from 'vitest';
 const nativeResponse = globalThis.Response;
@@ -287,6 +288,11 @@ describe('KvCacheStore', () => {
 
       await expect(run(cache, key)).rejects.toSatisfy((error: unknown) => {
         if (!(error instanceof CloudflareUnsupportedError)) return false;
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 400,
+          title: 'Bad Request',
+          detail: expect.stringContaining('512 bytes'),
+        });
         // The refusal names the limit, never the refused key.
         return error.message.includes('512') && !error.message.includes(key);
       });
