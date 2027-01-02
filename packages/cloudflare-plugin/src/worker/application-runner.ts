@@ -31,6 +31,8 @@ const RETIRE_AFTER_USES = 100;
 /**
  * Builds and starts an application on first use of an environment object.
  * Share the returned function across Worker handlers to reuse the application.
+ * An application is released when the handler settles, which can be before a
+ * streamed body ends; `ctx.defer` in the route makes stopping wait for it.
  *
  * @param build - The factory for the invocation's environment
  * @param waitUntil - The platform sink that keeps startup alive

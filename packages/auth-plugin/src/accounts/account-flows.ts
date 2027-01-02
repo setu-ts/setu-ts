@@ -181,7 +181,8 @@ export class AccountFlowsService implements IAccountFlows {
                   stage === 'send' ? { stage, ...nameAndCodeOf(error) } : { stage },
                 ),
       );
-    const tracked = job.finally(() => this.#pending.delete(tracked));
+    // Nothing awaits this job, so a rejection here would end the process.
+    const tracked = job.catch(() => undefined).finally(() => this.#pending.delete(tracked));
     this.#pending.add(tracked);
     // Where an invocation ends with its response (Workers), keep it alive until
     // the delivery settles; elsewhere drain() on stop is the bound.
@@ -549,8 +550,8 @@ function snapshotOf(record: AccountRecord | null | undefined): AccountRecord | n
 
 /**
  * The class name of an error and its code (`ECONNREFUSED`, `550`), its own or its
- * cause's. Only plain identifiers and numbers are taken, so neither can carry an
- * address, a token or a link.
+ * cause's. Only short identifiers and whole numbers are taken, so neither can
+ * carry a full address, a token or a link.
  */
 function nameAndCodeOf(error: unknown): { error: string; code?: string | number } {
   const name = plainField(error, 'name');

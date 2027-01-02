@@ -166,6 +166,27 @@ describe('the detached reset delivery log', () => {
     ]);
   });
 
+  it('an error nothing can inspect leaves no unhandled rejection', async () => {
+    const { proxy, revoke } = Proxy.revocable(new Error('smtp down'), {});
+    revoke();
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      const flows = build(
+        failingMailer(() => proxy),
+        directory(ALICE),
+        recordingLogger(),
+      );
+      await expect(flows.requestPasswordReset(ALICE.email)).resolves.toBeUndefined();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await flows.drain();
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('a directory outage during the lookup keeps the cause-free line', async () => {
     const logger = recordingLogger();
     const flows = build(

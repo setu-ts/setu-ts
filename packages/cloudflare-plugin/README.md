@@ -73,7 +73,8 @@ commented binding stanzas.
 
 New Workers projects use `createApplicationRunner` in the entry module. It starts the application
 for the current environment and releases it when the handler finishes. Use the same function for
-`queue` or `scheduled` when adding those handlers.
+`queue` or `scheduled` when adding those handlers. A streamed answer can outlive that: if the stream
+uses the application's services, register a `ctx.defer` cleanup, and stopping waits for it.
 
 ```typescript
 import { waitUntil } from 'cloudflare:workers';
