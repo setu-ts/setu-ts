@@ -356,6 +356,29 @@ setu-suite-queue pnpm run test:tooling:coverage                # scripts/verify-
 session fixation, CSRF on sign-in and sign-out, the limit behind a proxy, the password's path
 through `user:add`, and the refusal to replace an edited file.
 
+### 7.1 Design security review of 154b
+
+**Reviewed flow:** `POST /login` → CSRF check → login limit → account service → users table and hash
+check → session. Each later request: session cookie → stamp read → guard. Beside it: `user:add` on
+the operator's machine, and `setu add auth --sign-in` on the developer's.
+
+**Budgets:** 20 sign-in posts in 15 minutes for each caller and process; one hash check for each
+post; one database read for each request of a signed-in user.
+
+| Asset                            | Attacker                     | Resolution                                                                                                   |
+| -------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Which addresses have accounts    | anyone who can post the form | one answer for every refusal, and the hash check always runs                                                 |
+| A user's session                 | another site, another user   | CSRF on sign-in and sign-out; a new session id at sign-in; no redirect target from the request               |
+| A session after the user lost it | holder of an old cookie      | the stamp ends sessions of a deleted user or a changed password. Accepted: a copied cookie outlives sign-out |
+| The password and its hash        | reader of logs, process list | `user:add` takes no password argument; no error or log names a value; the session holds only a digest        |
+| The server's time                | anyone who can post          | the limit runs before the hash check; a proxy's callers are told apart by `TRUSTED_PROXIES`                  |
+| A failed check                   | a database outage            | guarded pages and routes answer 503 and never let the request through                                        |
+| The developer's own rules        | the command itself           | it writes nothing when a file was edited, or when page policies may come from where it cannot read them      |
+
+**Accepted by the maintainer:** a sign-in being checked while the password changes can still start a
+session; the count is per process; the login action answers 500 while the database is down; a limit
+per email is the application's. Registration, reset and roles are out of scope (§3.5).
+
 ## 8. Risks & mitigations
 
 - `fix/public-names-and-exports` changes the same database files → build after it merges. §1.1 has

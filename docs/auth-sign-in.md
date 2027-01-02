@@ -304,9 +304,10 @@ signed-out caller counts by address, a signed-in one by user. The count lives in
 one process, or give the middleware a shared store, `store: new RedisRateLimitStore(…)` — see
 [rate limiting](./auth-limits-events.md#rate-limiting).
 
-Behind a proxy every caller shares the proxy's count. Put your proxies' own addresses in
-`TRUSTED_PROXIES`, which the scaffold's dotenv file lists, so the request's address is the client's
-one — see [behind a reverse proxy](./deployment.md#behind-a-reverse-proxy).
+Behind a proxy every caller shares the proxy's count, so one visitor can block sign-in for everyone
+for 15 minutes. Put your proxies' own addresses in `TRUSTED_PROXIES`, which the scaffold's dotenv
+file lists, so the request's address is the client's one — see
+[behind a reverse proxy](./deployment.md#behind-a-reverse-proxy).
 
 #### Sessions end when a user or a password goes
 
@@ -394,15 +395,17 @@ export async function register(
 ```
 
 Call the method from the page's action with `getService(context, ACCOUNT)`, and give the form the
-hidden `_csrf` field the login form carries. Add your password rules before the hash. The unique
-index on `email` decides the answer: `DuplicateKeyError` means the address is already registered.
+hidden `_csrf` field the login form carries. Add your password rules before the hash, and give the
+page a `pagePolicies` entry like the login page's: each post costs a hash. The unique index on
+`email` decides the answer: `DuplicateKeyError` means the address is already registered. The message
+shows that to anyone who asks; verify addresses by email if that matters to you.
 
 #### Apply the changes by hand
 
-When the command refuses, wire a sign-in yourself. These steps check the password against your own
-user directory; they add no users table, `user:add` script or `sessionStamp`. Change all seven
-files, or a signed-in user still looks signed out on the home page and every `/api` route a
-generated module writes answers 401:
+When the command refuses because a file is yours or was edited, wire a sign-in yourself. These steps
+check the password against your own user directory; they add no users table, `user:add` script or
+`sessionStamp`. Change all seven files, or a signed-in user still looks signed out on the home page
+and every `/api` route a generated module writes answers 401:
 
 1. `setu.config.ts` — the `auth` arm below and the `pagePolicies` entry below.
 2. `app/routes/_auth/login.tsx` — call the account service with the email and password.

@@ -336,15 +336,20 @@ export async function runAddSignIn(
     }
   }
 
-  // A table already exported as `users` would hide the one this command adds.
-  const tables = await schemaTableNames(
-    await readProjectSources(deps.fs, dir),
-    createConfigParseBudget(),
-  );
-  if (tables.known && tables.names.includes('users')) {
+  // Another `users` table, by its export or by its name in the database, would
+  // hide the one this command adds or be merged with it by the next migration.
+  // The generated schema shows one in a comment, so comment lines do not count.
+  const sources = await readProjectSources(deps.fs, dir);
+  const tables = await schemaTableNames(sources, createConfigParseBudget());
+  if (
+    (tables.known && tables.names.includes('users')) ||
+    [...sources.files.values()].some((text) =>
+      /^(?!\s*(?:\/\/|\*)).*Table\(\s*(['"`])users\1/m.test(text),
+    )
+  ) {
     deps.error(
-      `${DATABASE_SCHEMA_PATH} already exports users, the name the sign-in table takes, so ` +
-        `nothing was written. Rename yours, or write sign-in by hand: ${GUIDE_LINK}`,
+      'The project already has a users table, the name the sign-in table takes, so nothing was ' +
+        `written. To sign in with your own table, write the sign-in by hand: ${GUIDE_LINK}`,
     );
     return EXIT_ERROR;
   }
@@ -559,7 +564,7 @@ export async function runAddSignIn(
 
   // The schema gains one line at the end, the way `setu add agent-runs` adds
   // its tables.
-  const schemaContents = schema.includes('./user-table')
+  const schemaContents = /^export \* from ['"]\.\/user-table/m.test(schema)
     ? schema
     : `${schema}${schema.endsWith('\n') ? '' : '\n'}${USER_TABLE_EXPORT}\n`;
 
@@ -679,7 +684,7 @@ function reportGuidance(deps: AddCommandDependencies, install: string | undefine
  * @param literal - The entry, laid out for the arm indent the generated
  *   configuration uses
  * @returns The edited source, or `undefined` when the arm or its policies are
- *   not one object literal, already name the login page, or the application is
+ *   not one object literal, may come from a spread, already name the login page, or the application is
  *   not in a constant named `app`
  */
 async function withPagePoliciesEntry(
@@ -702,6 +707,9 @@ async function withPagePoliciesEntry(
   if (arms.length !== 1 || !appDeclared) return undefined;
   const value = arms[0]!.value;
   if (!isNode(value) || value.type !== 'ObjectExpression') return undefined;
+  // Policies that arrive through a spread would be replaced, or replace the new one.
+  const spreads = nodeList(value.properties).filter((node) => node.type === 'SpreadElement');
+  if (spreads.some((node) => mayHoldPolicies(node.argument))) return undefined;
   const existing = nodeList(value.properties).filter(
     (property) => propertyName(property) === 'pagePolicies',
   );
@@ -716,6 +724,24 @@ async function withPagePoliciesEntry(
   // A spread or a computed key may hold the login page's policy already.
   if (named.includes(undefined) || named.includes(LOGIN_PAGE_POLICY_KEY)) return undefined;
   return withProperty(source, policies, literal);
+}
+
+/**
+ * Whether spreading this value into the `reactRouter` arm may bring a
+ * `pagePolicies`. Only literal keys answer no, and the template's `ssr`
+ * argument, which carries the build and never a policy.
+ */
+function mayHoldPolicies(value: unknown): boolean {
+  if (!isNode(value)) return true;
+  if (value.type === 'ConditionalExpression') {
+    return mayHoldPolicies(value.consequent) || mayHoldPolicies(value.alternate);
+  }
+  if (value.type !== 'ObjectExpression') return identifierName(value) !== 'ssr';
+  return nodeList(value.properties).some((property) => {
+    if (property.type === 'SpreadElement') return mayHoldPolicies(property.argument);
+    const name = propertyName(property);
+    return name === undefined || name === 'pagePolicies';
+  });
 }
 
 /** The name a property is written under, or `undefined` for a spread or a computed key. */

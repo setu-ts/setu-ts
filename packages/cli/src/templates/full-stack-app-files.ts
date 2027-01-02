@@ -890,7 +890,7 @@ export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
 }
 
-// A placeholder: \`setu add auth --sign-in\` replaces this action and its warning.
+// A placeholder: \`setu add auth --sign-in\` replaces this action and its warning (not on Workers).
 let warnedAboutPlaceholder = false;
 
 /**
@@ -909,7 +909,7 @@ export async function action({ request, context }: { request: Request; context: 
   const form = await request.formData();
   const email = String(form.get('email') ?? '');
 
-  // \`setu add auth --sign-in\` writes a real credential check. To write your own, call
+  // \`setu add auth --sign-in\` writes a real credential check, except on Workers. To write your own, call
   // a request-bound module service: getService(context, <TOKEN>). See "In the
   // full-stack template" at https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
@@ -921,7 +921,7 @@ export async function action({ request, context }: { request: Request; context: 
     try {
       if (context.get(servicesContext)?.has(CAPABILITIES.LOGGER)) {
         getService(context, CAPABILITIES.LOGGER).warn(
-          'Placeholder sign-in accepts any password. Run setu add auth --sign-in, or write a check in the login action.',
+          'Placeholder sign-in accepts any password. Run setu add auth --sign-in (not on Workers), or write a check in the login action.',
         );
       }
     } catch {
@@ -1140,7 +1140,7 @@ middleware to \`src/shared/require-signed-in.ts\` when that file does not exist 
 on every route it writes, so an anonymous GET, or an unsafe request from a session that has not
 signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
 an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open. To close it, run
-\`setu add auth --sign-in\` or \`setu generate module <name>\` if that file is missing, then add \`middleware: [requireSignedIn]\`
+\`setu add auth --sign-in\` (not on Workers) or \`setu generate module <name>\` if that file is missing, then add \`middleware: [requireSignedIn]\`
 to the products route before it serves real data. A client outside the browser with a session
 cookie signs in like the page does; a header-credential client needs a credential check added to
 \`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session). When

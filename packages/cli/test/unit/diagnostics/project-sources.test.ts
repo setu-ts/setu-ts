@@ -99,6 +99,19 @@ describe('registeredInAnotherFile', () => {
     );
   });
 
+  it('the generated user:add script registers no database', async () => {
+    const database: Finding = {
+      kind: 'plugin-unregistered',
+      pkg: 'database-plugin',
+      symbol: 'DatabasePlugin',
+    };
+    const text = "import { DatabasePlugin } from '@setu-ts/database-plugin';\nDatabasePlugin();";
+    const own = await sourcesOf({ 'src/db.ts': text });
+    expect(registeredInAnotherFile(database, own)).toBe(true);
+    const generated = await sourcesOf({ 'src/modules/account/add-user.ts': text });
+    expect(registeredInAnotherFile(database, generated)).toBe(false);
+  });
+
   it('keeps a finding about a call the configuration throws away', async () => {
     const sources = await sourcesOf({ 'src/x.ts': `${IMPORT}CachePlugin();` });
     expect(registeredInAnotherFile({ ...finding, line: 4 }, sources)).toBe(false);

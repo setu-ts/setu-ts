@@ -84,6 +84,10 @@ const WATCHED: readonly string[] = [
   SIGN_IN_SUPPORT_PATH,
   USER_TABLE_PATH,
   SESSION_STAMP_PATH,
+  ACCOUNT_TOKEN_PATH,
+  `${ACCOUNT_MODULE_DIR}/account.service.ts`,
+  `${ACCOUNT_MODULE_DIR}/add-user.ts`,
+  `${ACCOUNT_MODULE_DIR}/email.ts`,
   `${ACCOUNT_MODULE_DIR}/index.ts`,
   'src/modules/index.ts',
 ];
@@ -895,14 +899,43 @@ export const orders = (ctx: IRequestContext) =>
       "export * from './people.ts';\n",
       "export const users = pgTable('users', { id: text('id').primaryKey() });\n",
     ],
-  ])('a schema that already exports users through %s table refuses', async (_, schema, people) => {
+    [
+      'another export of the SQL',
+      "export const people = pgTable(\n  'users', { id: text('id').primaryKey() });\n",
+      '',
+    ],
+  ])('a schema that already has users through %s table refuses', async (_, schema, people) => {
     const h = await accepted();
     const head = "import { pgTable, text } from 'drizzle-orm/pg-core';\n";
     await h.write(DATABASE_SCHEMA_PATH, `${people === '' ? head : ''}${schema}`);
     if (people !== '') await h.write('src/database/people.ts', `${head}${people}`);
     const writes = h.fs.projectWrites.length;
     expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
-    expect(h.err.text()).toContain('already exports users');
+    expect(h.err.text()).toContain('already has a users table');
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it('a comment that mentions ./user-table does not stand in for the export', async () => {
+    const h = await accepted();
+    const schema = h.read(DATABASE_SCHEMA_PATH);
+    await h.write(DATABASE_SCHEMA_PATH, `// see ./user-table later\n${schema}`);
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    expect(h.read(DATABASE_SCHEMA_PATH)).toContain("\nexport * from './user-table.ts';");
+  });
+
+  it.each([
+    ['a shared object', '...sharedPages,'],
+    ['a call', '...pages(),'],
+    ['a condition', '...(strict ? { pagePolicies: {} } : {}),'],
+    ['a computed key', "...{ ['page' + 'Policies']: {} },"],
+    ['a spread inside a literal', '...{ streamTimeout: 1, ...sharedPages },'],
+  ])('policies that may arrive through %s refuse, and nothing is written', async (_, spread) => {
+    const h = await accepted();
+    const config = h.read('setu.config.ts');
+    await h.write('setu.config.ts', config.replace('reactRouter: {', `reactRouter: {\n${spread}`));
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.text()).toContain('  setu.config.ts');
     expect(h.fs.projectWrites).toHaveLength(writes);
   });
 

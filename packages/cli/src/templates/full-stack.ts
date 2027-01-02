@@ -317,7 +317,7 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
     {
       path: '/login',
       purpose:
-        'the sign-in form, which accepts any password until you run `setu add auth --sign-in` or write a check in its action',
+        'the sign-in form, which accepts any password until you run `setu add auth --sign-in` (not on Workers) or write a check in its action',
     },
     { path: '/api/products', purpose: 'the products module API, the same service the page reads' },
   ],
