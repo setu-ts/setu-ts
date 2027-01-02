@@ -255,6 +255,7 @@ describe('setu add auth --sign-in', () => {
       '--sign-in cannot apply on a cloudflare-workers project: it writes a Drizzle user table, ' +
         'and a Worker keeps its database in D1.',
     );
+    expect(workers.err.lines).not.toContain(DATABASE_FILES_ADVICE);
     expectTreeUnchanged(workers, before, writesBefore);
 
     const node = await accepted();

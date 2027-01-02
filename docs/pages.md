@@ -42,11 +42,15 @@ export const deletePolicy: PagePolicy = {
 
 The policy covers the page's delete form only. To limit the API route too, add the same check to it
 in `src/modules/<name>/<name>.controller.ts`: `middleware: [requireSignedIn, requireRole('admin')]`
-on `router.delete`.
+on its `routes.delete` call.
 
 `requireRole` reads the user the auth plugin signed in, so set up [sign-in](auth-sign-in.md) first.
-The placeholder sign-in and the ready-made one give nobody a role, so until you add roles it refuses
-everyone.
+Then add the roles, which neither generated sign-in does:
+
+- Name them in the starter's `auth` option: `rbac: { roles: { admin: [] } }`. Without `rbac`,
+  `requireRole` [answers 501 to everyone](../packages/auth-plugin/README.md#guards-without-rbac).
+- Give them to the user at sign-in: pass `roles: ['admin']` beside the `id`. A user without the role
+  gets 403.
 
 To take deleting out, edit `<name>.$id._index.tsx`: remove the delete form, the `action`, and the
 `useActionData` result with its alert, then the imports and variables the linter reports as unused.
