@@ -2223,6 +2223,19 @@ const CLOUDFLARE_ARGS = '{ env, ...(waitUntil ? { waitUntil } : {}) }';
 /** The explicit-sink registration printed for a config the command cannot edit. */
 const CLOUDFLARE_SINK_CALL = `CloudflarePlugin(${CLOUDFLARE_ARGS})`;
 
+/** Prints the sink and handler guidance for a Worker. */
+function printCloudflareGuidance(log: (line: string) => void, needsRegistration: boolean): void {
+  if (needsRegistration) {
+    log(
+      `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
+    );
+    log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
+  }
+  log(
+    '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
+  );
+}
+
 /**
  * Registers CloudflarePlugin in a classified Workers config. Current scaffolds
  * supply waitUntil through RuntimePlugin. Older scaffolds use the explicit
@@ -7845,6 +7858,13 @@ async function addOne(
 
   if (edits.length === 0 && alreadyPresent) {
     deps.log(`${specifier} is already installed in ${escapeName(dir)}.`);
+    if (
+      bare === 'cloudflare-plugin' &&
+      (configSource === undefined || !factoryCallsProvider(configSource, bare, 'CloudflarePlugin'))
+    ) {
+      printWiringNote(configSource, bare, deps.log);
+      printCloudflareGuidance(deps.log, true);
+    }
     for (const line of seamGapLines(configSource, bare, seam)) deps.log(line);
     // A merge this run could not make is reported here as everywhere else: the
     // secrets are on disk and the option is nowhere.
@@ -8262,17 +8282,8 @@ async function addOne(
             '  Would register CloudflarePlugin in setu.config.ts.',
           ),
         );
-      } else if (!existingCall) {
-        // Only beside the printed registration: a config that already calls
-        // the plugin would boot with a duplicate plugin name from a second one.
-        deps.log(
-          `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
-        );
-        deps.log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
       }
-      deps.log(
-        '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
-      );
+      printCloudflareGuidance(deps.log, !configWired && !existingCall);
     }
     printBearerOpenApiGuidance(deps.log, openApiEdit, dryRun);
     // Both notes concern a Deno start task's permission flags; on another target

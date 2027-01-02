@@ -14,6 +14,20 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Services registered under a standard capability token must implement its whole interface.
 
+### Use `createApplicationRunner` in an existing Worker (optional)
+
+Add `@setu-ts/cloudflare-plugin` at the same version as your other Setu packages. In `src/index.ts`,
+replace the cache and boot functions with this import and declaration:
+
+```typescript
+import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
+
+const withApplication = createApplicationRunner((env) => createApp(env, waitUntil), waitUntil);
+```
+
+Remove the unused `IKernelApplication` import. Keep your handler exports and factory arguments. For
+full-stack, keep passing `undefined, { serverBuild }` after `waitUntil`.
+
 ### Handle outbound failures from `sdk` and `discoveryFetch()`
 
 With `errorHandler()`, a route that lets these errors pass now answers 503 when a connection could
@@ -6797,8 +6811,9 @@ Rewrite `@hono/hono/html` and `@hono/hono/jsx` imports as `hono/html` and `hono/
 Three defects were in generated output, so an earlier scaffold keeps them until you copy the fix:
 
 - **Workers:** pin `wrangler` and `@cloudflare/workers-types` as a fresh scaffold does (see
-  [Raise the `wrangler` pins](#raise-the-wrangler-pins)), and replace `src/index.ts`'s single
-  memoized application with the per-`env` cache, so a bindings-only deploy is picked up.
+  [Raise the `wrangler` pins](#raise-the-wrangler-pins)). Use
+  [`createApplicationRunner`](#use-createapplicationrunner-in-an-existing-worker-optional) to start
+  a separate application for each environment object after a bindings-only deploy.
 - **Full-stack on Node or Bun:** run the build before production start; use `start:dev` for
   development.
 - **Generated guards:** `setu generate guard <name>` now emits `requirePermission('<name>')`, which

@@ -884,7 +884,7 @@ describe('runNewCommand', () => {
       const config = h.fs.read('/work/shop/setu.config.ts');
 
       expect(entry).toContain('async fetch(request: Request, env: Record<string, unknown>)');
-      expect(entry).toContain('const booted = acquire(env);');
+      expect(entry).toContain('const withApplication = createApplicationRunner(');
       // M113d §3.8: the sink is imported and passed on every project; §3.10:
       // the starter factory also receives the compiled server build module.
       expect(entry).toContain('createApp(env, waitUntil, undefined, { serverBuild })');
@@ -952,7 +952,7 @@ describe('runNewCommand', () => {
       const config = h.fs.read('/work/api/setu.config.ts');
 
       expect(entry).toContain('async fetch(request: Request, env: Record<string, unknown>)');
-      expect(entry).toContain('const booted = acquire(env);');
+      expect(entry).toContain('const withApplication = createApplicationRunner(');
       expect(entry).toContain('createApp(env, waitUntil)');
       // M113d §3.8: the platform sink is imported and passed on every project.
       expect(entry).toContain("import { waitUntil } from 'cloudflare:workers';");
@@ -1468,7 +1468,7 @@ describe('runNewCommand', () => {
       await h.run(['app', '--runtime', 'cloudflare-workers']);
       const entry = h.fs.read('/work/app/src/index.ts');
       expect(entry).toContain("import { createApp } from '../setu.config.ts'");
-      expect(entry).not.toContain('createApplication');
+      expect(entry).not.toContain('createApplication(');
     });
 
     it('defers start to the first request so no rejection goes unhandled', async () => {
@@ -1477,10 +1477,8 @@ describe('runNewCommand', () => {
       const h = harness();
       await h.run(['app', '--runtime', 'cloudflare-workers']);
       const entry = h.fs.read('/work/app/src/index.ts');
-      // Boot starts inside acquire(), which attaches its rejection handler
-      // in the same expression, so a failed boot is never unhandled.
-      expect(entry).toContain('const booted = acquire(env);');
-      expect(entry).toContain('created.app.then(');
+      expect(entry).toContain('const withApplication = createApplicationRunner(');
+      expect(entry).not.toContain('app.start(');
       expect(entry).not.toContain('??=');
     });
 

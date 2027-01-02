@@ -885,6 +885,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cloudflare-plugin** (#PENDING) — `createApplicationRunner` starts and shares an application
+  across Worker handlers. `WorkerApplication` describes its lifecycle.
+
 - **common** (#PENDING) — `servedStatusOf()` tells middleware which status the client gets after
   `next()`, and `isClientAbort()` whether an error is only the client leaving.
 - **kernel** (#674) — One warning at start lists the routes whose pattern an earlier route already
@@ -1236,6 +1239,12 @@ All notable changes to this project are documented here. The format follows
   It asks for the value without showing it, or reads it from standard input.
 
 ### Changed
+
+- **cli** (#PENDING) — Generated Worker entries use `createApplicationRunner` from
+  `@setu-ts/cloudflare-plugin`. Their manifests declare the package. `setu add cloudflare` can
+  register the plugin or print the registration steps with the package already installed.
+  [Optional update for existing projects](docs/upgrading.md#use-createapplicationrunner-in-an-existing-worker-optional).
+  <!-- Not breaking -->
 
 - **auth-plugin** (#PENDING) — A sign-in callback checks `state` before the provider's `error`, so
   an unknown or expired `state` answers `state-invalid` where it answered `provider-denied`.

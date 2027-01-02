@@ -21377,6 +21377,14 @@ Cloudflare Workers platform bindings, published under `CAPABILITIES.CLOUDFLARE`,
 KV-backed cache, R2-backed storage, and a Queues-backed `IQueue`. Zero npm dependencies. Added in
 0.1.0-alpha.4; Queues, Cron Triggers, and the Cache API response cache added in the same release.
 
+### Worker application runner
+
+- `createApplicationRunner(build, waitUntil)` (0.15.0) returns a function that runs handlers with
+  one started application per environment object. Share it across `fetch`, `queue`, and `scheduled`.
+  A failed startup is retried on the next use.
+- `WorkerApplication` (0.15.0) is the structural type for the factory result. It requires
+  `start(): Promise<void>` and `stop(): Promise<void>`.
+
 ### Registration
 
 ```typescript
@@ -21456,6 +21464,8 @@ other runtime — and injection is what the platform docs recommend for testabil
 | Export                                                                                                                                                                                                                                                                                                                                  | Kind            |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | `CloudflarePlugin`                                                                                                                                                                                                                                                                                                                      | factory         |
+| `createApplicationRunner`                                                                                                                                                                                                                                                                                                               | function        |
+| `WorkerApplication`                                                                                                                                                                                                                                                                                                                     | type            |
 | `ICloudflareBindings`                                                                                                                                                                                                                                                                                                                   | interface       |
 | `CloudflarePluginOptions`, `KvCacheOptions`, `R2StorageArm`, `WorkersQueueArm`, `WorkersMessagingArm`, `WorkersMessagingRpcArm`, `DurableObjectArm`                                                                                                                                                                                     | types           |
 | `KvCacheStore`, `KvCacheStoreOptions`, `CacheClock`                                                                                                                                                                                                                                                                                     | class + types   |

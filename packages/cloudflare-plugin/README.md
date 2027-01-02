@@ -69,6 +69,30 @@ itself.
 `setu new --runtime cloudflare-workers` scaffolds the `env` wiring and a `wrangler.toml` with
 commented binding stanzas.
 
+## Share an application across Worker handlers
+
+New Workers projects use `createApplicationRunner` in the entry module. It starts the application
+for the current environment and releases it when the handler finishes. Use the same function for
+`queue` or `scheduled` when adding those handlers.
+
+```typescript
+import { waitUntil } from 'cloudflare:workers';
+import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+
+const withApplication = createApplicationRunner(
+  (env) => createApplication({ plugins: [RuntimePlugin({ env, waitUntil })] }),
+  waitUntil,
+);
+
+export default {
+  fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
+    return withApplication(env, (app) => app.fetch(request));
+  },
+};
+```
+
 ## Requirements
 
 `compatibility_date` must be **2025-08-08 or later** — that is when Cloudflare shipped
@@ -982,6 +1006,7 @@ MIT
 | `cacheApiKey`                             | function  |
 | `cacheApiMiddleware`                      | function  |
 | `CloudflarePlugin`                        | function  |
+| `createApplicationRunner`                 | function  |
 | `createDefaultDurableObjectWebSocketHost` | function  |
 | `createMessagingHandler`                  | function  |
 | `createQueueHandler`                      | function  |
@@ -1078,6 +1103,7 @@ MIT
 | `VectorizeIndexLike`                      | interface |
 | `VectorizeVectorLike`                     | interface |
 | `VectorizeVectorStoreOptions`             | interface |
+| `WorkerApplication`                       | interface |
 | `WorkersBrokerOptions`                    | interface |
 | `WorkersCronOptions`                      | interface |
 | `WorkersMessagingArm`                     | interface |

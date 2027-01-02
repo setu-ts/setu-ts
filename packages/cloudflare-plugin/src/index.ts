@@ -125,6 +125,10 @@ export type { RateLimitObjectCoreOptions } from './durable-objects/rate-limit-ob
 export { DurableObjectRateLimitStore } from './stores/durable-object-rate-limit-store.ts';
 export type { DurableObjectRateLimitStoreOptions } from './stores/durable-object-rate-limit-store.ts';
 
+// Worker application lifecycle
+export { createApplicationRunner } from './worker/application-runner.ts';
+export type { WorkerApplication } from './worker/application-runner.ts';
+
 // Background work
 export type { LoggerSource, WaitUntilHost } from './background/wait-until.ts';
 

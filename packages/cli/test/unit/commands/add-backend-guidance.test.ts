@@ -998,11 +998,11 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).not.toContain('the existing MailPlugin call');
   });
 
-  it('reports every printed-registration provider that nothing registers, with three exceptions', async () => {
+  it('reports installed providers that require registration', async () => {
     for (const [pkg, { symbol }] of CONFIGURED_PROVIDERS) {
-      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual([
-        { kind: 'plugin-unregistered', pkg, symbol },
-      ]);
+      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual(
+        pkg === 'cloudflare-plugin' ? [] : [{ kind: 'plugin-unregistered', pkg, symbol }],
+      );
       expect(ZERO_CONFIG_WIRINGS.has(pkg)).toBe(false);
     }
     expect(CONFIGURED_PROVIDERS.has('auth-plugin')).toBe(false);

@@ -967,36 +967,19 @@ ${cases}
     }`;
 }
 
-/** Renders the Worker entry and its shared application cache. */
+/** Renders the Worker entry and its shared application runner. */
 function workersEntry(
   workerExports: readonly WorkerExport[],
   entryReExports: readonly string[],
   ssr?: { readonly importLine: string; readonly argument: string },
 ): string {
-  // `env` is threaded in on BOTH paths. On Workers the environment is not
-  // process-wide — bindings and variables arrive as the `env` argument below —
-  // so a factory-composed app would otherwise resolve its configuration from
-  // nothing, and a plugin-list app would register a RuntimePlugin whose
-  // `runtime.env` is empty. A failed boot is NOT permanent: only a
-  // SUCCESSFUL boot is memoised, so a transient failure is retried on the next
-  // request instead of being cached for the isolate's life.
-  // THE import lives here and nowhere else. `setu commands` loads
-  // `setu.config.ts` on Node through tsx to discover plugin-contributed verbs, and Node
-  // cannot resolve `cloudflare:workers` at all — putting it there, which is what
-  // the plugin README's only usage example shows, breaks the CLI outright with
-  // `Unsupported scheme "cloudflare"`. This entry module is never loaded by
-  // `setu`, so it is the one place the specifier is safe.
-  // M113d §3.8: the sink is imported and passed on EVERY Workers project —
-  // the generated factory always declares `waitUntil` and passes it
-  // positionally, so a plugin that gains post-response work later needs no
-  // entry edit.
+  // Both factory paths receive the invocation's bindings and background work sink.
+  // The platform import stays in the entry so the CLI can load the config on Node.
   const waitUntilImport = "import { waitUntil } from 'cloudflare:workers';\n";
   // M113d §3.10: a starter-composed host reads its `ssr` argument on Workers
   // too, so the entry statically imports the compiled server build and passes
   // it — the module arm, the only form a bundled Worker can supply.
   const ssrImport = ssr === undefined ? '' : `${ssr.importLine}\n`;
-  const bootSignature =
-    'async function boot(env: Record<string, unknown>): Promise<IKernelApplication> {';
   const bootCall =
     ssr === undefined
       ? `${CONFIG_EXPORT}(env, waitUntil)`
@@ -1004,159 +987,7 @@ function workersEntry(
   const fetchSignature =
     'async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {';
 
-  // The application cache every export shares. It answers three platform facts
-  // and one earlier defect:
-  // - A FAILED boot is never cached. `??= boot(env)` cached the raw promise, so
-  //   ONE failed boot — a mistyped binding, a broker briefly down at cold start
-  //   — was permanent for the isolate's life.
-  // - Bindings can change without a new isolate. Cloudflare may keep an
-  //   isolate running across a bindings-only deploy, so an application built
-  //   from one `env` would keep its bindings forever. Apps are keyed by the
-  //   `env` OBJECT: measured on workerd, `fetch` and `queue` receive the same
-  //   object on every request while bindings are unchanged, so the steady
-  //   state is one lookup.
-  // - Requests route to versions independently during a gradual deployment,
-  //   so one isolate may see two `env` objects alternately. Two apps are kept,
-  //   so alternation reuses both instead of rebuilding and stopping each in
-  //   turn. A third evicts the least recently used.
-  // - Stopping an app cuts off work still using it. The kernel drains
-  //   in-flight HTTP requests, but a queue batch is not one, so each app counts
-  //   the requests and batches holding it and is stopped only at zero.
-  // Retirement runs only once the app now being used has STARTED: a working
-  // app is never given up for one that may yet fail. An app no request has
-  // used for RETIRE_AFTER_USES requests is retired too, which reclaims the old
-  // version once a rollout completes. Uses are counted rather than timed
-  // because timers cannot be relied on between Worker invocations.
-  // `acquire` is synchronous on purpose: an `async` function with no await
-  // fails the generated project's own `deno lint` (require-await).
-  const cacheBlock = `/** One application, built from one \`env\`, and the work currently using it. */
-interface BootedApp {
-  readonly app: Promise<IKernelApplication>;
-  started: boolean;
-  /** Requests and queue batches holding this app; it is stopped only at zero. */
-  active: number;
-  /** The value of \`uses\` when this app was last acquired. */
-  lastUse: number;
-  retired: boolean;
-}
-
-/**
- * Two apps cover a gradual deployment, where requests for two versions of the
- * Worker can alternate in one isolate.
- */
-const MAX_APPS = 2;
-/** An app unused for this many requests belongs to a rollout that finished. */
-const RETIRE_AFTER_USES = 100;
-
-// Keyed by the \`env\` OBJECT, least recently used first. A bindings-only
-// deploy can keep this isolate running and hand later requests a new \`env\`;
-// while bindings are unchanged, every request receives the same object.
-const apps = new Map<Record<string, unknown>, BootedApp>();
-let uses = 0;
-
-/**
- * Builds and starts the application for one \`env\`.
- *
- * Workers have no socket to bind, so start() takes no port: it registers the
- * plugins and the platform drives the app through fetch().
- */
-${bootSignature}
-  const app = await ${bootCall};
-  await app.start();
-  return app;
-}
-
-/**
- * Returns the application for \`env\`, building it on first use. Every call
- * must be paired with \`release\`, in a \`finally\`.
- */
-function acquire(env: Record<string, unknown>): BootedApp {
-  let entry = apps.get(env);
-  if (entry === undefined) {
-    const created: BootedApp = {
-      app: boot(env),
-      started: false,
-      active: 0,
-      lastUse: 0,
-      retired: false,
-    };
-    // The startup may outlive the request that began it.
-    waitUntil(created.app.catch(() => undefined));
-    created.app.then(
-      () => {
-        created.started = true;
-        retireStale(created);
-      },
-      () => {
-        // A failed boot is forgotten, so the next request retries it.
-        if (apps.get(env) === created) apps.delete(env);
-      },
-    );
-    entry = created;
-  } else {
-    apps.delete(env);
-  }
-  // Re-inserting keeps the Map ordered least recently used first.
-  apps.set(env, entry);
-  entry.active++;
-  entry.lastUse = ++uses;
-  if (entry.started) retireStale(entry);
-  return entry;
-}
-
-/** Ends one request's or batch's hold on its application. */
-function release(entry: BootedApp): void {
-  entry.active--;
-  if (entry.retired && entry.active === 0) stopQuietly(entry);
-}
-
-/**
- * Runs work with the application for this environment and releases it when the work ends.
- * Use this to add a \`queue\` or \`scheduled\` export beside \`fetch\` by hand.
- *
- * @param env - The platform bindings for this invocation
- * @param use - The handler using the started application
- * @returns The handler result
- */
-async function withApplication<T>(
-  env: Record<string, unknown>,
-  use: (app: IKernelApplication) => Promise<T>,
-): Promise<T> {
-  const booted = acquire(env);
-  try {
-    const app = await booted.app.catch((error: unknown) => {
-      // This request could not wait for the startup: the next one starts again.
-      if (apps.get(env) === booted) apps.delete(env);
-      throw error;
-    });
-    return await use(app);
-  } finally {
-    release(booted);
-  }
-}
-
-/** Retires apps beyond the cap, and apps no request has used for a while. */
-function retireStale(current: BootedApp): void {
-  for (const [env, entry] of apps) {
-    if (entry === current) continue;
-    if (apps.size > MAX_APPS || uses - entry.lastUse >= RETIRE_AFTER_USES) {
-      apps.delete(env);
-      entry.retired = true;
-      if (entry.active === 0) stopQuietly(entry);
-    }
-  }
-}
-
-/** Stops a retired app; its failure must not reach the apps still serving. */
-function stopQuietly(entry: BootedApp): void {
-  void entry.app.then((app) => app.stop()).catch(() => {});
-}`;
-
-  // One import line per contributing package, and one export per contribution.
-  // Each acquires from the shared cache, never a private `boot(env)`: two
-  // LIVE applications for one `env` would mean two brokers with two dispatch
-  // tables, and a subscription registered on one would be invisible to the
-  // other.
+  // All handlers use the same runner and share the application's registrations.
   const exportImports = workerExports
     .map(
       (entry) =>
@@ -1179,10 +1010,11 @@ ${indent(renderRoutes(entry), '  ')}
     .join('');
   const reExportBlock = entryReExports.length === 0 ? '' : `\n${entryReExports.join('\n')}\n`;
 
-  return `import type { IKernelApplication } from '@setu-ts/kernel';
+  return `import { createApplicationRunner } from '@setu-ts/cloudflare-plugin';
 import { ${CONFIG_EXPORT} } from '../${CONFIG_MODULE}';
 ${waitUntilImport}${ssrImport}${exportImports === '' ? '' : `${exportImports}\n`}
-${cacheBlock}
+/** Runs work with the started application. Add a \`queue\` or \`scheduled\` export through it. */
+const withApplication = createApplicationRunner((env) => ${bootCall}, waitUntil);
 
 export default {
   ${fetchSignature}
@@ -1233,8 +1065,7 @@ function indent(block: string, prefix: string): string {
  * Every framework package a generated project depends on.
  *
  * Always includes `kernel` and `common` (the config module imports both) plus
- * one entry per wiring, so the manifest can never omit a package the generated
- * source references.
+ * one entry per wiring. Worker entries also import the application runner.
  *
  * @param host - The resolved template host
  * @returns Bare package names, deduplicated
@@ -1253,8 +1084,7 @@ function frameworkPackages(host: ResolvedHost, runtime: TargetRuntime): readonly
   // rather than left to the plugin scan because a starter-composed host
   // (`full-stack`) has an EMPTY plugin list — its RuntimePlugin comes from the
   // starter — so the scan alone would leave `main.ts` importing a package the
-  // project never declared. Workers renders a `fetch` export instead and needs
-  // no entry of its own.
+  // project never declared. Workers uses the application runner instead.
   if (runtime !== 'cloudflare-workers') {
     packages.add('runtime');
     packages.add('testing');
@@ -1265,6 +1095,7 @@ function frameworkPackages(host: ResolvedHost, runtime: TargetRuntime): readonly
   // Reads the SAME resolved plugin list the renderer emits, so a project never
   // imports a framework package without declaring it.
   for (const pkg of packagesOf(host.plugins, host.middleware)) packages.add(pkg);
+  if (runtime === 'cloudflare-workers') packages.add('cloudflare-plugin');
   return [...packages];
 }
 
