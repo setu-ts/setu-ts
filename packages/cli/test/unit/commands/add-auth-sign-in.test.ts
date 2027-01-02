@@ -1097,6 +1097,219 @@ export const orders = (ctx: IRequestContext) =>
     expectTreeUnchanged(h, before, writes);
   });
 
+  it('a project without a manifest refuses, and nothing is written', async () => {
+    const h = await accepted();
+    await h.rm('package.json');
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines).toEqual([
+      'No deno.json or package.json in /work/svc — this is not a Setu-TS project.',
+    ]);
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a runtime marker that cannot be read refuses, and nothing is written', async () => {
+    const h = await accepted();
+    const stat = h.fs.stat.bind(h.fs);
+    h.fs.stat = (path: string) =>
+      path === '/work/svc/wrangler.toml'
+        ? Promise.reject(new Error('EACCES: permission denied'))
+        : stat(path);
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines).toHaveLength(1);
+    expect(h.err.text()).toContain('wrangler.toml');
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a manifest whose scripts are null refuses, and one without scripts gains them', async () => {
+    const broken = await accepted();
+    const manifest = JSON.parse(broken.read('package.json')) as Record<string, unknown>;
+    await broken.write('package.json', JSON.stringify({ ...manifest, scripts: null }));
+    const before = snapshotOf(broken);
+    const writes = broken.fs.projectWrites.length;
+    expect(await broken.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(broken.err.lines).toEqual([
+      'package.json has a scripts section this command cannot edit, so nothing was written.',
+    ]);
+    expectTreeUnchanged(broken, before, writes);
+
+    const bare = await accepted();
+    const { scripts: _scripts, ...rest } = manifest;
+    await bare.write('package.json', JSON.stringify(rest));
+    expect(await bare.run(['add', 'auth', '--sign-in']), bare.err.text()).toBe(0);
+    expect(JSON.parse(bare.read('package.json')).scripts).toEqual({
+      'user:add': expect.stringContaining('src/modules/account/add-user.ts'),
+    });
+  });
+
+  it('a manifest that already holds everything stays as it is, and no install is named', async () => {
+    const first = await accepted();
+    expect(await first.run(['add', 'auth', '--sign-in']), first.err.text()).toBe(0);
+    // The control: the run that changed the manifest names the install.
+    expect(first.out.lines).toContain('  npm install');
+
+    const h = await accepted();
+    const complete = first.read('package.json');
+    await h.write('package.json', complete);
+    expect(await h.run(['add', 'auth', '--sign-in', '--dry-run']), h.err.text()).toBe(0);
+    expect(h.out.lines).not.toContain('  npm install');
+    expect(h.out.text()).not.toContain('package.json');
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    expect(h.out.lines).not.toContain('  npm install');
+    expect(h.read('package.json')).toBe(complete);
+    expect(h.has(USER_TABLE_PATH)).toBe(true);
+  });
+
+  it('a Deno project that keeps its manifest in deno.jsonc gets the task and the packages there', async () => {
+    const h = await accepted('--runtime', 'deno');
+    await h.write('deno.jsonc', h.read('deno.json'));
+    await h.rm('deno.json');
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    const manifest = JSON.parse(h.read('deno.jsonc'));
+    expect(manifest.tasks['user:add']).toContain('src/modules/account/add-user.ts');
+    expect(manifest.imports['@setu-ts/auth-plugin']).toContain('npm:@setu-ts/auth-plugin@');
+    expect(h.has('deno.json')).toBe(false);
+  });
+
+  it('a page that was deleted is named, and nothing is written', async () => {
+    const h = await accepted();
+    await h.rm(LOGOUT_ROUTE_PATH);
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines.slice(1)).toEqual([`  ${LOGOUT_ROUTE_PATH}`]);
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a missing module barrel is written with the account module', async () => {
+    const h = await accepted();
+    await h.rm('src/modules/index.ts');
+    expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+    expect(h.read('src/modules/index.ts')).toContain('./account/index.ts');
+  });
+
+  it('the schema keeps an export that is already there, and a last line without a newline', async () => {
+    const line = "export * from './user-table.ts';";
+    const there = await accepted();
+    const schema = `${there.read(DATABASE_SCHEMA_PATH)}${line}\n`;
+    await there.write(DATABASE_SCHEMA_PATH, schema);
+    expect(await there.run(['add', 'auth', '--sign-in']), there.err.text()).toBe(0);
+    expect(there.read(DATABASE_SCHEMA_PATH)).toBe(schema);
+
+    const open = await accepted();
+    const text = `${open.read(DATABASE_SCHEMA_PATH)}// the last line`;
+    await open.write(DATABASE_SCHEMA_PATH, text);
+    expect(await open.run(['add', 'auth', '--sign-in']), open.err.text()).toBe(0);
+    expect(open.read(DATABASE_SCHEMA_PATH)).toBe(`${text}\n${line}\n`);
+  });
+
+  it.each([
+    [
+      'held in a variable',
+      (config: string) => config.replace('reactRouter: {', 'reactRouter: pages, unused: {'),
+    ],
+    [
+      'set twice',
+      (config: string) =>
+        config.replace('reactRouter: {', 'reactRouter: {\npagePolicies: {},\npagePolicies: {},'),
+    ],
+    [
+      'set in two places',
+      (config: string) => `${config}\nexport const other = { reactRouter: {} };\n`,
+    ],
+  ])('page policies or an arm %s refuse, and nothing is written', async (_, edit) => {
+    const h = await accepted();
+    const config = h.read('setu.config.ts');
+    const changed = edit(config);
+    expect(changed).not.toBe(config);
+    await h.write('setu.config.ts', changed);
+    const before = snapshotOf(h);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['add', 'auth', '--sign-in'])).toBe(1);
+    expect(h.err.lines.slice(1)).toEqual(['  setu.config.ts']);
+    expectTreeUnchanged(h, before, writes);
+  });
+
+  it('a workspace: another template refuses with the member command, a broken root manifest refuses, and a second member leaves the root as it is', async () => {
+    const fs = createFakeFs();
+    const out = createRecorder();
+    const err = createRecorder();
+    const run = (argv: readonly string[]): number | Promise<number> => {
+      (out.lines as string[]).length = 0;
+      (err.lines as string[]).length = 0;
+      return runCli(argv, { fs, cwd: '/app', now: () => 0, log: out.sink, error: err.sink });
+    };
+    const write = (path: string, text: string) =>
+      fs.writeFile(path, new TextEncoder().encode(text));
+    expect(await run(['new', 'ws', '--workspace', '--runtime', 'node']), err.text()).toBe(0);
+    for (const [name, template] of [
+      ['api', 'rest'],
+      ['web', 'full-stack'],
+      ['shop', 'full-stack'],
+    ] as const) {
+      const made = await run(['g', 'app', name, '--template', template, '--dir', '/app/ws']);
+      expect(made, err.text()).toBe(0);
+    }
+    for (const name of ['web', 'shop']) {
+      const added = await run([
+        'add',
+        'database',
+        '--type',
+        'drizzle',
+        '--dir',
+        `/app/ws/apps/${name}`,
+      ]);
+      expect(added, err.text()).toBe(0);
+    }
+    const signIn = (name: string) =>
+      run(['add', 'auth', '--sign-in', '--dir', `/app/ws/apps/${name}`]);
+
+    expect(await signIn('api')).toBe(1);
+    expect(err.text()).toContain('generate app <name> --template full-stack.');
+
+    const rootPath = '/app/ws/package.json';
+    const root = fs.read(rootPath);
+    await write(rootPath, JSON.stringify({ ...JSON.parse(root), dependencies: 'broken' }));
+    let writes = fs.projectWrites.length;
+    expect(await signIn('web')).toBe(1);
+    expect(err.lines).toEqual([
+      'Cannot record the peers in the workspace manifest; add them there by hand, then run this again.',
+    ]);
+    expect(fs.projectWrites).toHaveLength(writes);
+    await write(rootPath, root);
+
+    expect(await signIn('web'), err.text()).toBe(0);
+    const recorded = fs.read(rootPath);
+    expect(recorded).not.toBe(root);
+    writes = fs.projectWrites.length;
+    expect(await signIn('shop'), err.text()).toBe(0);
+    expect(fs.projectWrites.length).toBeGreaterThan(writes);
+    expect(fs.read(rootPath)).toBe(recorded);
+  });
+
+  it('user:add loads the dotenv file the configuration names, and .env when it cannot be read', async () => {
+    const option = "envFilePath: '.env'";
+    const scriptFor = async (edit: (config: string) => string): Promise<string> => {
+      const h = await accepted();
+      const config = h.read('setu.config.ts');
+      expect(config).toContain(option);
+      await h.write('setu.config.ts', edit(config));
+      expect(await h.run(['add', 'auth', '--sign-in']), h.err.text()).toBe(0);
+      return JSON.parse(h.read('package.json')).scripts['user:add'] as string;
+    };
+    const named = await scriptFor((config) => config.replace(option, "envFilePath: '.env.app'"));
+    expect(named).toContain('=.env.app ');
+    expect(named).not.toContain('=.env ');
+    const unknown = await scriptFor((config) =>
+      config.replace(option, 'envFilePath: dotenvPath()'),
+    );
+    expect(unknown).toContain('=.env ');
+    expect(unknown).not.toContain('.env.app');
+  });
+
   it('a login policy that is already there refuses, and nothing is written', async () => {
     const h = await accepted();
     await h.write(
